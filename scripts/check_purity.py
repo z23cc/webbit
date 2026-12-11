@@ -4,6 +4,8 @@
 2. Every packages/webbit/**/moon.pkg imports only moonbitlang/core/* or z23cc/webbit*.
 3. No legacy moon.mod.json / moon.pkg.json manifests exist under packages/.
 4. Every package under packages/webbit-native/ importing moonbitlang/async declares supported_targets = "+native".
+5. packages/webbit/facade.mbt and packages/webbit/moon.pkg never import z23cc/webbit/browser.
+6. Under packages/webbit/, `extern "js"` is permitted ONLY inside packages/webbit/browser/.
 """
 
 import pathlib
@@ -13,6 +15,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORE_MOD = ROOT / "packages" / "webbit" / "moon.mod"
 CORE_DIR = ROOT / "packages" / "webbit"
+BROWSER_DIR = CORE_DIR / "browser"
 NATIVE_DIR = ROOT / "packages" / "webbit-native"
 
 
@@ -60,7 +63,25 @@ def main() -> None:
                     'declaring supported_targets = "+native"'
                 )
 
-    print("Purity gates OK: zero-dep packages/webbit, modern manifests, and +native guards verified.")
+    # 5. packages/webbit root facade must never import z23cc/webbit/browser
+    root_pkg_text = strip_line_comments((CORE_DIR / "moon.pkg").read_text(encoding="utf-8"))
+    if "z23cc/webbit/browser" in root_pkg_text:
+        fail("packages/webbit/moon.pkg must not import z23cc/webbit/browser")
+    facade_text = strip_line_comments((CORE_DIR / "facade.mbt").read_text(encoding="utf-8"))
+    if "@browser" in facade_text:
+        fail("packages/webbit/facade.mbt must not re-export z23cc/webbit/browser")
+
+    # 6. `extern "js"` under packages/webbit/ is permitted ONLY inside packages/webbit/browser/
+    for mbt_file in sorted(CORE_DIR.rglob("*.mbt")):
+        if BROWSER_DIR in mbt_file.parents:
+            continue
+        text = strip_line_comments(mbt_file.read_text(encoding="utf-8"))
+        if re.search(r'\bextern\s+"js"', text):
+            fail(
+                f"{mbt_file.relative_to(ROOT)} contains `extern \"js\"` outside packages/webbit/browser/"
+            )
+
+    print("Purity gates OK: zero-dep packages/webbit, modern manifests, +native guards, and browser extern \"js\" boundary verified.")
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ pub struct Fault {
 }
 pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, retry_after_ms? : Int32, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::forbidden(String, code? : String, required_scope? : String) -> Self
+pub fn Fault::from_json(@json.Json, fallback_status? : Int32) -> Self?
 pub fn Fault::http_status(Self) -> Int32
 pub fn Fault::internal(String, code? : String, hint? : String) -> Self
 pub fn Fault::method_not_allowed(Array[HttpMethod]) -> Self

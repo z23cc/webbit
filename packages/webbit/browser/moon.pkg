@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+  "z23cc/webbit/core",
+}
+
+options(
+  targets: { "dom_js.mbt": [ "js" ], "dom_js_wbtest.mbt": [ "js" ] },
+)

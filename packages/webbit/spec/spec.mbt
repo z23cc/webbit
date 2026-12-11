@@ -544,6 +544,101 @@ pub fn Fault::to_json(self : Fault) -> Json {
 }
 
 ///|
+fn fault_category_from_status(status : Int32) -> FaultCategory {
+  match status {
+    400 | 422 => Validation
+    401 => Unauthorized
+    403 => Forbidden
+    404 => NotFound
+    405 => MethodNotAllowed
+    409 => Conflict
+    429 => RateLimited
+    502 | 503 | 504 => Transient
+    _ => Internal
+  }
+}
+
+///|
+fn fault_json_int32(v : Json?) -> Int32? {
+  match v {
+    Some(Number(n, ..)) =>
+      if n.trunc() == n && n >= -2147483648.0 && n <= 2147483647.0 {
+        Some(n.to_int())
+      } else {
+        None
+      }
+    _ => None
+  }
+}
+
+///|
+/// Parse an RFC 9457 Problem Details JSON object emitted by `Fault::to_json`
+/// back into a structured `Fault`.
+pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
+  guard raw is Object(m) else { return None }
+  let code = match m.get("code") {
+    Some(String(s)) if s != "" => s
+    _ => return None
+  }
+  let status = fault_json_int32(m.get("status")).unwrap_or(fallback_status)
+  let category = fault_category_from_status(status)
+  let message = match m.get("message") {
+    Some(String(s)) => s
+    _ =>
+      match m.get("detail") {
+        Some(String(s)) => s
+        _ => "HTTP \{status} \{code}"
+      }
+  }
+  let retryable = match m.get("retryable") {
+    Some(True) => true
+    Some(False) => false
+    _ => category == RateLimited || category == Transient
+  }
+  let pointer = match m.get("pointer") {
+    Some(String(s)) => Some(s)
+    _ => None
+  }
+  let retry_after_ms = fault_json_int32(m.get("retry_after_ms"))
+  let hint = match m.get("hint") {
+    Some(String(s)) => Some(s)
+    _ => None
+  }
+  let field_errors : Array[@schema.FieldError] = []
+  if m.get("field_errors") is Some(Array(items)) {
+    for item in items {
+      if item is Object(fm) &&
+        fm.get("pointer") is Some(String(p)) &&
+        fm.get("code") is Some(String(c)) &&
+        fm.get("message") is Some(String(msg)) {
+        field_errors.push({ pointer: p, code: c, message: msg, })
+      }
+    }
+  }
+  let suggested_ops : Array[String] = []
+  if m.get("suggested_ops") is Some(Array(ops)) {
+    for op in ops {
+      if op is String(s) {
+        suggested_ops.push(s)
+      }
+    }
+  }
+  Some(
+    Fault::make(
+      code~,
+      category~,
+      message~,
+      pointer?,
+      retryable~,
+      retry_after_ms?,
+      field_errors~,
+      hint?,
+      suggested_ops~,
+    ),
+  )
+}
+
+///|
 /// Every domain `suberror` bound to an `Op` implements `IntoFault` exhaustively.
 pub(open) trait IntoFault {
   fn fault(Self) -> Fault

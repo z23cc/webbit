@@ -1,0 +1,70 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/browser"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
+
+pub fn[I, O, E] decide_form_submit(@spec.OpSpec[I, O, E], Array[(String, String)], path_params? : Map[String, String], agent_invoked? : Bool, csrf_token? : String, idempotency_key? : String, base_path? : String, enhance_human_submit? : Bool) -> SubmitAction
+
+pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
+
+pub fn parse_json_opt(String) -> @json.Json?
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum SubmitAction {
+  NativeSubmit
+  InterceptFetch(verb~ : @spec.HttpMethod, url~ : String, headers~ : Array[(String, String)], body~ : @json.Json?, respond_to_agent~ : Bool)
+  RenderLocalFault(@spec.Fault, respond_to_agent~ : Bool)
+}
+
+#derive(Eq, @debug.Debug)
+pub struct ToolDescriptor {
+  name : String
+  description : String
+  input_schema : @json.Json
+  read_only : Bool
+  idempotent : Bool
+  destructive : Bool
+}
+pub fn ToolDescriptor::new(name~ : String, description~ : String, input_schema~ : @json.Json, read_only? : Bool, idempotent? : Bool, destructive? : Bool) -> Self
+pub fn ToolDescriptor::to_webmcp_json(Self) -> @json.Json
+
+pub struct ToolHandle {
+  // private fields
+}
+pub fn ToolHandle::dispose(Self) -> Unit
+pub fn ToolHandle::is_disposed(Self) -> Bool
+
+pub struct WebMcpRegistry {
+  // private fields
+}
+pub fn WebMcpRegistry::active_tool_names(Self) -> Array[String]
+pub fn WebMcpRegistry::dispose_all(Self) -> Unit
+pub fn WebMcpRegistry::is_available(Self) -> Bool
+pub fn WebMcpRegistry::new(&ModelContextHost) -> Self
+pub fn[I, O] WebMcpRegistry::register_client_tool(Self, name~ : String, description~ : String, input~ : @schema.Schema[I], output~ : @schema.Schema[O], read_only? : Bool, idempotent? : Bool, destructive? : Bool, (I) -> Result[O, @spec.Fault]) -> Result[ToolHandle, String]
+pub fn[I, O, E] WebMcpRegistry::register_server_tool(Self, @spec.OpSpec[I, O, E], &FetchHost, csrf_token~ : () -> String?, idempotency_key? : () -> String?, base_path? : String, on_result? : (Result[O, @spec.Fault]) -> Unit) -> Result[ToolHandle, String]
+pub fn WebMcpRegistry::release_declarative_name(Self, String) -> Unit
+pub fn WebMcpRegistry::reserve_declarative_name(Self, String) -> Result[Unit, String]
+
+// Type aliases
+
+// Traits
+pub(open) trait FetchHost {
+  fn fetch_json(Self, @spec.HttpMethod, String, Array[(String, String)], @json.Json?, (Result[(Int32, @json.Json?), String]) -> Unit) -> Unit
+}
+
+pub(open) trait ModelContextHost {
+  fn is_available(Self) -> Bool
+  fn register(Self, ToolDescriptor, (@json.Json, (Result[@json.Json, @spec.Fault]) -> Unit) -> Unit) -> Result[() -> Unit, String]
+}
