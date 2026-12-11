@@ -73,6 +73,12 @@ test "peek_stdio_line classifies cancel notifications, protects initialize, and 
     )
     is Other(Some(_)),
   )
+  assert_true(
+    peek_stdio_line(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7,\"_meta\":false}}",
+    )
+    is Other(Some(_)),
+  )
 }
 
 ///|
@@ -120,16 +126,25 @@ test "InFlightRegistry enforces duplicate-ID rejection, holds capacity until com
 }
 
 ///|
-test "McpServer::verify flags invalid threshold, origins, and normalizes empty versions" {
+test "McpServer::verify flags invalid threshold, origins, unimplemented versions, and keeps supported_versions immutable" {
   let app : @core.App[Unit] = @core.App::new()
   let cfg_empty = McpConfig::new(supported_versions=[])
-  assert_eq(cfg_empty.supported_versions, default_supported_versions())
+  assert_eq(cfg_empty.supported_versions(), default_supported_versions())
+
+  let caller_vers = ["2025-03-26"]
+  let cfg_march = McpConfig::new(supported_versions=caller_vers)
+  caller_vers.push("2025-03-26")
+  assert_eq(cfg_march.supported_versions(), default_supported_versions())
+  let returned = cfg_march.supported_versions()
+  returned.push("2025-03-26")
+  assert_eq(cfg_march.supported_versions(), default_supported_versions())
 
   let bad_srv = McpServer::new(
     app,
     config=McpConfig::new(
       exposure=Progressive(threshold=-1),
       allowed_origins=["example.com"],
+      supported_versions=["2025-03-26"],
       max_stdio_frame_bytes=0,
       max_stdio_in_flight=0,
     ),
@@ -138,4 +153,5 @@ test "McpServer::verify flags invalid threshold, origins, and normalizes empty v
   assert_true(codes.contains("verify.invalid_mcp_threshold"))
   assert_true(codes.contains("verify.invalid_mcp_origin"))
   assert_true(codes.contains("verify.invalid_mcp_stdio_limit"))
+  assert_true(codes.contains("verify.unsupported_mcp_version"))
 }

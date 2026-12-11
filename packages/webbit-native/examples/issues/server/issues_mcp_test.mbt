@@ -65,7 +65,7 @@ fn init_params(version : String) -> Json {
 }
 
 ///|
-async test "MCP Streamable HTTP: pre-auth Origin 403, pre-verb version 400, 2025-03-26 vs 2025-11-25 envelopes/batches, strict params, 64-bit IDs, and /llms.txt" {
+async test "MCP Streamable HTTP: pre-auth Origin 403, pre-verb version 400, 2025-11-25/2025-06-18 envelopes, strict params, 64-bit IDs, and /llms.txt" {
   let (router, mcp) = build_issues_mcp_stack()
   assert_eq(router.verify(strict=true), [])
   assert_eq(mcp.verify(), [])
@@ -1155,6 +1155,19 @@ async test "STDIO concurrent runner admits before spawn, holds capacity during c
     match @wb.peek_stdio_line(cancel_line) {
       CancelNotification(target_id) => assert_true(registry.cancel(target_id))
       _ => abort("expected CancelNotification")
+    }
+    let bad_cancel_line = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":10,\"_meta\":false}}"
+    match @wb.peek_stdio_line(bad_cancel_line) {
+      Other(Some(parsed_bad)) =>
+        match stdio.handle_json(svc, parsed_bad) {
+          Write(frame) =>
+            assert_true(@utf8.decode_lossy(frame).contains("-32600"))
+          _ => abort("expected -32600 error frame for malformed cancel _meta")
+        }
+      _ =>
+        abort(
+          "expected malformed cancel notification not to trigger fast-path CancelNotification",
+        )
     }
     assert_eq(registry.try_admit(Int(13L)), AtCapacity(limit=1))
     let _ = slow_task.try_wait()

@@ -139,10 +139,9 @@ pub fn peek_stdio_line(line : String) -> StdioPeek {
     return Other(Some(parsed))
   }
   if rpc_method == "notifications/cancelled" {
-    if m.get("id") is None &&
-      m.get("params") is Some(Object(pm)) &&
-      pm.get("requestId") is Some(rid) {
-      if parse_rpc_id(rid) is Some(target_id) {
+    if m.get("id") is None {
+      if classify_cancel_notification(rpc_method, m.get("params"))
+        is Some(target_id) {
         return CancelNotification(target_id)
       }
     }

@@ -35,6 +35,11 @@ pub fn default_supported_versions() -> Array[String] {
 }
 
 ///|
+fn is_implemented_version(ver : String) -> Bool {
+  ver == "2025-11-25" || ver == "2025-06-18"
+}
+
+///|
 /// Configuration for `McpServer[Env]`.
 /// When mounted on `Router` via `mcp.http_handler()`, HTTP requests automatically
 /// inherit `RouterConfig.deps` as the single source of truth for idempotency and
@@ -44,7 +49,8 @@ pub struct McpConfig {
   exposure : ExposureMode
   allowed_origins : Array[String]
   allow_loopback_origins : Bool
-  supported_versions : Array[String]
+  priv supported_versions : Array[String]
+  priv invalid_versions : Array[String]
   deps : @core.RuntimeDeps
   max_stdio_frame_bytes : Int32
   max_stdio_in_flight : Int32
@@ -61,21 +67,40 @@ pub fn McpConfig::new(
   max_stdio_frame_bytes~ : Int32 = 1_048_576,
   max_stdio_in_flight~ : Int32 = 64,
 ) -> McpConfig {
-  let effective_versions = if supported_versions.length() == 0 {
+  let valid : Array[String] = []
+  let invalid : Array[String] = []
+  for raw in supported_versions {
+    let v = raw.trim().to_owned()
+    if is_implemented_version(v) {
+      if !valid.contains(v) {
+        valid.push(v)
+      }
+    } else if v != "" {
+      invalid.push(v)
+    }
+  }
+  let effective_versions = if valid.length() == 0 {
     default_supported_versions()
   } else {
-    supported_versions
+    valid
   }
   {
     server_info,
     exposure,
-    allowed_origins,
+    allowed_origins: allowed_origins.copy(),
     allow_loopback_origins,
     supported_versions: effective_versions,
+    invalid_versions: invalid,
     deps,
     max_stdio_frame_bytes,
     max_stdio_in_flight,
   }
+}
+
+///|
+/// Return a defensive copy of the active implemented MCP protocol versions.
+pub fn McpConfig::supported_versions(self : McpConfig) -> Array[String] {
+  self.supported_versions.copy()
 }
 
 ///|
@@ -96,8 +121,7 @@ pub fn JsonRpcId::to_json(self : JsonRpcId) -> Json {
 }
 
 ///|
-/// Result of dispatching a single JSON-RPC 2.0 message (or 2025-03-26 batch)
-/// through `McpServer`.
+/// Result of dispatching a single JSON-RPC 2.0 message through `McpServer`.
 #derive(Debug, Eq)
 pub(all) enum McpDispatchOutcome {
   Response(Json)
@@ -165,6 +189,15 @@ pub fn[Env] McpServer::verify(
         ),
       )
     }
+  }
+  for bad_ver in self.config.invalid_versions {
+    issues.push(
+      @core.VerifyIssue::new(
+        op_name="mcp.config",
+        code="verify.unsupported_mcp_version",
+        message="configured MCP version '\{bad_ver}' is not implemented (supported: 2025-11-25, 2025-06-18)",
+      ),
+    )
   }
   issues
 }

@@ -1011,6 +1011,27 @@ fn validate_common_params_envelope(params : Json?) -> String? {
 }
 
 ///|
+/// Shared cancellation classifier used by both STDIO fast-path `peek_stdio_line`
+/// and full protocol dispatch so invalid envelopes (e.g. `_meta: false`) never
+/// trigger cancellation on the fast path while being rejected by dispatch.
+fn classify_cancel_notification(
+  rpc_method : String,
+  params : Json?,
+) -> JsonRpcId? {
+  if rpc_method != "notifications/cancelled" {
+    return None
+  }
+  if validate_common_params_envelope(params) is Some(_) {
+    return None
+  }
+  if params is Some(Object(pm)) && pm.get("requestId") is Some(rid) {
+    parse_rpc_id(rid)
+  } else {
+    None
+  }
+}
+
+///|
 async fn[Env] McpServer::dispatch_single_object(
   self : McpServer[Env],
   env : Env,
@@ -1075,14 +1096,10 @@ async fn[Env] McpServer::dispatch_single_object(
           jsonrpc_err(None, -32600, "Invalid Request: \{err_msg}"),
         )
       }
-      if rpc_method == "notifications/cancelled" {
-        if params is Some(Object(pm)) && pm.get("requestId") is Some(rid) {
-          if parse_rpc_id(rid) is Some(target_id) {
-            return CancelRequested(target_id)
-          }
-        }
+      match classify_cancel_notification(rpc_method, params) {
+        Some(target_id) => CancelRequested(target_id)
+        None => Accepted
       }
-      Accepted
     }
     Some(id) => {
       if validate_common_params_envelope(params) is Some(err_msg) {
