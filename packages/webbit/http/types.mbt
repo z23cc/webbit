@@ -46,7 +46,8 @@ pub(all) enum Body {
 }
 
 ///|
-/// Server-Sent Event frame with multi-line `data:` encoding.
+/// Server-Sent Event frame with injection-safe single-line fields and normalized
+/// CR/CRLF/LF multi-line `data:` encoding.
 #derive(Debug, Eq)
 pub struct SseEvent {
   event : String?
@@ -66,18 +67,54 @@ pub fn SseEvent::new(
 }
 
 ///|
+fn sanitize_sse_single_line(s : String, strip_nul : Bool) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    if ch == '\r' || ch == '\n' || (strip_nul && ch == '\u{0}') {
+      continue
+    }
+    buf.write_char(ch)
+  }
+  buf.to_string()
+}
+
+///|
+fn normalize_sse_newlines(s : String) -> String {
+  let chars = s.to_array()
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '\r' {
+      buf.write_char('\n')
+      if i + 1 < chars.length() && chars[i + 1] == '\n' {
+        i += 2
+      } else {
+        i += 1
+      }
+    } else {
+      buf.write_char(chars[i])
+      i += 1
+    }
+  }
+  buf.to_string()
+}
+
+///|
 pub fn SseEvent::encode(self : SseEvent) -> Bytes {
   let buf = StringBuilder()
   if self.id is Some(id) {
-    buf.write_string("id: \{id}\n")
+    let clean = sanitize_sse_single_line(id, true)
+    buf.write_string("id: \{clean}\n")
   }
   if self.event is Some(ev) {
-    buf.write_string("event: \{ev}\n")
+    let clean = sanitize_sse_single_line(ev, false)
+    buf.write_string("event: \{clean}\n")
   }
-  if self.retry_ms is Some(ms) {
+  if self.retry_ms is Some(ms) && ms >= 0 {
     buf.write_string("retry: \{ms}\n")
   }
-  for line in self.data.split("\n") {
+  let normalized = normalize_sse_newlines(self.data)
+  for line in normalized.split("\n") {
     buf.write_string("data: \{line}\n")
   }
   buf.write_char('\n')
@@ -93,6 +130,8 @@ pub fn sse_heartbeat() -> Bytes {
 ///|
 /// Lossless Sans-IO HTTP request preserving repeated query keys, multi-value
 /// lowercase headers, and raw byte bodies.
+/// Ingress contract: `path` is the raw URL path without query string; `Router`
+/// percent-decodes each segment after splitting on `/`.
 pub struct HttpRequest {
   verb : @spec.HttpMethod
   path : String
@@ -255,6 +294,7 @@ pub fn HttpResponse::json(
 pub fn HttpResponse::problem(
   fault : @spec.Fault,
   www_authenticate~ : String = "Bearer",
+  extra_headers~ : Array[(String, String)] = [],
 ) -> HttpResponse {
   let status = fault.http_status()
   let headers : Array[(String, String)] = [
@@ -266,6 +306,9 @@ pub fn HttpResponse::problem(
   if fault.retry_after_ms is Some(ms) {
     let secs = if ms <= 0 { 1 } else { (ms + 999) / 1000 }
     headers.push(("retry-after", secs.to_string()))
+  }
+  for h in extra_headers {
+    headers.push(h)
   }
   { status, headers, body: Text(fault.to_json().stringify()), }
 }
@@ -315,21 +358,10 @@ pub fn HttpResponse::body_text(self : HttpResponse) -> String? {
 
 ///|
 pub fn verb_to_string(verb : @spec.HttpMethod) -> String {
-  match verb {
-    Get => "GET"
-    Head => "HEAD"
-    Post => "POST"
-    Put => "PUT"
-    Patch => "PATCH"
-    Delete => "DELETE"
-    Options => "OPTIONS"
-  }
+  verb.as_str()
 }
 
 ///|
 pub fn is_unsafe_method(verb : @spec.HttpMethod) -> Bool {
-  match verb {
-    Post | Put | Patch | Delete => true
-    Get | Head | Options => false
-  }
+  !verb.is_safe()
 }

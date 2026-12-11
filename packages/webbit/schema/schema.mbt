@@ -42,12 +42,58 @@ pub fn[T] Schema::is_object(self : Schema[T]) -> Bool {
 }
 
 ///|
+fn json_contains_write_only(node : Json) -> Bool {
+  match node {
+    Object(m) => {
+      if m.get("writeOnly") == Some(Json::boolean(true)) {
+        return true
+      }
+      for _, v in m {
+        if json_contains_write_only(v) {
+          return true
+        }
+      }
+      false
+    }
+    Array(xs) => xs.iter().any(json_contains_write_only)
+    _ => false
+  }
+}
+
+///|
+/// Return true when this schema or any nested field is marked secret (`writeOnly`).
+pub fn[T] Schema::contains_secret(self : Schema[T]) -> Bool {
+  json_contains_write_only(self.json_schema_value)
+}
+
+///|
+/// Unwrap a `nullable(T)` (`anyOf: [T, { "type": "null" }]`) schema node to `T`.
+pub fn unwrap_nullable_schema(node : Json) -> Json {
+  guard node is Object(m) else { return node }
+  guard m.get("anyOf") is Some(Array(branches)) else { return node }
+  let non_null : Array[Json] = []
+  for b in branches {
+    match b {
+      Object(bm) if bm.get("type") == Some(Json::string("null")) => ()
+      other => non_null.push(other)
+    }
+  }
+  if non_null.length() == 1 {
+    non_null[0]
+  } else {
+    node
+  }
+}
+
+///|
 /// Inspect whether a top-level object property exists and has a scalar JSON type
-/// (`string`, `integer`, `number`, `boolean`) suitable for URL path binding.
+/// (`string`, `integer`, `number`, `boolean`, or `nullable` thereof) suitable for
+/// URL path binding.
 pub fn[T] Schema::has_scalar_property(self : Schema[T], name : String) -> Bool {
   guard self.json_schema_value is Object(m) else { return false }
   guard m.get("properties") is Some(Object(props)) else { return false }
-  guard props.get(name) is Some(Object(prop)) else { return false }
+  guard props.get(name) is Some(raw_prop) else { return false }
+  guard unwrap_nullable_schema(raw_prop) is Object(prop) else { return false }
   match prop.get("type") {
     Some(String("string"))
     | Some(String("integer"))

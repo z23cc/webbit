@@ -107,7 +107,8 @@ pub(open) trait Authenticator {
 }
 
 ///|
-/// Verified caller identity stamped by framework ingress (read-only outside core).
+/// Verified caller identity constructed by ingress adapters (HTTP/MCP/STDIO)
+/// and test fixtures; business handlers receive `Principal` via `Policy`.
 #derive(Debug, Eq)
 pub struct Principal {
   subject : String

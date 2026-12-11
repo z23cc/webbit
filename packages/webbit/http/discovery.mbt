@@ -35,13 +35,17 @@ pub fn[Env] render_llms_txt(
   app : @core.App[Env],
   config : DiscoveryConfig,
   principal? : @core.Principal,
+  mcp_mounted~ : Bool = false,
 ) -> String {
   let buf = StringBuilder()
   buf.write_string("# \{config.title} (v\{config.version})\n\n")
   buf.write_string("> \{config.description}\n\n")
   buf.write_string("## Discovery Endpoints\n")
   buf.write_string("- OpenAPI 3.1: `GET /openapi.json`\n")
-  buf.write_string("- MCP Streamable HTTP: `POST /mcp`\n\n")
+  if mcp_mounted {
+    buf.write_string("- MCP Streamable HTTP: `POST /mcp`\n")
+  }
+  buf.write_char('\n')
 
   let toolsets = app.list_toolsets(principal?)
   if toolsets.length() == 0 {
@@ -63,7 +67,7 @@ pub fn[Env] render_llms_txt(
       if op.http is Some(h) {
         line = "\{line} [\{verb_to_string(h.verb)} \{h.path}]"
       }
-      if op.mcp is Some(m) {
+      if mcp_mounted && op.mcp is Some(m) {
         line = "\{line} [mcp:\{m.resolved_name(op.name)}]"
       }
       let idem = if op.idempotent { ", idempotent" } else { "" }
@@ -79,24 +83,14 @@ pub fn[Env] render_llms_txt(
 }
 
 ///|
-fn parse_template_params(path : String) -> Array[String] {
+fn extract_template_params(path : String) -> Array[String] {
   let out : Array[String] = []
-  let chars = path.to_array()
-  let mut i = 0
-  while i < chars.length() {
-    if chars[i] == '{' {
-      let buf = StringBuilder()
-      i += 1
-      while i < chars.length() && chars[i] != '}' {
-        buf.write_char(chars[i])
-        i += 1
-      }
-      let name = buf.to_string()
-      if name != "" {
+  if @spec.parse_route_path(path) is Ok(segments) {
+    for seg in segments {
+      if seg is Param(name) {
         out.push(name)
       }
     }
-    i += 1
   }
   out
 }
@@ -105,10 +99,11 @@ fn parse_template_params(path : String) -> Array[String] {
 fn strip_path_params_from_body_schema(
   input_schema : Json,
   path_params : Set[String],
-) -> Json? {
-  guard input_schema is Object(m) else { return Some(input_schema) }
+) -> (Json, Bool)? {
+  guard input_schema is Object(m) else { return Some((input_schema, true)) }
   let out : Map[String, Json] = Map([])
   let mut remaining_props = 0
+  let mut remaining_required = 0
   for k, v in m {
     if k == "properties" {
       match v {
@@ -131,6 +126,7 @@ fn strip_path_params_from_body_schema(
           for r in reqs {
             if r is String(name) && !path_params.contains(name) {
               filtered_reqs.push(r)
+              remaining_required += 1
             }
           }
           if filtered_reqs.length() > 0 {
@@ -146,7 +142,36 @@ fn strip_path_params_from_body_schema(
   if remaining_props == 0 {
     None
   } else {
-    Some(Json::object(out))
+    Some((Json::object(out), remaining_required > 0))
+  }
+}
+
+///|
+fn is_query_bindable_schema(prop_json : Json) -> Bool {
+  let unwrapped = @schema.unwrap_nullable_schema(prop_json)
+  guard unwrapped is Object(m) else { return false }
+  match m.get("type") {
+    Some(String("string"))
+    | Some(String("integer"))
+    | Some(String("number"))
+    | Some(String("boolean")) => true
+    Some(String("array")) =>
+      match m.get("items") {
+        Some(item_json) =>
+          match @schema.unwrap_nullable_schema(item_json) {
+            Object(im) =>
+              match im.get("type") {
+                Some(String("string"))
+                | Some(String("integer"))
+                | Some(String("number"))
+                | Some(String("boolean")) => true
+                _ => false
+              }
+            _ => false
+          }
+        None => false
+      }
+    _ => false
   }
 }
 
@@ -167,7 +192,7 @@ fn extract_query_parameters(
   }
   guard m.get("properties") is Some(Object(props)) else { return params }
   for pk, pv in props {
-    if path_params.contains(pk) {
+    if path_params.contains(pk) || !is_query_bindable_schema(pv) {
       continue
     }
     let p : Map[String, Json] = Map([])
@@ -182,8 +207,8 @@ fn extract_query_parameters(
 
 ///|
 /// Render an OpenAPI 3.1.0 document strictly filtered by caller visibility.
-/// Excludes URL path parameters from `requestBody` and omits security schemes
-/// unless at least one visible operation requires authentication.
+/// Uses empty scope arrays for `http/bearer` per OpenAPI 3.1 (advertising required
+/// scopes in `x-webbit-scopes`) and sets `requestBody.required` accurately.
 pub fn[Env] render_openapi_json(
   app : @core.App[Env],
   config : DiscoveryConfig,
@@ -209,7 +234,7 @@ pub fn[Env] render_openapi_json(
 
   for op in app.discover(principal?) {
     guard op.http is Some(http) else { continue }
-    let path_param_names = parse_template_params(http.path)
+    let path_param_names = extract_template_params(http.path)
     let path_param_set : Set[String] = Set([])
     let parameters : Array[Json] = []
     for pname in path_param_names {
@@ -235,21 +260,26 @@ pub fn[Env] render_openapi_json(
       Authenticated(scopes) => {
         uses_bearer = true
         let sec : Map[String, Json] = Map([])
-        sec["bearerAuth"] = Json::array(scopes.map(s => Json::string(s)))
+        sec["bearerAuth"] = Json::array([])
         op_obj["security"] = Json::array([Json::object(sec)])
+        if scopes.length() > 0 {
+          op_obj["x-webbit-scopes"] = Json::array(
+            scopes.map(s => Json::string(s)),
+          )
+        }
       }
     }
 
     let verb_key = verb_to_string(http.verb).to_lower()
     if http.verb == Post || http.verb == Put || http.verb == Patch {
       if strip_path_params_from_body_schema(op.input_schema, path_param_set)
-        is Some(body_schema) {
+        is Some((body_schema, is_required)) {
         let app_json : Map[String, Json] = Map([])
         app_json["schema"] = body_schema
         let content : Map[String, Json] = Map([])
         content["application/json"] = Json::object(app_json)
         let rb : Map[String, Json] = Map([])
-        rb["required"] = Json::boolean(true)
+        rb["required"] = Json::boolean(is_required)
         rb["content"] = Json::object(content)
         op_obj["requestBody"] = Json::object(rb)
       }
@@ -309,8 +339,9 @@ pub fn[Env] render_openapi_json(
 pub fn[Env] verify_discovery_budget(
   app : @core.App[Env],
   config : DiscoveryConfig,
+  mcp_mounted~ : Bool = false,
 ) -> Array[@core.VerifyIssue] {
-  let txt = render_llms_txt(app, config)
+  let txt = render_llms_txt(app, config, mcp_mounted~)
   if txt.length() > config.llms_max_chars {
     [
       @core.VerifyIssue::new(

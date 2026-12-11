@@ -32,6 +32,7 @@ pub fn[Env] App::add(Self[Env], Op[Env]) -> Unit
 pub fn[Env] App::all_ops(Self[Env]) -> Array[OpMeta]
 pub fn[Env] App::discover(Self[Env], toolset? : String, principal? : Principal, mcp_only? : Bool) -> Array[OpMeta]
 pub async fn[Env] App::invoke(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]
+pub async fn[Env] App::invoke_deferred(Self[Env], String, Env, Principal?, () -> Result[@json.Json, @spec.Fault], deps? : RuntimeDeps, load_req? : () -> Result[RequestMeta, @spec.Fault]) -> Result[@json.Json, @spec.Fault]
 pub async fn[Env] App::invoke_mcp_tool(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]?
 pub fn[Env] App::list_toolsets(Self[Env], principal? : Principal, mcp_only? : Bool) -> Array[String]
 pub fn[Env] App::new() -> Self[Env]
@@ -86,7 +87,7 @@ pub fn Identity::new(subject~ : String, tenant? : String, scopes? : Array[String
 pub struct MemoryIdempotencyStore {
   // private fields
 }
-pub fn MemoryIdempotencyStore::new() -> Self
+pub fn MemoryIdempotencyStore::new(now_ms? : () -> Int64) -> Self
 pub impl IdempotencyStore for MemoryIdempotencyStore
 
 pub struct MemoryTraceSink {
@@ -148,8 +149,9 @@ pub fn RawRouteDecl::new(@spec.HttpMethod, String, reason~ : String, access~ : @
 #derive(Eq, @debug.Debug)
 pub struct ReplayLease {
   scope : ReplayScope
-  // private fields
+  token : String
 }
+pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> Self
 
 #derive(Eq, Hash, @debug.Debug)
 pub struct ReplayScope {
@@ -191,6 +193,7 @@ pub struct TraceEvent {
   replayed : Bool
   fault_code : String?
 }
+pub fn TraceEvent::new(op_name~ : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct VerifyIssue {
@@ -209,7 +212,7 @@ pub(open) trait Authenticator {
 
 pub(open) trait IdempotencyStore {
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
-  async fn complete(Self, ReplayLease, StoredReplay) -> Unit
+  async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel
 }
 

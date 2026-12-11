@@ -30,7 +30,7 @@ pub fn[T] nullable(@schema.Schema[T], desc? : String) -> @schema.Schema[T?]
 
 pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise @schema.ReaderError, strict? : Bool, desc? : String) -> @schema.Schema[S]
 
-pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> String
+pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
 
 pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> @json.Json
 

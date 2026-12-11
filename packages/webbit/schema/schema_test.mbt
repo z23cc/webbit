@@ -204,3 +204,72 @@ test "double and int schemas reject non-finite numbers (NaN and Infinity)" {
   assert_true(i.decode(Json::number(0.0 / 0.0)) is Err(_))
   assert_true(i.decode(Json::number(1.0 / 0.0)) is Err(_))
 }
+
+///|
+#derive(Debug, Eq)
+struct PatchPayload {
+  opt_str : String?
+  tri_note : String??
+  def_note : String?
+  secret_tok : String
+}
+
+///|
+test "opt/req_default honor nullable, reject null on non-nullable, hide secret defaults, and count Unicode code points" {
+  let codec : @schema.Schema[PatchPayload] = @schema.object(b => {
+    let opt_str = b.opt("opt_str", @schema.string(min_len=2, max_len=2), s => {
+      s.opt_str
+    })
+    let tri_note = b.opt("tri_note", @schema.nullable(@schema.string()), s => {
+      s.tri_note
+    })
+    let def_note = b.req_default(
+      "def_note",
+      @schema.nullable(@schema.string()),
+      Some("fallback"),
+      s => s.def_note,
+    )
+    let secret_tok = b.req_default(
+      "secret_tok",
+      @schema.string().secret(),
+      "super-secret-default",
+      s => s.secret_tok,
+    )
+    r => {
+      opt_str: r.get(opt_str),
+      tri_note: r.get(tri_note),
+      def_note: r.get(def_note),
+      secret_tok: r.get(secret_tok),
+    }
+  })
+
+  let schema_str = codec.json_schema().stringify()
+  assert_true(!schema_str.contains("super-secret-default"))
+  assert_true(codec.has_scalar_property("def_note"))
+
+  assert_true(
+    codec.decode(Json::object(Map([("opt_str", Json::null())]))) is Err(_),
+  )
+
+  let clear_sample : PatchPayload = {
+    opt_str: Some("🎉a"),
+    tri_note: Some(None),
+    def_note: None,
+    secret_tok: "live",
+  }
+  assert_eq(codec.decode(codec.encode(clear_sample)), Ok(clear_sample))
+
+  assert_true(
+    codec.decode(Json::object(Map([("opt_str", Json::string("🎉"))])))
+    is Err(_),
+  )
+
+  match codec.decode(Json::object(Map([]))) {
+    Ok(v) => {
+      assert_eq(v.tri_note, None)
+      assert_eq(v.def_note, Some("fallback"))
+      assert_eq(v.secret_tok, "super-secret-default")
+    }
+    Err(_) => abort("expected defaults on empty object")
+  }
+}

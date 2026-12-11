@@ -97,49 +97,6 @@ pub fn check_access(
 }
 
 ///|
-fn extract_path_params(path : String) -> Array[String] {
-  let out : Array[String] = []
-  let chars = path.to_array()
-  let mut i = 0
-  while i < chars.length() {
-    if chars[i] == '{' {
-      let buf = StringBuilder()
-      i += 1
-      while i < chars.length() && chars[i] != '}' {
-        buf.write_char(chars[i])
-        i += 1
-      }
-      let param = buf.to_string()
-      if param != "" {
-        out.push(param)
-      }
-    }
-    i += 1
-  }
-  out
-}
-
-///|
-fn normalize_route_pattern(path : String) -> String {
-  let buf = StringBuilder()
-  let chars = path.to_array()
-  let mut i = 0
-  while i < chars.length() {
-    if chars[i] == '{' {
-      buf.write_string("{}")
-      i += 1
-      while i < chars.length() && chars[i] != '}' {
-        i += 1
-      }
-    } else {
-      buf.write_char(chars[i])
-    }
-    i += 1
-  }
-  buf.to_string()
-}
-
-///|
 fn is_reserved_path(path : String) -> Bool {
   path == "/mcp" || path == "/llms.txt" || path == "/openapi.json"
 }
@@ -170,6 +127,55 @@ fn is_reserved_meta_tool(name : String) -> Bool {
 }
 
 ///|
+fn check_route_registration(
+  owner : String,
+  verb : @spec.HttpMethod,
+  path : String,
+  existing : Array[(@spec.HttpMethod, String, Array[@spec.RouteSegment])],
+  issues : Array[VerifyIssue],
+) -> Unit {
+  if is_reserved_path(path) {
+    issues.push({
+      op_name: owner,
+      code: "verify.reserved_http_path",
+      message: "HTTP path '\{path}' shadows a reserved framework mount",
+    })
+    return
+  }
+  match @spec.parse_route_path(path) {
+    Err(reason) =>
+      issues.push({
+        op_name: owner,
+        code: "verify.invalid_http_path",
+        message: reason,
+      })
+    Ok(segments) => {
+      for prev in existing {
+        if prev.0 != verb {
+          continue
+        }
+        match @spec.compare_route_patterns(prev.2, segments) {
+          Identical =>
+            issues.push({
+              op_name: owner,
+              code: "verify.duplicate_http_route",
+              message: "duplicate HTTP route for '\{path}' (collides with '\{prev.1}')",
+            })
+          Ambiguous =>
+            issues.push({
+              op_name: owner,
+              code: "verify.ambiguous_http_route",
+              message: "ambiguous HTTP route '\{path}' overlaps '\{prev.1}' with equal specificity",
+            })
+          Disjoint | Ordered => ()
+        }
+      }
+      existing.push((verb, path, segments))
+    }
+  }
+}
+
+///|
 /// Static graph verification executed inside `moon test` and at server startup.
 pub fn[Env] App::verify(
   self : App[Env],
@@ -178,7 +184,9 @@ pub fn[Env] App::verify(
   let issues : Array[VerifyIssue] = []
   let seen_names : Set[String] = Set([])
   let seen_mcp_names : Set[String] = Set([])
-  let seen_http_routes : Set[(@spec.HttpMethod, String)] = Set([])
+  let seen_http_routes : Array[
+    (@spec.HttpMethod, String, Array[@spec.RouteSegment]),
+  ] = []
   let all_op_names : Set[String] = Set([])
   for op in self.ops {
     all_op_names.insert(op.meta.name)
@@ -207,20 +215,13 @@ pub fn[Env] App::verify(
       })
     }
     if m.http is Some(http) {
-      let norm = normalize_route_pattern(http.path)
-      if is_reserved_path(norm) {
-        issues.push({
-          op_name: m.name,
-          code: "verify.reserved_http_path",
-          message: "HTTP path '\{http.path}' shadows a reserved framework mount",
-        })
-      } else if !seen_http_routes.insert_and_check((http.verb, norm)) {
-        issues.push({
-          op_name: m.name,
-          code: "verify.duplicate_http_route",
-          message: "duplicate HTTP route for '\{http.path}'",
-        })
-      }
+      check_route_registration(
+        m.name,
+        http.verb,
+        http.path,
+        seen_http_routes,
+        issues,
+      )
     }
     if m.mcp is Some(mcp) {
       let tool_name = mcp.resolved_name(m.name)
@@ -257,34 +258,20 @@ pub fn[Env] App::verify(
         message: "RawRoute must state why it cannot be an Op",
       })
     }
-    let norm = normalize_route_pattern(route.path)
-    if is_reserved_path(norm) {
-      issues.push({
-        op_name: route.path,
-        code: "verify.reserved_http_path",
-        message: "RawRoute path '\{route.path}' shadows a reserved framework mount",
-      })
-    } else if !seen_http_routes.insert_and_check((route.verb, norm)) {
-      issues.push({
-        op_name: route.path,
-        code: "verify.duplicate_http_route",
-        message: "RawRoute duplicates HTTP route '\{route.path}'",
-      })
-    }
+    check_route_registration(
+      route.path,
+      route.verb,
+      route.path,
+      seen_http_routes,
+      issues,
+    )
   }
   issues
 }
 
 ///|
 fn access_allows(access : @spec.Access, principal : Principal?) -> Bool {
-  match access {
-    Public => true
-    Authenticated(scopes) =>
-      match principal {
-        None => false
-        Some(p) => scopes.iter().all(s => p.scopes.contains(s))
-      }
-  }
+  check_access(access, principal, "") is None
 }
 
 ///|
@@ -334,6 +321,34 @@ pub fn[Env] App::discover(
 }
 
 ///|
+/// Invoke a registered operation with deferred input and request-metadata loaders
+/// so `Access` and `Policy::grant` always execute BEFORE transport-level input
+/// normalization or header validation 422s.
+pub async fn[Env] App::invoke_deferred(
+  self : App[Env],
+  op_name : String,
+  env : Env,
+  principal : Principal?,
+  load_input : () -> Result[Json, @spec.Fault],
+  deps~ : RuntimeDeps = RuntimeDeps::default(),
+  load_req~ : () -> Result[RequestMeta, @spec.Fault] = () => {
+    Ok(RequestMeta::default())
+  },
+) -> Result[Json, @spec.Fault] {
+  match self.ops_by_name.get(op_name) {
+    Some(op) => (op.call_erased)(env, principal, load_input, deps, load_req)
+    None =>
+      Err(
+        @spec.Fault::not_found(
+          code="op.not_found",
+          message="unknown operation '\{op_name}'",
+          hint="Discover available operations via App::discover or /llms.txt.",
+        ),
+      )
+  }
+}
+
+///|
 /// Invoke a registered operation by internal `op_name` in O(1).
 pub async fn[Env] App::invoke(
   self : App[Env],
@@ -344,17 +359,9 @@ pub async fn[Env] App::invoke(
   deps~ : RuntimeDeps = RuntimeDeps::default(),
   req~ : RequestMeta = RequestMeta::default(),
 ) -> Result[Json, @spec.Fault] {
-  match self.ops_by_name.get(op_name) {
-    Some(op) => (op.call_erased)(env, principal, raw_json, deps, req)
-    None =>
-      Err(
-        @spec.Fault::not_found(
-          code="op.not_found",
-          message="unknown operation '\{op_name}'",
-          hint="Discover available operations via App::discover or /llms.txt.",
-        ),
-      )
-  }
+  self.invoke_deferred(op_name, env, principal, () => Ok(raw_json), deps~, load_req=() => {
+    Ok(req)
+  })
 }
 
 ///|
@@ -370,7 +377,10 @@ pub async fn[Env] App::invoke_mcp_tool(
   req~ : RequestMeta = RequestMeta::default(),
 ) -> Result[Json, @spec.Fault]? {
   match self.ops_by_mcp.get(tool_name) {
-    Some(op) => Some((op.call_erased)(env, principal, raw_json, deps, req))
+    Some(op) =>
+      Some(
+        (op.call_erased)(env, principal, () => Ok(raw_json), deps, () => Ok(req)),
+      )
     None => None
   }
 }

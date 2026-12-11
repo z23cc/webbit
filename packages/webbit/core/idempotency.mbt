@@ -19,11 +19,18 @@ pub fn ReplayScope::new(
 }
 
 ///|
-/// Opaque lease granted by `IdempotencyStore::begin` for an in-flight execution.
+/// Store-owned lease granted by `IdempotencyStore::begin` for an in-flight execution.
+/// External stores construct leases via `ReplayLease::new` using their own token
+/// (e.g. UUID or database lock row id).
 #derive(Debug, Eq)
 pub struct ReplayLease {
   scope : ReplayScope
-  priv token : Int64
+  token : String
+}
+
+///|
+pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> ReplayLease {
+  { scope, token, }
 }
 
 ///|
@@ -53,28 +60,50 @@ pub(all) enum BeginReplay {
 
 ///|
 /// Atomic lease-based core trait for cross-transport idempotency storage.
+/// Both `complete` and `abort` are `nocancel` so post-mutation settlement and
+/// cancellation cleanup cannot be interrupted by request timeouts.
 pub(open) trait IdempotencyStore {
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
-  async fn complete(Self, ReplayLease, StoredReplay) -> Unit
+  async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel
 }
 
 ///|
 priv enum MemorySlot {
-  Running(String, Int64)
-  Done(StoredReplay)
+  Running(String, String, Int64)
+  Done(String, String, Int64)
 }
 
 ///|
-/// Zero-dependency atomic in-memory `IdempotencyStore` for deterministic tests.
+/// Zero-dependency atomic in-memory `IdempotencyStore` with immutable replay
+/// snapshots and monotonic TTL expiry (accepts an injectable `now_ms` clock).
 pub struct MemoryIdempotencyStore {
   priv slots : Map[ReplayScope, MemorySlot]
+  priv now_ms : () -> Int64
   priv mut next_token : Int64
 }
 
 ///|
-pub fn MemoryIdempotencyStore::new() -> MemoryIdempotencyStore {
-  { slots: Map([]), next_token: 1L, }
+pub fn MemoryIdempotencyStore::new(
+  now_ms~ : () -> Int64 = () => 0L,
+) -> MemoryIdempotencyStore {
+  { slots: Map([]), now_ms, next_token: 1L, }
+}
+
+///|
+fn MemoryIdempotencyStore::sweep_expired(
+  self : MemoryIdempotencyStore,
+  now : Int64,
+) -> Unit {
+  let expired : Array[ReplayScope] = []
+  for scope, slot in self.slots {
+    if slot is Done(_, _, expires_at) && expires_at > 0L && now >= expires_at {
+      expired.push(scope)
+    }
+  }
+  for scope in expired {
+    self.slots.remove(scope)
+  }
 }
 
 ///|
@@ -82,26 +111,34 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
   self,
   scope,
   digest_sha256,
-  _ttl_ms,
+  ttl_ms,
 ) {
+  let now = (self.now_ms)()
+  self.sweep_expired(now)
   match self.slots.get(scope) {
-    Some(Done(stored)) =>
-      if stored.digest_sha256 == digest_sha256 {
-        Replay(stored)
+    Some(Done(stored_digest, output_json, _)) =>
+      if stored_digest == digest_sha256 {
+        let fresh_output = try @json.parse(output_json) catch {
+          _ => Json::null()
+        } noraise {
+          v => v
+        }
+        Replay({ digest_sha256: stored_digest, output: fresh_output, })
       } else {
         DigestMismatch
       }
-    Some(Running(in_flight_digest, _)) =>
+    Some(Running(in_flight_digest, _, _)) =>
       if in_flight_digest == digest_sha256 {
         InFlight
       } else {
         DigestMismatch
       }
     None => {
-      let token = self.next_token
+      let token = self.next_token.to_string()
       self.next_token += 1L
-      self.slots[scope] = Running(digest_sha256, token)
-      Claimed({ scope, token, })
+      let ttl = if ttl_ms > 0 { ttl_ms.to_int64() } else { 0L }
+      self.slots[scope] = Running(digest_sha256, token, ttl)
+      Claimed(ReplayLease::new(scope~, token~))
     }
   }
 }
@@ -113,8 +150,15 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
   stored,
 ) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token)) if token == lease.token =>
-      self.slots[lease.scope] = Done(stored)
+    Some(Running(_, token, ttl)) if token == lease.token => {
+      let now = (self.now_ms)()
+      let expires_at = if ttl > 0L { now + ttl } else { 0L }
+      self.slots[lease.scope] = Done(
+        stored.digest_sha256,
+        stored.output.stringify(),
+        expires_at,
+      )
+    }
     _ => ()
   }
 }
@@ -122,7 +166,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
 ///|
 pub impl IdempotencyStore for MemoryIdempotencyStore with fn abort(self, lease) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token)) if token == lease.token =>
+    Some(Running(_, token, _)) if token == lease.token =>
       self.slots.remove(lease.scope)
     _ => ()
   }

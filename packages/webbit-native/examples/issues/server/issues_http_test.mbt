@@ -443,7 +443,7 @@ async test "HTTP query coercion, auth-before-merge-422, Cookie CSRF, and 405 All
 
   let wrong_method = router.handle(svc, @wb.HttpRequest::new(Delete, "/ping"))
   assert_eq(wrong_method.status, 405)
-  assert_eq(wrong_method.header("allow"), Some("GET"))
+  assert_eq(wrong_method.header("allow"), Some("GET, HEAD, OPTIONS"))
 }
 
 ///|
@@ -619,4 +619,243 @@ async test "Router::handle turns unexpected handler errors into 500 Fault and pr
   let slug_resp = router.handle(svc, @wb.HttpRequest::new(Get, "/hello"))
   assert_eq(slug_resp.status, 200)
   assert_eq(slug_resp.body_text(), Some("hello"))
+
+  let trailing_llms = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/llms.txt/"),
+  )
+  assert_eq(trailing_llms.status, 404)
+}
+
+///|
+async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 3.1, live ops, grant-before-422, RawRoute specificity, ReadOnly replay, and 500 trace" {
+  let trace = @wb.MemoryTraceSink::new()
+  let store = @wb.MemoryIdempotencyStore::new()
+  let deps = @wb.RuntimeDeps::new(
+    idempotency=store as &@wb.IdempotencyStore,
+    trace=trace as &@wb.TraceSink,
+  )
+  let router = build_issues_router(deps~)
+  let app = router.app
+
+  router.raw_route(
+    @wb.RawRoute::new(
+      Get,
+      "/issues/export",
+      reason="Static raw route must beat parametric /issues/{id}",
+      access=Public,
+      handler=(_, _, _, _) => @wb.HttpResponse::text(200, "text/plain", "RAW"),
+    ),
+  )
+  router.raw_route(
+    @wb.RawRoute::new(
+      Get,
+      "/boom-traced",
+      reason="500 trace regression",
+      access=Public,
+      handler=(_, _, _, _) => raise BoomError::Boom,
+    ),
+  )
+
+  let late_spec : @wb.OpSpec[Unit, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="late_health",
+    toolset="system",
+    summary="Added after Router::new",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/late-health"),
+  )
+  app.add(@wb.bind(late_spec, @wb.Policy::public_unit(), (_, _) => ()))
+
+  let deny_grant_spec : @wb.OpSpec[String, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="tenant_guarded",
+    toolset="issues",
+    summary="Grant rejects suspended tenant before HTTP merge",
+    effect=Mutating,
+    input=@wb.object(b => {
+      let title = b.req("title", @wb.string(min_len=3), (s : String) => s)
+      r => r.get(title)
+    }),
+    output=@wb.empty_object(),
+    input_samples=["Valid title"],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Post, "/tenant-guarded"),
+  )
+  let deny_policy : @wb.Policy[IssueService, Unit] = @wb.Policy::authenticated(
+    scopes=["issues:write"],
+    grant=(_, _) => raise @wb.PolicyError::Forbidden("tenant suspended"),
+  )
+  app.add(@wb.bind(deny_grant_spec, deny_policy, (_, _) => ()))
+
+  assert_eq(router.verify(strict=true), [])
+  let svc = IssueService::new()
+
+  let raw_wins = router.handle(svc, @wb.HttpRequest::new(Get, "/issues/export"))
+  assert_eq(raw_wins.status, 200)
+  assert_eq(raw_wins.body_text(), Some("RAW"))
+
+  let late_resp = router.handle(svc, @wb.HttpRequest::new(Get, "/late-health"))
+  assert_eq(late_resp.status, 200)
+
+  let head_ping = router.handle(svc, @wb.HttpRequest::new(Head, "/ping"))
+  assert_eq(head_ping.status, 200)
+  assert_eq(head_ping.body_text(), Some(""))
+
+  let opt_ping = router.handle(svc, @wb.HttpRequest::new(Options, "/ping"))
+  assert_eq(opt_ping.status, 204)
+  assert_true(opt_ping.header("allow").unwrap().contains("GET"))
+  assert_true(opt_ping.header("allow").unwrap().contains("HEAD"))
+
+  let mna = router.handle(svc, @wb.HttpRequest::new(Delete, "/ping"))
+  assert_eq(mna.status, 405)
+  assert_true(mna.body_text().unwrap().contains("\"status\":405"))
+
+  let encoded_patch = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Patch,
+      "/issues/ISS%2D1",
+      Json::object(Map([("title", Json::string("Percent decoded"))])),
+      headers=[("authorization", "Bearer editor-tok")],
+    ),
+  )
+  assert_eq(encoded_patch.status, 200)
+  assert_true(encoded_patch.body_text().unwrap().contains("Percent decoded"))
+
+  let denied_before_422 = router.handle(
+    svc,
+    @wb.HttpRequest::new(
+      Post,
+      "/tenant-guarded",
+      headers=[
+        ("authorization", "Bearer editor-tok"),
+        ("content-type", "text/plain"),
+        ("idempotency-key", "k1"),
+        ("idempotency-key", "k2"),
+      ],
+      body=b"not-json",
+    ),
+  )
+  assert_eq(denied_before_422.status, 403)
+  assert_true(
+    denied_before_422.body_text().unwrap().contains("tenant suspended"),
+  )
+
+  let llms = router.handle(svc, @wb.HttpRequest::new(Get, "/llms.txt"))
+  assert_eq(llms.header("vary"), Some("Authorization, Cookie"))
+  assert_true(!llms.body_text().unwrap().contains("POST /mcp"))
+
+  let oa = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/openapi.json", headers=[
+      ("authorization", "Bearer editor-tok"),
+    ]),
+  )
+  assert_eq(oa.header("vary"), Some("Authorization, Cookie"))
+  let oa_text = oa.body_text().unwrap()
+  assert_true(oa_text.contains("\"bearerAuth\":[]"))
+  assert_true(oa_text.contains("x-webbit-scopes"))
+
+  let list1 = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/issues", headers=[
+      ("authorization", "Bearer reader-tok"),
+      ("idempotency-key", "read-key-1"),
+    ]),
+  )
+  assert_eq(list1.status, 200)
+  let _ = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/issues",
+      Json::object(Map([("title", Json::string("Fresh issue after GET"))])),
+      headers=[("authorization", "Bearer editor-tok")],
+    ),
+  )
+  let list2 = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/issues", headers=[
+      ("authorization", "Bearer reader-tok"),
+      ("idempotency-key", "read-key-1"),
+    ]),
+  )
+  assert_true(list2.body_text().unwrap().contains("Fresh issue after GET"))
+
+  let trace_before = trace.events.length()
+  let boom = router.handle(svc, @wb.HttpRequest::new(Get, "/boom-traced"))
+  assert_eq(boom.status, 500)
+  assert_eq(trace.events.length(), trace_before + 1)
+  assert_eq(
+    trace.events[trace.events.length() - 1].fault_code,
+    Some("internal.error"),
+  )
+}
+
+///|
+test "App::verify rejects safe-verb mutations, trailing slashes, embedded params, and ambiguous overlaps" {
+  let bad_app : @wb.App[Unit] = @wb.App::new()
+  let safe_mut : @wb.OpSpec[Unit, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="bad_get_delete",
+    toolset="bad",
+    summary="Destructive on GET",
+    effect=Destructive,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/danger"),
+  )
+  let overlap_a : @wb.OpSpec[String, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="overlap_a",
+    toolset="bad",
+    summary="Overlap A",
+    effect=ReadOnly,
+    input=@wb.object(b => {
+      let x = b.req("x", @wb.string(), (s : String) => s)
+      r => r.get(x)
+    }),
+    output=@wb.empty_object(),
+    input_samples=["v"],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/a/{x}/b"),
+  )
+  let overlap_b : @wb.OpSpec[String, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="overlap_b",
+    toolset="bad",
+    summary="Overlap B",
+    effect=ReadOnly,
+    input=@wb.object(b => {
+      let y = b.req("y", @wb.string(), (s : String) => s)
+      r => r.get(y)
+    }),
+    output=@wb.empty_object(),
+    input_samples=["v"],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/a/b/{y}"),
+  )
+  let trailing_op : @wb.OpSpec[Unit, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="trailing_op",
+    toolset="bad",
+    summary="Trailing slash",
+    effect=ReadOnly,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/trailing/"),
+  )
+  bad_app.add(@wb.bind(safe_mut, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(@wb.bind(overlap_a, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(@wb.bind(overlap_b, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(@wb.bind(trailing_op, @wb.Policy::public_unit(), (_, _) => ()))
+
+  let codes = bad_app.verify(strict=true).map(i => i.code)
+  assert_true(codes.contains("verify.unsafe_effect_on_safe_method"))
+  assert_true(codes.contains("verify.ambiguous_http_route"))
+  assert_true(codes.contains("verify.invalid_http_path"))
 }

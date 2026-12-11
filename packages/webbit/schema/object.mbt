@@ -86,8 +86,9 @@ pub fn[S, A] ObjectBuilder::req(
 }
 
 ///|
-/// Register a field with a default value when omitted or `null`.
-/// Always encodes explicitly so `decode(encode(x)) == Ok(x)` round-trips cleanly.
+/// Register a field with a default value used ONLY when the key is absent.
+/// Explicit JSON `null` is validated by `schema` (use `nullable(...)` to accept
+/// `null`). Secret fields omit `"default"` from JSON Schema to avoid leaking secrets.
 pub fn[S, A] ObjectBuilder::req_default(
   self : ObjectBuilder[S],
   name : String,
@@ -100,12 +101,16 @@ pub fn[S, A] ObjectBuilder::req_default(
   let effective = if secret { schema.secret() } else { schema }
   match self.mode {
     Collect(fields) => {
-      let def_json = (effective.encode_value)(default_val)
+      let def_json = if secret || effective.contains_secret() {
+        None
+      } else {
+        Some((effective.encode_value)(default_val))
+      }
       let meta_json = merge_schema_meta(
         effective.json_schema_value,
         desc,
         secret,
-        Some(def_json),
+        def_json,
       )
       fields.push({
         name,
@@ -124,7 +129,7 @@ pub fn[S, A] ObjectBuilder::req_default(
       seen_keys.insert(name)
       let ptr = join_pointer(base_ptr, name)
       match obj.get(name) {
-        None | Some(Null) => { name, cached: Some(default_val), }
+        None => { name, cached: Some(default_val), }
         Some(v) =>
           match (effective.decode_at)(v, ptr) {
             Ok(decoded) => { name, cached: Some(decoded), }
@@ -141,6 +146,9 @@ pub fn[S, A] ObjectBuilder::req_default(
 }
 
 ///|
+/// Register an optional field (`A?`). Absent key decodes to `None` and `None`
+/// is omitted on encode. Explicit JSON `null` is delegated to `schema` so
+/// `opt("k", nullable(T), ...)` preserves tri-state PATCH semantics cleanly.
 pub fn[S, A] ObjectBuilder::opt(
   self : ObjectBuilder[S],
   name : String,
@@ -179,7 +187,7 @@ pub fn[S, A] ObjectBuilder::opt(
       seen_keys.insert(name)
       let ptr = join_pointer(base_ptr, name)
       match obj.get(name) {
-        None | Some(Null) => { name, cached: Some(None), }
+        None => { name, cached: Some(None), }
         Some(v) =>
           match (effective.decode_at)(v, ptr) {
             Ok(decoded) => { name, cached: Some(Some(decoded)), }
@@ -232,10 +240,11 @@ fn build_object_json_schema(
 ) -> Json {
   let props : Map[String, Json] = Map([])
   let required : Array[Json] = []
+  let seen_req : Set[String] = Set([])
   for entry in entries {
     let (name, is_req, schema_json) = entry
     props[name] = schema_json
-    if is_req {
+    if is_req && seen_req.insert_and_check(name) {
       required.push(Json::string(name))
     }
   }

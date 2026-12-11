@@ -1,50 +1,101 @@
 ///|
-priv enum PathSegment {
-  Static(String)
-  Param(String)
+fn hex_val(ch : Char) -> Int32? {
+  if ch >= '0' && ch <= '9' {
+    Some(ch.to_int() - '0'.to_int())
+  } else if ch >= 'a' && ch <= 'f' {
+    Some(ch.to_int() - 'a'.to_int() + 10)
+  } else if ch >= 'A' && ch <= 'F' {
+    Some(ch.to_int() - 'A'.to_int() + 10)
+  } else {
+    None
+  }
 }
 
 ///|
-fn compile_path_segments(path : String) -> Array[PathSegment] {
-  let out : Array[PathSegment] = []
+fn percent_decode_segment(raw : String) -> Result[String, String] {
+  let chars = raw.to_array()
+  let bytes : Array[Byte] = []
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '%' {
+      if i + 2 >= chars.length() {
+        return Err("incomplete percent-encoding in path segment '\{raw}'")
+      }
+      match (hex_val(chars[i + 1]), hex_val(chars[i + 2])) {
+        (Some(hi), Some(lo)) => {
+          bytes.push(((hi << 4) | lo).to_byte())
+          i += 3
+        }
+        _ => return Err("invalid percent-encoding in path segment '\{raw}'")
+      }
+    } else {
+      let encoded = @utf8.encode(chars[i].to_string())
+      for b in encoded {
+        bytes.push(b)
+      }
+      i += 1
+    }
+  }
+  let buf = Bytes::from_array(bytes)
+  try @utf8.decode(buf) catch {
+    _ => Err("invalid UTF-8 sequence in percent-encoded path segment")
+  } noraise {
+    s => Ok(s)
+  }
+}
+
+///|
+/// Split a concrete request path strictly (no trailing-slash aliasing) and
+/// percent-decode each segment after splitting so `%2F` stays in one segment.
+fn split_and_decode_request_path(
+  path : String,
+) -> Result[Array[String], @spec.Fault]? {
+  if path == "" || !path.has_prefix("/") {
+    return None
+  }
+  if path == "/" {
+    return Some(Ok([]))
+  }
+  if path.has_suffix("/") {
+    return None
+  }
+  let out : Array[String] = []
+  let mut first = true
   for part in path.split("/") {
-    let seg = part.to_owned()
-    if seg == "" {
+    if first {
+      first = false
       continue
     }
-    let chars = seg.to_array()
-    if chars.length() >= 3 &&
-      chars[0] == '{' &&
-      chars[chars.length() - 1] == '}' {
-      let buf = StringBuilder()
-      for i = 1; i < chars.length() - 1; i = i + 1 {
-        buf.write_char(chars[i])
-      }
-      out.push(Param(buf.to_string()))
-    } else {
-      out.push(Static(seg))
-    }
-  }
-  out
-}
-
-///|
-fn split_request_path(path : String) -> Array[String] {
-  let out : Array[String] = []
-  for part in path.split("/") {
     let seg = part.to_owned()
-    if seg != "" {
-      out.push(seg)
+    if seg == "" {
+      return None
+    }
+    match percent_decode_segment(seg) {
+      Ok(decoded) => out.push(decoded)
+      Err(msg) =>
+        return Some(
+          Err(
+            @spec.Fault::validation(
+              [
+                {
+                  pointer: "",
+                  code: "input.invalid_path_encoding",
+                  message: msg,
+                },
+              ],
+              code="input.invalid_path_encoding",
+              message=msg,
+            ),
+          ),
+        )
     }
   }
-  out
+  Some(Ok(out))
 }
 
 ///|
-/// Match concrete path segments against a compiled pattern, returning captured
-/// `{param}` values and a static-segment specificity score (higher wins).
 fn match_segments(
-  pattern : Array[PathSegment],
+  pattern : Array[@spec.RouteSegment],
   actual : Array[String],
 ) -> (Map[String, String], Int32)? {
   if pattern.length() != actual.length() {
@@ -69,13 +120,19 @@ fn match_segments(
 priv struct CompiledOpRoute {
   op : @core.OpMeta
   bind : @spec.HttpBind
-  segments : Array[PathSegment]
+  segments : Array[@spec.RouteSegment]
 }
 
 ///|
 priv struct CompiledRawRoute[Env] {
   route : RawRoute[Env]
-  segments : Array[PathSegment]
+  segments : Array[@spec.RouteSegment]
+}
+
+///|
+priv enum MatchedTarget[Env] {
+  MatchedOp(CompiledOpRoute, Map[String, String], Bool)
+  MatchedRaw(CompiledRawRoute[Env], Map[String, String])
 }
 
 ///|
@@ -107,7 +164,6 @@ pub struct Router[Env] {
   app : @core.App[Env]
   priv authenticator : &@core.Authenticator?
   priv config : RouterConfig[Env]
-  priv op_routes : Array[CompiledOpRoute]
   priv raw_routes : Array[CompiledRawRoute[Env]]
 }
 
@@ -117,17 +173,18 @@ pub fn[Env] Router::new(
   authenticator? : &@core.Authenticator,
   config~ : RouterConfig[Env] = RouterConfig::new(),
 ) -> Router[Env] {
-  let op_routes : Array[CompiledOpRoute] = []
-  for op in app.all_ops() {
-    if op.http is Some(http) {
-      op_routes.push({
-        op,
-        bind: http,
-        segments: compile_path_segments(http.path),
-      })
+  { app, authenticator, config, raw_routes: [], }
+}
+
+///|
+fn[Env] Router::compile_live_ops(self : Router[Env]) -> Array[CompiledOpRoute] {
+  let out : Array[CompiledOpRoute] = []
+  for op in self.app.all_ops() {
+    if op.http is Some(http) && @spec.parse_route_path(http.path) is Ok(segs) {
+      out.push({ op, bind: http, segments: segs, })
     }
   }
-  { app, authenticator, config, op_routes, raw_routes: [], }
+  out
 }
 
 ///|
@@ -138,10 +195,9 @@ pub fn[Env] Router::raw_route(
   route : RawRoute[Env],
 ) -> Unit {
   self.app.register_raw_decl(route.decl)
-  self.raw_routes.push({
-    route,
-    segments: compile_path_segments(route.decl.path),
-  })
+  if @spec.parse_route_path(route.decl.path) is Ok(segs) {
+    self.raw_routes.push({ route, segments: segs, })
+  }
 }
 
 ///|
@@ -152,7 +208,12 @@ pub fn[Env] Router::verify(
 ) -> Array[@core.VerifyIssue] {
   let issues = self.app.verify(strict~)
   if self.config.mount_discovery {
-    for issue in verify_discovery_budget(self.app, self.config.discovery) {
+    for
+      issue in verify_discovery_budget(
+        self.app,
+        self.config.discovery,
+        mcp_mounted=self.config.mcp_handler is Some(_),
+      ) {
       issues.push(issue)
     }
   }
@@ -197,13 +258,10 @@ fn extract_replay_key(req : HttpRequest) -> Result[String?, @spec.Fault] {
 }
 
 ///|
-fn enforce_cookie_csrf(
+fn enforce_cookie_csrf_headers(
   req : HttpRequest,
   trusted_origins : Array[String],
 ) -> @spec.Fault? {
-  if !is_unsafe_method(req.verb) {
-    return None
-  }
   let origins = req.headers_all("origin")
   if origins.length() != 1 || !trusted_origins.contains(origins[0]) {
     return Some(
@@ -226,39 +284,48 @@ fn enforce_cookie_csrf(
 }
 
 ///|
+fn enforce_cookie_csrf(
+  req : HttpRequest,
+  trusted_origins : Array[String],
+) -> @spec.Fault? {
+  if !is_unsafe_method(req.verb) {
+    return None
+  }
+  enforce_cookie_csrf_headers(req, trusted_origins)
+}
+
+///|
 fn discovery_cache_headers(
   principal : @core.Principal?,
 ) -> Array[(String, String)] {
   match principal {
-    Some(_) => [("cache-control", "private, no-store")]
-    None => [("cache-control", "public, max-age=60")]
+    Some(_) =>
+      [
+        ("cache-control", "private, no-store"),
+        ("vary", "Authorization, Cookie"),
+      ]
+    None =>
+      [
+        ("cache-control", "public, max-age=60"),
+        ("vary", "Authorization, Cookie"),
+      ]
   }
 }
 
 ///|
 fn method_not_allowed(allowed : Array[@spec.HttpMethod]) -> HttpResponse {
   let allow_val = allowed.map(verb_to_string).join(", ")
-  let fault = @spec.Fault::conflict(
-    code="http.method_not_allowed",
-    message="HTTP method not allowed for this path",
-    hint="Retry using one of: \{allow_val}",
-  )
-  {
-    status: 405,
-    headers: [
-      ("allow", allow_val),
-      ("content-type", "application/problem+json; charset=utf-8"),
-    ],
-    body: Text(fault.to_json().stringify()),
-  }
+  HttpResponse::problem(@spec.Fault::method_not_allowed(allowed), extra_headers=[
+    ("allow", allow_val),
+  ])
 }
 
 ///|
 /// Handle an HTTP request end-to-end:
 /// 1. Authenticate & enforce Cookie Origin/CSRF gate.
 /// 2. Dispatch reserved mounts (`/mcp`, `/llms.txt`, `/openapi.json`) FIRST.
-/// 3. Match Op routes (auth/access check BEFORE parameter merge 422).
-/// 4. Match `RawRoute[Env]` handlers (enforcing `Access`).
+/// 3. Match Op and RawRoute candidates in ONE specificity pass (auto HEAD/OPTIONS).
+/// 4. Run full `Access` + `Policy::grant` BEFORE HTTP parameter merge 422.
 /// 5. Return 405/404 or map unexpected errors to a 500 RFC 9457 `Fault`.
 pub async fn[Env] Router::handle(
   self : Router[Env],
@@ -266,13 +333,23 @@ pub async fn[Env] Router::handle(
   req : HttpRequest,
 ) -> HttpResponse {
   self.dispatch(env, req) catch {
-    _ =>
+    _ => {
+      if self.config.deps.trace is Some(sink) {
+        sink.emit(
+          @core.TraceEvent::new(
+            op_name="\{verb_to_string(req.verb)} \{req.path}",
+            succeeded=false,
+            fault_code="internal.error",
+          ),
+        )
+      }
       HttpResponse::problem(
         @spec.Fault::internal(
           "internal server error",
           hint="Retry later or inspect server traces.",
         ),
       )
+    }
   }
 }
 
@@ -282,6 +359,7 @@ async fn[Env] Router::dispatch(
   env : Env,
   req : HttpRequest,
 ) -> HttpResponse {
+  let mut cookie_authenticated = false
   let principal : @core.Principal? = match self.authenticator {
     None => None
     Some(auth) =>
@@ -290,6 +368,7 @@ async fn[Env] Router::dispatch(
         Invalid(pe) => return HttpResponse::problem(@spec.IntoFault::fault(pe))
         Authenticated(id, via=Bearer) => Some(@core.Principal::from_bearer(id))
         Authenticated(id, via=Cookie) => {
+          cookie_authenticated = true
           if enforce_cookie_csrf(req, self.config.trusted_origins)
             is Some(fault) {
             return HttpResponse::problem(fault)
@@ -298,6 +377,8 @@ async fn[Env] Router::dispatch(
         }
       }
   }
+
+  let mcp_mounted = self.config.mcp_handler is Some(_)
 
   if req.path == "/mcp" {
     match self.config.mcp_handler {
@@ -314,10 +395,18 @@ async fn[Env] Router::dispatch(
   }
 
   if self.config.mount_discovery && req.path == "/llms.txt" {
-    if req.verb != Get && req.verb != Head {
-      return method_not_allowed([Get, Head])
+    if req.verb == Options {
+      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
     }
-    let body = render_llms_txt(self.app, self.config.discovery, principal?)
+    if req.verb != Get && req.verb != Head {
+      return method_not_allowed([Get, Head, Options])
+    }
+    let body = render_llms_txt(
+      self.app,
+      self.config.discovery,
+      principal?,
+      mcp_mounted~,
+    )
     let headers = discovery_cache_headers(principal)
     if req.verb == Head {
       let head_headers : Array[(String, String)] = [
@@ -337,8 +426,11 @@ async fn[Env] Router::dispatch(
   }
 
   if self.config.mount_discovery && req.path == "/openapi.json" {
+    if req.verb == Options {
+      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
+    }
     if req.verb != Get && req.verb != Head {
-      return method_not_allowed([Get, Head])
+      return method_not_allowed([Get, Head, Options])
     }
     let doc = render_openapi_json(self.app, self.config.discovery, principal?)
     let headers = discovery_cache_headers(principal)
@@ -354,69 +446,96 @@ async fn[Env] Router::dispatch(
     return HttpResponse::json(200, doc, headers~)
   }
 
-  let actual_segments = split_request_path(req.path)
-  let allowed_methods : Array[@spec.HttpMethod] = []
+  let actual_segments = match split_and_decode_request_path(req.path) {
+    None =>
+      return HttpResponse::problem(
+        @spec.Fault::not_found(
+          code="route.not_found",
+          message="no route matches \{verb_to_string(req.verb)} \{req.path}",
+          hint="Inspect available routes via GET /llms.txt or GET /openapi.json.",
+        ),
+      )
+    Some(Err(fault)) => return HttpResponse::problem(fault)
+    Some(Ok(segs)) => segs
+  }
 
-  let mut best_op : (CompiledOpRoute, Map[String, String], Int32)? = None
-  for entry in self.op_routes {
+  let allowed_methods : Array[@spec.HttpMethod] = []
+  let add_allowed = fn(m : @spec.HttpMethod) {
+    if !allowed_methods.contains(m) {
+      allowed_methods.push(m)
+    }
+  }
+
+  let mut best_match : (MatchedTarget[Env], Int32)? = None
+  let consider = fn(candidate : MatchedTarget[Env], score : Int32) {
+    match best_match {
+      Some((_, prev_score)) if prev_score >= score => ()
+      _ => best_match = Some((candidate, score))
+    }
+  }
+
+  for entry in self.compile_live_ops() {
     if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+      add_allowed(entry.bind.verb)
+      if entry.bind.verb == Get {
+        add_allowed(Head)
+      }
       if entry.bind.verb == req.verb {
-        match best_op {
-          Some((_, _, prev_score)) if prev_score >= score => ()
-          _ => best_op = Some((entry, params, score))
-        }
-      } else if !allowed_methods.contains(entry.bind.verb) {
-        allowed_methods.push(entry.bind.verb)
+        consider(MatchedOp(entry, params, false), score)
+      } else if req.verb == Head && entry.bind.verb == Get {
+        consider(MatchedOp(entry, params, true), score)
       }
     }
   }
 
-  if best_op is Some((entry, path_params, _)) {
-    if @core.check_access(entry.op.access, principal, entry.op.name)
-      is Some(fault) {
-      return HttpResponse::problem(fault)
+  for entry in self.raw_routes {
+    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+      add_allowed(entry.route.decl.verb)
+      if entry.route.decl.verb == req.verb {
+        consider(MatchedRaw(entry, params), score)
+      }
     }
-    let replay_key = match extract_replay_key(req) {
-      Err(fault) => return HttpResponse::problem(fault)
-      Ok(k) => k
-    }
-    let merged_json = match
-      merge_http_input(req, path_params, entry.op.input_schema) {
-      Err(fault) => return HttpResponse::problem(fault)
-      Ok(j) => j
-    }
-    let req_meta = match replay_key {
-      Some(k) => @core.RequestMeta::new(replay_key=k)
-      None => @core.RequestMeta::default()
-    }
-    match
-      self.app.invoke(
+  }
+
+  match best_match {
+    Some((MatchedOp(entry, path_params, strip_body), _)) => {
+      if cookie_authenticated && entry.op.effect != ReadOnly {
+        if enforce_cookie_csrf_headers(req, self.config.trusted_origins)
+          is Some(fault) {
+          return HttpResponse::problem(fault)
+        }
+      }
+      let res = self.app.invoke_deferred(
         entry.op.name,
         env,
         principal,
-        merged_json,
+        () => merge_http_input(req, path_params, entry.op.input_schema),
         deps=self.config.deps,
-        req=req_meta,
-      ) {
-      Ok(out_json) => HttpResponse::json(entry.bind.success_status, out_json)
-      Err(fault) => HttpResponse::problem(fault)
-    }
-  } else {
-    let mut best_raw : (CompiledRawRoute[Env], Map[String, String], Int32)? = None
-    for entry in self.raw_routes {
-      if match_segments(entry.segments, actual_segments)
-        is Some((params, score)) {
-        if entry.route.decl.verb == req.verb {
-          match best_raw {
-            Some((_, _, prev_score)) if prev_score >= score => ()
-            _ => best_raw = Some((entry, params, score))
+        load_req=() => {
+          if entry.op.effect == ReadOnly {
+            Ok(@core.RequestMeta::default())
+          } else {
+            match extract_replay_key(req) {
+              Err(fault) => Err(fault)
+              Ok(Some(k)) => Ok(@core.RequestMeta::new(replay_key=k))
+              Ok(None) => Ok(@core.RequestMeta::default())
+            }
           }
-        } else if !allowed_methods.contains(entry.route.decl.verb) {
-          allowed_methods.push(entry.route.decl.verb)
+        },
+      )
+      match res {
+        Ok(out_json) => {
+          let resp = HttpResponse::json(entry.bind.success_status, out_json)
+          if strip_body {
+            HttpResponse::empty(resp.status, headers=resp.headers)
+          } else {
+            resp
+          }
         }
+        Err(fault) => HttpResponse::problem(fault)
       }
     }
-    if best_raw is Some((entry, path_params, _)) {
+    Some((MatchedRaw(entry, path_params), _)) => {
       if @core.check_access(
           entry.route.decl.access,
           principal,
@@ -425,17 +544,24 @@ async fn[Env] Router::dispatch(
         is Some(fault) {
         return HttpResponse::problem(fault)
       }
-      return (entry.route.handler)(env, principal, req, path_params)
+      (entry.route.handler)(env, principal, req, path_params)
     }
-    if allowed_methods.length() > 0 {
-      return method_not_allowed(allowed_methods)
+    None => {
+      if allowed_methods.length() > 0 {
+        add_allowed(Options)
+        if req.verb == Options {
+          let allow_val = allowed_methods.map(verb_to_string).join(", ")
+          return HttpResponse::empty(204, headers=[("allow", allow_val)])
+        }
+        return method_not_allowed(allowed_methods)
+      }
+      HttpResponse::problem(
+        @spec.Fault::not_found(
+          code="route.not_found",
+          message="no route matches \{verb_to_string(req.verb)} \{req.path}",
+          hint="Inspect available routes via GET /llms.txt or GET /openapi.json.",
+        ),
+      )
     }
-    HttpResponse::problem(
-      @spec.Fault::not_found(
-        code="route.not_found",
-        message="no route matches \{verb_to_string(req.verb)} \{req.path}",
-        hint="Inspect available routes via GET /llms.txt or GET /openapi.json.",
-      ),
-    )
   }
 }

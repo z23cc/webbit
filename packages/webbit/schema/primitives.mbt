@@ -31,7 +31,7 @@ pub fn string(
         )
       }
       let val = if trim { s.trim().to_owned() } else { s }
-      let len = val.length()
+      let len = val.char_length()
       if min_len is Some(min) && len < min {
         return Err(
           field_err(

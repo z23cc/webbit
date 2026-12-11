@@ -450,3 +450,226 @@ async test "async cancellation bypasses E and PolicyError and releases in-flight
   assert_true(grant_cancelled is None)
   assert_eq(repo2.mutations, 0)
 }
+
+///|
+struct SlowCompleteStore {
+  records : Map[@wb.ReplayScope, @wb.StoredReplay]
+  inflight : Map[@wb.ReplayScope, String]
+  mut seq : Int32
+  complete_delay_ms : Int32
+  mut complete_calls : Int32
+  mut abort_calls : Int32
+}
+
+///|
+fn SlowCompleteStore::new(complete_delay_ms~ : Int32 = 0) -> SlowCompleteStore {
+  {
+    records: Map([]),
+    inflight: Map([]),
+    seq: 0,
+    complete_delay_ms,
+    complete_calls: 0,
+    abort_calls: 0,
+  }
+}
+
+///|
+impl @wb.IdempotencyStore for SlowCompleteStore with fn begin(
+  self,
+  scope,
+  digest_sha256,
+  _ttl_ms,
+) {
+  match self.records.get(scope) {
+    Some(stored) =>
+      if stored.digest_sha256 == digest_sha256 {
+        Replay(stored)
+      } else {
+        DigestMismatch
+      }
+    None =>
+      if self.inflight.contains(scope) {
+        InFlight
+      } else {
+        self.seq += 1
+        let token = "ext-\{self.seq}"
+        self.inflight[scope] = token
+        Claimed(@wb.ReplayLease::new(scope~, token~))
+      }
+  }
+}
+
+///|
+impl @wb.IdempotencyStore for SlowCompleteStore with fn complete(
+  self,
+  lease,
+  stored,
+) {
+  self.complete_calls += 1
+  if self.complete_delay_ms > 0 {
+    @async.protect_from_cancel(() => @async.sleep(self.complete_delay_ms))
+  }
+  if self.inflight.get(lease.scope) == Some(lease.token) {
+    self.inflight.remove(lease.scope)
+    self.records[lease.scope] = stored
+  }
+}
+
+///|
+impl @wb.IdempotencyStore for SlowCompleteStore with fn abort(self, lease) {
+  self.abort_calls += 1
+  if self.inflight.get(lease.scope) == Some(lease.token) {
+    self.inflight.remove(lease.scope)
+  }
+}
+
+///|
+async test "external IdempotencyStore constructs ReplayLease, expires via clock, isolates replay snapshots, and guards ReadOnly/anonymous replay" {
+  let app = build_app()
+  let repo = FakeRepo::new()
+  let ext_store = SlowCompleteStore::new()
+  let ext_deps = @wb.RuntimeDeps::new(
+    idempotency=ext_store as &@wb.IdempotencyStore,
+  )
+  let body = Json::object(
+    Map([("id", Json::string("ISS-1")), ("title", Json::string("Ext lease"))]),
+  )
+  let req = @wb.RequestMeta::new(replay_key="ext-k1")
+  assert_true(
+    app.invoke(
+      "issues_rename",
+      repo,
+      Some(editor_principal()),
+      body,
+      deps=ext_deps,
+      req~,
+    )
+    is Ok(_),
+  )
+  assert_eq(ext_store.complete_calls, 1)
+  assert_eq(ext_store.abort_calls, 0)
+  assert_true(
+    app.invoke(
+      "issues_rename",
+      repo,
+      Some(editor_principal()),
+      body,
+      deps=ext_deps,
+      req~,
+    )
+    is Ok(_),
+  )
+  assert_eq(repo.mutations, 1)
+
+  let slow_store = SlowCompleteStore::new(complete_delay_ms=60)
+  let slow_deps = @wb.RuntimeDeps::new(
+    idempotency=slow_store as &@wb.IdempotencyStore,
+  )
+  let repo_post = FakeRepo::new()
+  let req_post = @wb.RequestMeta::new(replay_key="post-commit-cancel")
+  let post_cancel = @async.with_timeout_opt(15, () => {
+    app.invoke(
+      "issues_rename",
+      repo_post,
+      Some(editor_principal()),
+      body,
+      deps=slow_deps,
+      req=req_post,
+    )
+  })
+  assert_true(post_cancel is None)
+  assert_eq(repo_post.mutations, 1)
+  assert_eq(slow_store.complete_calls, 1)
+  assert_eq(slow_store.abort_calls, 0)
+  assert_true(
+    app.invoke(
+      "issues_rename",
+      repo_post,
+      Some(editor_principal()),
+      body,
+      deps=slow_deps,
+      req=req_post,
+    )
+    is Ok(_),
+  )
+  assert_eq(repo_post.mutations, 1)
+
+  let mut now : Int64 = 1000L
+  let mem_store = @wb.MemoryIdempotencyStore::new(now_ms=() => now)
+  let mem_deps = @wb.RuntimeDeps::new(
+    idempotency=mem_store as &@wb.IdempotencyStore,
+    replay_ttl_ms=50,
+  )
+  let repo2 = FakeRepo::new()
+  let req2 = @wb.RequestMeta::new(replay_key="ttl-k1")
+  let first = app.invoke(
+    "issues_rename",
+    repo2,
+    Some(editor_principal()),
+    body,
+    deps=mem_deps,
+    req=req2,
+  )
+  match first {
+    Ok(Object(m)) => m["revision"] = Json::number(99.0)
+    _ => abort("expected JSON object result")
+  }
+  match
+    app.invoke(
+      "issues_rename",
+      repo2,
+      Some(editor_principal()),
+      body,
+      deps=mem_deps,
+      req=req2,
+    ) {
+    Ok(Object(m)) => assert_eq(m.get("revision"), Some(Json::number(2.0)))
+    _ => abort("expected unmutated replayed snapshot")
+  }
+  assert_eq(repo2.mutations, 1)
+
+  now = 1100L
+  let body2 = Json::object(
+    Map([("id", Json::string("ISS-1")), ("title", Json::string("After expiry"))]),
+  )
+  assert_true(
+    app.invoke(
+      "issues_rename",
+      repo2,
+      Some(editor_principal()),
+      body2,
+      deps=mem_deps,
+      req=req2,
+    )
+    is Ok(_),
+  )
+  assert_eq(repo2.mutations, 2)
+
+  let pub_mut_spec : @wb.OpSpec[Unit, Unit, @wb.PolicyError] = @wb.OpSpec::new(
+    name="public_mutate",
+    toolset="system",
+    summary="Public mutating op to verify anonymous replay fail-closed",
+    effect=Mutating,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+  )
+  let pub_app : @wb.App[Unit] = @wb.App::new()
+  pub_app.add(@wb.bind(pub_mut_spec, @wb.Policy::public_unit(), (_, _) => ()))
+  match
+    pub_app.invoke(
+      "public_mutate",
+      (),
+      None,
+      Json::object(Map([])),
+      deps=mem_deps,
+      req=@wb.RequestMeta::new(replay_key="anon-k"),
+    ) {
+    Err(f) => {
+      assert_eq(f.http_status(), 401)
+      assert_eq(f.code, "idempotency.auth_required")
+    }
+    Ok(_) => abort("expected 401 for anonymous mutating replay")
+  }
+}

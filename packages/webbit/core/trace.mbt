@@ -11,6 +11,18 @@ pub struct TraceEvent {
 }
 
 ///|
+pub fn TraceEvent::new(
+  op_name~ : String,
+  subject? : String,
+  redacted_input? : Json,
+  succeeded~ : Bool,
+  replayed~ : Bool = false,
+  fault_code? : String,
+) -> TraceEvent {
+  { op_name, subject, redacted_input, succeeded, replayed, fault_code, }
+}
+
+///|
 pub(open) trait TraceSink {
   fn emit(Self, TraceEvent) -> Unit
 }

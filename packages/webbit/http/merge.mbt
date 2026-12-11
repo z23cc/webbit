@@ -1,10 +1,64 @@
 ///|
+fn is_media_token_char(ch : Char) -> Bool {
+  (ch >= 'a' && ch <= 'z') ||
+  (ch >= '0' && ch <= '9') ||
+  ch == '-' ||
+  ch == '.' ||
+  ch == '+' ||
+  ch == '_'
+}
+
+///|
 fn media_type_is_json(content_type : String) -> Bool {
   let base = match content_type.split(";").head() {
     Some(part) => part.trim().to_owned().to_lower()
     None => content_type.trim().to_owned().to_lower()
   }
-  base == "application/json" || base.has_suffix("+json")
+  let parts : Array[String] = []
+  for part in base.split("/") {
+    parts.push(part.to_owned())
+  }
+  if parts.length() != 2 {
+    return false
+  }
+  let major = parts[0]
+  let minor = parts[1]
+  if major.length() == 0 || minor.length() == 0 {
+    return false
+  }
+  for ch in major {
+    if !is_media_token_char(ch) {
+      return false
+    }
+  }
+  for ch in minor {
+    if !is_media_token_char(ch) {
+      return false
+    }
+  }
+  if major == "application" && minor == "json" {
+    true
+  } else {
+    minor.has_suffix("+json") && minor.length() > 5
+  }
+}
+
+///|
+fn is_strict_decimal_int(raw : String) -> Bool {
+  let chars = raw.to_array()
+  if chars.length() == 0 {
+    return false
+  }
+  let start = if chars[0] == '-' { 1 } else { 0 }
+  if start >= chars.length() {
+    return false
+  }
+  for i = start; i < chars.length(); i = i + 1 {
+    if chars[i] < '0' || chars[i] > '9' {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -20,22 +74,34 @@ fn coerce_scalar(
   schema_opt : Json?,
   pointer : String,
 ) -> Result[Json, @schema.FieldError] {
-  let ty = match schema_opt {
+  let effective_schema = match schema_opt {
+    Some(s) => Some(@schema.unwrap_nullable_schema(s))
+    None => None
+  }
+  let ty = match effective_schema {
     Some(Object(m)) => m.get("type")
     _ => None
   }
   match ty {
-    Some(String("integer")) =>
+    Some(String("integer")) => {
+      if !is_strict_decimal_int(raw) {
+        return Err({
+          pointer,
+          code: "type.expected_integer",
+          message: "expected decimal integer parameter",
+        })
+      }
       try @string.parse_int(raw) catch {
         _ =>
           Err({
             pointer,
             code: "type.expected_integer",
-            message: "expected integer parameter",
+            message: "expected decimal integer parameter",
           })
       } noraise {
         i => Ok(Json::number(i.to_double()))
       }
+    }
     Some(String("number")) =>
       try @string.parse_double(raw) catch {
         _ =>
@@ -73,7 +139,11 @@ fn coerce_scalar(
 
 ///|
 fn is_array_schema(schema_opt : Json?) -> Json? {
-  match schema_opt {
+  let unwrapped = match schema_opt {
+    Some(s) => Some(@schema.unwrap_nullable_schema(s))
+    None => None
+  }
+  match unwrapped {
     Some(Object(m)) if m.get("type") == Some(Json::string("array")) =>
       m.get("items")
     _ => None
@@ -94,22 +164,21 @@ fn merge_http_input(
 
   if req.body.length() > 0 {
     if is_unsafe_method(req.verb) {
-      match req.header("content-type") {
-        Some(ct) if media_type_is_json(ct) => ()
-        _ =>
-          return Err(
-            @spec.Fault::validation(
-              [
-                {
-                  pointer: "",
-                  code: "http.unsupported_content_type",
-                  message: "unsafe HTTP requests with a body must send Content-Type: application/json",
-                },
-              ],
-              code="http.unsupported_content_type",
-              message="Content-Type must be application/json",
-            ),
-          )
+      let cts = req.headers_all("content-type")
+      if cts.length() != 1 || !media_type_is_json(cts[0]) {
+        return Err(
+          @spec.Fault::validation(
+            [
+              {
+                pointer: "",
+                code: "http.unsupported_content_type",
+                message: "unsafe HTTP requests with a body must send a single Content-Type: application/json header",
+              },
+            ],
+            code="http.unsupported_content_type",
+            message="Content-Type must be a single application/json header",
+          ),
+        )
       }
     }
     guard req.body_text() is Some(text) else {

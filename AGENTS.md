@@ -8,7 +8,7 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 - **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block). Contains:
   - Root author facade (`facade.mbt`): re-exports common primitives via `pub using` so app slices import only `"z23cc/webbit" @wb`.
   - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `Fault`, `IntoFault`, `OpSpec`.
-  - Tier 1 (`core/`, upcoming `http/`, `mcp/`, `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`.
+  - Tier 1 (`core/`, `http/`, upcoming `mcp/`, `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`, Sans-IO HTTP router/merge/SSE/discovery (`/llms.txt`, `/openapi.json`).
 - **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Native-only runtime and integration packages must declare `supported_targets = "+native"` in `moon.pkg`.
 
 ## Canonical Authoring Recipe (1 Op Slice)
@@ -18,7 +18,7 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 3. Use `object` root schemas for all HTTP/MCP-bound inputs (`@wb.empty_object()` for parameterless ops); every `{param}` in `HttpBind::new(verb, path)` must be a scalar top-level field of `input`.
 4. Use stock policies (`@wb.Policy::public_unit()`, `@wb.Policy::require_scopes([...])`) or `@wb.Policy::authenticated(scopes~, grant=...)`. Never branch on client-supplied origin inside handlers.
 5. Keep handlers narrow: `async (C, I) -> O raise E`. Register with `@wb.bind(spec, policy, handler)`.
-6. Always assert `app.verify(strict=true) == []` in tests.
+6. Always assert `app.verify(strict=true) == []` (or `router.verify(strict=true) == []` for HTTP apps, which also checks `RawRoute` collisions and `/llms.txt` budget) in tests.
 
 ## Verified MoonBit 1.0-rc2 Rules & Traps
 
@@ -34,10 +34,10 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 - **Async lambda inference & cancellation cleanup (critical)**:
   - Anonymous `async fn(a, b) { ... }` without explicit `raise E` defaults to broad `Error` (`[4118]`). Prefer arrow lambdas `(a, b) => ...` for inline `grant` / `run` / `@async.with_timeout_opt` callbacks.
   - Never use `try ... catch { err => { cleanup; raise err } }` for async cleanup (`[0092] fragile_catch_all`). Use `defer` / `errdefer`.
-  - Any `async` cleanup called inside `defer` / `errdefer` must be marked `nocancel` (`[0098] cancellable_defer`), as in `IdempotencyStore::abort(Self, ReplayLease) -> Unit nocancel`.
+  - Any `async` cleanup or post-commit settlement called inside `defer` / `errdefer` or protected from cancellation must be marked `nocancel` (`[0098] cancellable_defer`), as in `IdempotencyStore::abort` and `IdempotencyStore::complete`.
 - **Bidirectional schemas (single-pass cached, no macros)**:
   - Use `@wb.object(b => { let f = b.req("k", ..., s => s.f); ...; r => { f: r.get(f), ... } })`. `ObjectBuilder` decodes each field once per call (no $O(2^d)$ re-decoding) and keeps JSON Schema, RFC 6901 pointers, encoding, and `secret=true` redaction in one source of truth.
-  - Use `b.req_default(...)` for defaulted fields, `@wb.enum_str(...)` for closed string enums, `@wb.nullable(...)` for explicit JSON `null`, and `String` IDs when 64-bit precision matters.
+  - Use `b.req_default(...)` for defaulted fields, `@wb.enum_str(...)` for closed string enums, `@wb.nullable(...)` for explicit JSON `null` (`b.opt` rejects explicit `null` unless wrapped in `nullable(...)`), and `String` IDs when 64-bit precision matters.
 
 ## Required Verification Loop
 

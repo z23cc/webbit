@@ -31,6 +31,8 @@ pub fn[S] object((ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError, st
 
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> Schema[String]
 
+pub fn unwrap_nullable_schema(@json.Json) -> @json.Json
+
 // Errors
 pub(all) suberror ReaderError {
   FieldDecodeFailed(Array[FieldError])
@@ -63,6 +65,7 @@ pub fn[A] ObjectReader::get(Self, FieldKey[A]) -> A raise ReaderError
 pub struct Schema[T] {
   // private fields
 }
+pub fn[T] Schema::contains_secret(Self[T]) -> Bool
 pub fn[T] Schema::decode(Self[T], @json.Json) -> Result[T, Array[FieldError]]
 pub fn[T] Schema::describe(Self[T], String) -> Self[T]
 pub fn[T] Schema::encode(Self[T], T) -> @json.Json

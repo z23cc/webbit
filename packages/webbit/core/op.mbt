@@ -75,10 +75,13 @@ pub fn RequestMeta::new(replay_key? : String) -> RequestMeta {
 /// Opaque, type-erased operation stored in `App[Env]`.
 pub struct Op[Env] {
   meta : OpMeta
-  priv call_erased : async (Env, Principal?, Json, RuntimeDeps, RequestMeta) -> Result[
-    Json,
-    @spec.Fault,
-  ]
+  priv call_erased : async (
+    Env,
+    Principal?,
+    () -> Result[Json, @spec.Fault],
+    RuntimeDeps,
+    () -> Result[RequestMeta, @spec.Fault],
+  ) -> Result[Json, @spec.Fault]
   priv self_check : (Bool, Set[String]) -> Array[VerifyIssue]
 }
 
@@ -123,12 +126,20 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       )
     }
     if spec.http is Some(http) {
-      for param in extract_path_params(http.path) {
-        if !spec.input.has_scalar_property(param) {
-          push_issue(
-            "verify.unbound_path_param",
-            "path parameter '{\{param}}' must exist as a scalar top-level field in input schema",
-          )
+      if spec.effect != ReadOnly && http.verb.is_safe() {
+        push_issue(
+          "verify.unsafe_effect_on_safe_method",
+          "non-ReadOnly operation cannot bind to safe HTTP method \{http.verb.as_str()}",
+        )
+      }
+      if @spec.parse_route_path(http.path) is Ok(segments) {
+        for seg in segments {
+          if seg is Param(param) && !spec.input.has_scalar_property(param) {
+            push_issue(
+              "verify.unbound_path_param",
+              "path parameter '{\{param}}' must exist as a scalar top-level field in input schema",
+            )
+          }
         }
       }
     }
@@ -197,10 +208,19 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     }
     issues
   }
-  let call_erased : async (Env, Principal?, Json, RuntimeDeps, RequestMeta) -> Result[
-    Json,
-    @spec.Fault,
-  ] = async fn(env, principal_opt, raw_json, deps, req) {
+  let call_erased : async (
+    Env,
+    Principal?,
+    () -> Result[Json, @spec.Fault],
+    RuntimeDeps,
+    () -> Result[RequestMeta, @spec.Fault],
+  ) -> Result[Json, @spec.Fault] = async fn(
+    env,
+    principal_opt,
+    load_input,
+    deps,
+    load_req,
+  ) {
     let subject = match principal_opt {
       Some(p) => Some(p.subject)
       None => None
@@ -235,34 +255,22 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       Ok(output)
     }
 
-    match policy.access {
-      Public => ()
-      Authenticated(req_scopes) =>
-        match principal_opt {
-          None =>
-            return trace_fail(
-              None,
-              @spec.Fault::unauthorized(
-                "authentication required for '\{spec.name}'",
-              ),
-            )
-          Some(p) =>
-            for req_scope in req_scopes {
-              if !p.scopes.contains(req_scope) {
-                return trace_fail(
-                  None,
-                  @spec.Fault::forbidden(
-                    "missing scope '\{req_scope}'",
-                    required_scope=req_scope,
-                  ),
-                )
-              }
-            }
-        }
+    if check_access(policy.access, principal_opt, spec.name) is Some(fault) {
+      return trace_fail(None, fault)
     }
 
     let cap = (policy.grant_fn)(env, principal_opt) catch {
       e => return trace_fail(None, @spec.IntoFault::fault(e))
+    }
+
+    let req = match load_req() {
+      Err(fault) => return trace_fail(None, fault)
+      Ok(meta) => meta
+    }
+
+    let raw_json = match load_input() {
+      Err(fault) => return trace_fail(None, fault)
+      Ok(j) => j
     }
 
     let input = match spec.input.decode(raw_json) {
@@ -273,9 +281,18 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     let redacted_in = spec.input.redact(input)
 
     let active_lease : (ReplayLease, String, &IdempotencyStore)? = match
-      req.replay_key {
-      None => None
-      Some(key) => {
+      (spec.effect, req.replay_key) {
+      (ReadOnly, _) | (_, None) => None
+      (_, Some(key)) => {
+        guard principal_opt is Some(p) else {
+          return trace_fail(
+            Some(redacted_in),
+            @spec.Fault::unauthorized(
+              "idempotent replay requires an authenticated principal",
+              code="idempotency.auth_required",
+            ),
+          )
+        }
         guard deps.idempotency is Some(store) else {
           return trace_fail(
             Some(redacted_in),
@@ -286,13 +303,9 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             ),
           )
         }
-        let (tenant, subject_id) = match principal_opt {
-          Some(p) => (p.tenant, p.subject)
-          None => ("anonymous", "anonymous")
-        }
         let scope = ReplayScope::new(
-          tenant~,
-          subject=subject_id,
+          tenant=p.tenant,
+          subject=p.subject,
           op_name=spec.name,
           key~,
         )
@@ -339,16 +352,16 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     match outcome {
       Err(fault) => {
         if active_lease is Some((lease, _, store)) {
-          store.abort(lease)
           lease_settled = true
+          store.abort(lease)
         }
         trace_fail(Some(redacted_in), fault)
       }
       Ok(out) => {
+        lease_settled = true
         let encoded = spec.output.encode(out)
         if active_lease is Some((lease, digest_sha256, store)) {
           store.complete(lease, { digest_sha256, output: encoded, })
-          lease_settled = true
         }
         trace_ok(redacted_in, false, encoded)
       }

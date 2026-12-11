@@ -30,6 +30,148 @@ pub(all) enum HttpMethod {
 }
 
 ///|
+pub fn HttpMethod::is_safe(self : HttpMethod) -> Bool {
+  match self {
+    Get | Head | Options => true
+    Post | Put | Patch | Delete => false
+  }
+}
+
+///|
+pub fn HttpMethod::as_str(self : HttpMethod) -> String {
+  match self {
+    Get => "GET"
+    Head => "HEAD"
+    Post => "POST"
+    Put => "PUT"
+    Patch => "PATCH"
+    Delete => "DELETE"
+    Options => "OPTIONS"
+  }
+}
+
+///|
+/// Canonical validated route path segment shared by `core::verify`, `http::Router`,
+/// and OpenAPI discovery so verification and dispatch can never disagree.
+#derive(Debug, Eq)
+pub(all) enum RouteSegment {
+  Static(String)
+  Param(String)
+}
+
+///|
+/// Parse and validate a route template (must start with `/`, no trailing slash
+/// except `/`, no empty `//` segments, whole-segment `{param}` only, no duplicate
+/// param names, no stray braces).
+pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
+  if path == "" || !path.has_prefix("/") {
+    return Err("route path '\{path}' must start with '/'")
+  }
+  if path == "/" {
+    return Ok([])
+  }
+  if path.has_suffix("/") {
+    return Err("route path '\{path}' must not have a trailing slash")
+  }
+  let segments : Array[RouteSegment] = []
+  let seen_params : Set[String] = Set([])
+  let mut first = true
+  for part in path.split("/") {
+    if first {
+      first = false
+      continue
+    }
+    let seg = part.to_owned()
+    if seg == "" {
+      return Err("route path '\{path}' contains an empty segment")
+    }
+    let chars = seg.to_array()
+    let has_open = seg.contains("{")
+    let has_close = seg.contains("}")
+    if has_open || has_close {
+      if chars.length() < 3 ||
+        chars[0] != '{' ||
+        chars[chars.length() - 1] != '}' {
+        return Err(
+          "route path '\{path}' segment '\{seg}' must be a whole-segment '{param}'",
+        )
+      }
+      let buf = StringBuilder()
+      for i = 1; i < chars.length() - 1; i = i + 1 {
+        let ch = chars[i]
+        if ch == '{' || ch == '}' {
+          return Err("route path '\{path}' contains nested braces in '\{seg}'")
+        }
+        buf.write_char(ch)
+      }
+      let name = buf.to_string()
+      if !seen_params.insert_and_check(name) {
+        return Err("route path '\{path}' repeats parameter '{\{name}}'")
+      }
+      segments.push(Param(name))
+    } else {
+      segments.push(Static(seg))
+    }
+  }
+  Ok(segments)
+}
+
+///|
+/// Relationship between two validated same-verb route patterns.
+#derive(Debug, Eq)
+pub(all) enum RouteOverlap {
+  Disjoint
+  Identical
+  Ordered
+  Ambiguous
+}
+
+///|
+/// Classify overlap between two same-verb route patterns:
+/// - `Disjoint`: can never match the same request path
+/// - `Identical`: same static/param positions (duplicate route)
+/// - `Ordered`: overlap exists, but one has strictly more static segments
+/// - `Ambiguous`: overlap exists and both have equal static specificity (tie)
+pub fn compare_route_patterns(
+  a : Array[RouteSegment],
+  b : Array[RouteSegment],
+) -> RouteOverlap {
+  if a.length() != b.length() {
+    return Disjoint
+  }
+  let mut a_static = 0
+  let mut b_static = 0
+  let mut all_same_kind = true
+  for i = 0; i < a.length(); i = i + 1 {
+    match (a[i], b[i]) {
+      (Static(sa), Static(sb)) => {
+        if sa != sb {
+          return Disjoint
+        }
+        a_static += 1
+        b_static += 1
+      }
+      (Static(_), Param(_)) => {
+        a_static += 1
+        all_same_kind = false
+      }
+      (Param(_), Static(_)) => {
+        b_static += 1
+        all_same_kind = false
+      }
+      (Param(_), Param(_)) => ()
+    }
+  }
+  if all_same_kind {
+    Identical
+  } else if a_static == b_static {
+    Ambiguous
+  } else {
+    Ordered
+  }
+}
+
+///|
 /// Read-only HTTP binding descriptor (use `HttpBind::new` so future fields do
 /// not break callers).
 #derive(Debug, Eq)
@@ -79,6 +221,7 @@ pub(all) enum FaultCategory {
   Unauthorized
   Forbidden
   NotFound
+  MethodNotAllowed
   Conflict
   RateLimited
   Transient
@@ -133,6 +276,7 @@ pub fn Fault::http_status(self : Fault) -> Int32 {
     Unauthorized => 401
     Forbidden => 403
     NotFound => 404
+    MethodNotAllowed => 405
     Conflict => 409
     RateLimited => 429
     Transient => 503
@@ -188,6 +332,17 @@ pub fn Fault::forbidden(
     None => "Caller is not permitted to perform this operation."
   }
   Fault::make(code~, category=Forbidden, message~, hint~)
+}
+
+///|
+pub fn Fault::method_not_allowed(allowed : Array[HttpMethod]) -> Fault {
+  let allow_val = allowed.map(HttpMethod::as_str).join(", ")
+  Fault::make(
+    code="http.method_not_allowed",
+    category=MethodNotAllowed,
+    message="HTTP method not allowed for this path",
+    hint="Retry using one of: \{allow_val}",
+  )
 }
 
 ///|

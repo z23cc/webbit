@@ -8,6 +8,9 @@ import {
 }
 
 // Values
+pub fn compare_route_patterns(Array[RouteSegment], Array[RouteSegment]) -> RouteOverlap
+
+pub fn parse_route_path(String) -> Result[Array[RouteSegment], String]
 
 // Errors
 
@@ -41,6 +44,7 @@ pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, ret
 pub fn Fault::forbidden(String, code? : String, required_scope? : String) -> Self
 pub fn Fault::http_status(Self) -> Int32
 pub fn Fault::internal(String, code? : String, hint? : String) -> Self
+pub fn Fault::method_not_allowed(Array[HttpMethod]) -> Self
 pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::rate_limited(String, retry_after_ms? : Int32, code? : String, hint? : String) -> Self
 pub fn Fault::to_json(Self) -> @json.Json
@@ -54,6 +58,7 @@ pub(all) enum FaultCategory {
   Unauthorized
   Forbidden
   NotFound
+  MethodNotAllowed
   Conflict
   RateLimited
   Transient
@@ -78,6 +83,8 @@ pub(all) enum HttpMethod {
   Delete
   Options
 }
+pub fn HttpMethod::as_str(Self) -> String
+pub fn HttpMethod::is_safe(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub struct McpBind {
@@ -103,6 +110,20 @@ pub struct OpSpec[I, O, E] {
   error_samples : Array[E]
 }
 pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RouteOverlap {
+  Disjoint
+  Identical
+  Ordered
+  Ambiguous
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RouteSegment {
+  Static(String)
+  Param(String)
+}
 
 // Type aliases
 
