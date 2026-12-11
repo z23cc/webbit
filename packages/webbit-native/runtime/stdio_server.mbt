@@ -121,7 +121,7 @@ async fn log_stderr(stderr : &@aio.Writer?, msg : String) -> Unit {
 ///|
 priv struct OutgoingFrame {
   bytes : Bytes
-  done : @async.Queue[Unit]
+  on_complete : (() -> Unit)?
 }
 
 ///|
@@ -131,13 +131,14 @@ priv struct OutgoingFrame {
 ///   reading stdin (failing closed with `StartupVerifyFailed`).
 /// - Reads bounded chunks via `read_some(max_len=...)` into `StdioFrameBuffer`.
 /// - Dispatches `notifications/cancelled` immediately on the reader loop via
-///   `InFlightRegistry::cancel` without blocking behind slow workers.
+///   `InFlightRegistry::cancel` without blocking behind slow workers or a
+///   backpressured stdout pipe.
 /// - Enforces `max_stdio_in_flight` and duplicate-ID rejection via
 ///   `InFlightRegistry::try_admit` (including inline `initialize` requests).
 /// - Owns a dedicated session writer task so per-request cancellation can NEVER
 ///   tear a partially written frame under pipe backpressure, while holding each
-///   request's ID ticket until its frame is completely written and failing the
-///   session cleanly on broken stdout pipes.
+///   request's ID ticket until its frame is completely written (`on_complete`)
+///   and failing the session cleanly on broken stdout pipes.
 /// - Routes all diagnostics exclusively to `stderr` and drains in-flight workers
 ///   cleanly on input EOF.
 pub async fn[Env] serve_stdio_io(
@@ -151,37 +152,38 @@ pub async fn[Env] serve_stdio_io(
   verify_stdio_startup(session)
   let framer = session.frame_buffer()
   let registry = session.in_flight_registry()
-  let queue_cap = session.server.config.max_stdio_in_flight + 4
+  let queue_cap = session.server.config.max_stdio_in_flight * 2 + 8
   let write_queue : @async.Queue[OutgoingFrame?] = @async.Queue(
     kind=Blocking(queue_cap),
   )
 
-  let send_frame : async (Bytes) -> Unit = frame => {
-    let done : @async.Queue[Unit] = @async.Queue(kind=Blocking(1))
-    write_queue.put(Some({ bytes: frame, done, }))
-    let _ = done.get()
-  }
+  let enqueue_frame : async (Bytes, (() -> Unit)?) -> Unit = (
+    frame,
+    on_complete,
+  ) => write_queue.put(Some({ bytes: frame, on_complete, }))
 
   let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
         log_stderr(stderr, "rejected oversized STDIO frame (> \{max_bytes} B)")
-        send_frame(
+        enqueue_frame(
           encode_stdio_error_frame(
             None,
             -32600,
             "Invalid Request: STDIO frame exceeds max_frame_bytes (\{max_bytes})",
           ),
+          None,
         )
       }
       InvalidUtf8 => {
         log_stderr(stderr, "rejected invalid UTF-8 STDIO frame")
-        send_frame(
+        enqueue_frame(
           encode_stdio_error_frame(
             None,
             -32700,
             "Parse error: invalid UTF-8 in STDIO frame",
           ),
+          None,
         )
       }
     }
@@ -189,14 +191,17 @@ pub async fn[Env] serve_stdio_io(
 
   @async.with_task_group(session_group => {
     // Dedicated session-owned writer task: immune to per-request cancellation,
-    // cancelled immediately if the whole session shuts down or writer fails.
+    // releases tickets only after physical write completion, and cancels the
+    // whole session if the stdout pipe breaks.
     session_group.spawn_bg(() => {
       for ;; {
         match write_queue.get() {
           None => break
           Some(item) => {
             writer.write(item.bytes)
-            item.done.put(())
+            if item.on_complete is Some(cb) {
+              cb()
+            }
           }
         }
       }
@@ -215,8 +220,9 @@ pub async fn[Env] serve_stdio_io(
               Admitted(ticket) => {
                 let cancelled : Ref[Bool] = { val: false, }
                 let committed : Ref[Bool] = { val: false, }
+                let handed_off : Ref[Bool] = { val: false, }
                 let task = worker_group.spawn(() => {
-                  defer registry.complete(ticket)
+                  defer (if !handed_off.val { registry.complete(ticket) })
                   let step_opt = @async.handle_cancellation(() => {
                     session.handle_json(env, parsed_json)
                   }) catch {
@@ -240,9 +246,14 @@ pub async fn[Env] serve_stdio_io(
                     Some(Write(frame)) =>
                       if !cancelled.val && !@async.is_being_cancelled() {
                         // Once committed to the session writer, per-request cancel
-                        // must not tear the write or release the ticket prematurely.
+                        // must not tear the write and the ticket stays held until
+                        // writer_task completes physical delivery.
                         committed.val = true
-                        send_frame(frame)
+                        handed_off.val = true
+                        enqueue_frame(
+                          frame,
+                          Some(() => registry.complete(ticket)),
+                        )
                       }
                     Some(NoOutput) => ()
                     Some(Cancel(cid)) => {
@@ -259,19 +270,26 @@ pub async fn[Env] serve_stdio_io(
               }
               other =>
                 if session.rejection_frame(req_id, other) is Some(frame) {
-                  send_frame(frame)
+                  enqueue_frame(frame, None)
                 }
             }
           Other(Some(parsed_json)) =>
             // Keep inline requests (such as `initialize`) ordered sequentially while
-            // still enforcing in-flight ID uniqueness against concurrent workers.
+            // still enforcing in-flight ID uniqueness without blocking stdin on stdout flush.
             match extract_inline_request_id(parsed_json) {
               Some(req_id) =>
                 match registry.try_admit(req_id) {
                   Admitted(ticket) => {
-                    defer registry.complete(ticket)
+                    let mut handed_off = false
+                    defer (if !handed_off { registry.complete(ticket) })
                     match session.handle_json(env, parsed_json) {
-                      Write(frame) => send_frame(frame)
+                      Write(frame) => {
+                        handed_off = true
+                        enqueue_frame(
+                          frame,
+                          Some(() => registry.complete(ticket)),
+                        )
+                      }
                       NoOutput => ()
                       Cancel(cid) => {
                         let _ = registry.cancel(cid)
@@ -280,12 +298,12 @@ pub async fn[Env] serve_stdio_io(
                   }
                   other =>
                     if session.rejection_frame(req_id, other) is Some(frame) {
-                      send_frame(frame)
+                      enqueue_frame(frame, None)
                     }
                 }
               None =>
                 match session.handle_json(env, parsed_json) {
-                  Write(frame) => send_frame(frame)
+                  Write(frame) => enqueue_frame(frame, None)
                   NoOutput => ()
                   Cancel(cid) => {
                     let _ = registry.cancel(cid)
@@ -294,7 +312,7 @@ pub async fn[Env] serve_stdio_io(
             }
           Other(None) =>
             match session.handle_line(env, line) {
-              Write(frame) => send_frame(frame)
+              Write(frame) => enqueue_frame(frame, None)
               NoOutput => ()
               Cancel(cid) => {
                 let _ = registry.cancel(cid)

@@ -142,16 +142,28 @@ fn normalize_origin_form(raw_target : String) -> Result[String, String] {
   }
   match after_scheme {
     Some(rest) => {
-      if rest == "" || rest.has_prefix("/") {
+      let slash = rest.find("/")
+      let query = rest.find("?")
+      let frag = rest.find("#")
+      let mut auth_end = rest.length()
+      if slash is Some(i) && i < auth_end {
+        auth_end = i
+      }
+      if query is Some(i) && i < auth_end {
+        auth_end = i
+      }
+      if frag is Some(i) && i < auth_end {
+        auth_end = i
+      }
+      if auth_end == 0 {
         return Err("absolute-form request target missing authority")
       }
-      match rest.find("/") {
-        Some(idx) => Ok(rest[idx:].to_owned())
-        None =>
-          match rest.find("?") {
-            Some(qidx) => Ok("/" + rest[qidx:].to_owned())
-            None => Ok("/")
-          }
+      if slash is Some(si) && si == auth_end {
+        Ok(rest[si:].to_owned())
+      } else if query is Some(qi) && qi == auth_end {
+        Ok("/" + rest[qi:].to_owned())
+      } else {
+        Ok("/")
       }
     }
     None => Err("request target must be origin-form or http(s) absolute-form")
@@ -270,6 +282,17 @@ fn is_valid_http_token(s : String) -> Bool {
     }
   }
   true
+}
+
+///|
+fn has_illegal_header_ctl(s : String) -> Bool {
+  for c in s {
+    let n = c.to_int()
+    if (n < 0x20 && n != 0x09) || n == 0x7F {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -531,7 +554,9 @@ async fn ConnReader::read_chunked_body(
         }
       }
     }
-    if acc.length() + chunk_size > max_body_bytes {
+    // Compare against remaining budget (never `acc.length() + chunk_size`) so
+    // an attacker-controlled chunk size near Int32::MAX cannot wrap negative.
+    if chunk_size > max_body_bytes - acc.length() {
       return Err(BodyTooLarge)
     }
     let chunk = match self.read_exact(chunk_size) {
@@ -721,6 +746,12 @@ async fn read_request_head(
     }
     let lower = raw_name.to_lower()
     let val = line[colon + 1:].to_owned().trim().to_owned()
+    if has_illegal_header_ctl(val) {
+      return WireError(
+        400, "http.bad_request", "invalid control character in HTTP header field value",
+        "Remove NUL and control characters from HTTP headers.",
+      )
+    }
     headers.push((lower, val))
 
     if lower == "host" {
@@ -835,6 +866,7 @@ async fn read_request_head(
 priv struct ConnBodySink {
   tcp : @socket.Tcp
   mu : @async.Mutex
+  chunked : Bool
   mut poisoned : Bool
 }
 
@@ -854,17 +886,21 @@ impl @wb.BodySink for ConnBodySink with fn write(self, chunk) {
   if self.poisoned {
     raise RuntimeError::SseStreamClosed
   }
-  let prefix = @utf8.encode("\{encode_hex_int(chunk.length())}\r\n")
-  let frame : Array[Byte] = []
-  for b in prefix {
-    frame.push(b)
+  if self.chunked {
+    let prefix = @utf8.encode("\{encode_hex_int(chunk.length())}\r\n")
+    let frame : Array[Byte] = []
+    for b in prefix {
+      frame.push(b)
+    }
+    for b in chunk {
+      frame.push(b)
+    }
+    frame.push(b'\r')
+    frame.push(b'\n')
+    self.tcp.write(Bytes::from_array(frame))
+  } else {
+    self.tcp.write(chunk)
   }
-  for b in chunk {
-    frame.push(b)
-  }
-  frame.push(b'\r')
-  frame.push(b'\n')
-  self.tcp.write(Bytes::from_array(frame))
   completed = true
 }
 
@@ -959,6 +995,7 @@ async fn write_webbit_response(
   tcp : @socket.Tcp,
   verb : @wb.HttpMethod,
   resp : @wb.HttpResponse,
+  is_http11 : Bool,
   should_close : Bool,
 ) -> Bool {
   let bodyless = verb == Head || resp.status == 204 || resp.status == 304
@@ -1028,27 +1065,38 @@ async fn write_webbit_response(
         tcp.write(head)
         return resp_close
       }
+      // RFC 9112 §6.1: never send Transfer-Encoding: chunked to HTTP/1.0 clients;
+      // use close-delimited framing for HTTP/1.0 streams instead.
+      let use_chunked = is_http11
+      let stream_close = resp_close || !use_chunked
       // Flush status + headers immediately so SSE clients observe connection establishment
       // before the first event or keep-alive heartbeat arrives.
       let head = append_response_head(
         resp.status,
         resp.headers,
         None,
-        true,
-        resp_close,
+        use_chunked,
+        stream_close,
       )
       tcp.write(head)
-      let sink : ConnBodySink = { tcp, mu: @async.Mutex(), poisoned: false, }
+      let sink : ConnBodySink = {
+        tcp,
+        mu: @async.Mutex(),
+        chunked: use_chunked,
+        poisoned: false,
+      }
       let mut ok = false
       producer(sink as &@wb.BodySink) catch {
         _ => return true
       }
       ok = !sink.poisoned
       if ok {
-        tcp.write(b"0\r\n\r\n") catch {
-          _ => return true
+        if use_chunked {
+          tcp.write(b"0\r\n\r\n") catch {
+            _ => return true
+          }
         }
-        resp_close
+        stream_close
       } else {
         true
       }
@@ -1126,8 +1174,10 @@ pub fn[Env] NativeHttpServer::port(self : NativeHttpServer[Env]) -> Int32 {
 }
 
 ///|
-/// Gracefully stop accepting new connections, close idle keep-alive sockets,
-/// and wake `serve()` so in-flight requests drain and `serve()` returns cleanly.
+/// Gracefully stop accepting new connections and close idle keep-alive sockets
+/// immediately so `serve()` drains active in-flight requests and returns once
+/// they complete. Long-lived SSE streams finish when their producer returns or
+/// their client disconnects; cancel the `serve()` task to force immediate abort.
 /// Idempotent: safe to call multiple times.
 pub fn[Env] NativeHttpServer::close(self : NativeHttpServer[Env]) -> Unit {
   if self.shutdown_flag.val {
@@ -1201,42 +1251,37 @@ async fn[Env] NativeHttpServer::serve_connection(
       Some(Parsed(h)) => h
     }
 
-    if head.verb == Options && head.raw_target == "*" {
-      let opt_resp = @wb.HttpResponse::empty(200, headers=[
-        ("allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
-      ])
-      let close_after = write_webbit_response(
-        tcp,
-        Options,
-        opt_resp,
-        head.should_close || self.shutdown_flag.val,
-      )
-      if close_after {
-        break
-      }
-      continue
-    }
-
-    let (raw_path, query) = match split_request_target(head.raw_target) {
-      Ok(pair) => pair
-      Err(fault) => {
-        if fault.code == "http.invalid_target" {
-          write_problem_wire(
-            tcp,
-            400,
-            fault.code,
-            fault.message,
-            "Send an origin-form path or http(s) absolute-form URI.",
-            Some(head.verb),
-            true,
-          ) catch {
-            _ => ()
+    let is_options_star = head.verb == Options && head.raw_target == "*"
+    let target_pair : (String, Array[(String, String)])? = if is_options_star {
+      None
+    } else {
+      match split_request_target(head.raw_target) {
+        Ok(pair) => Some(pair)
+        Err(fault) => {
+          if fault.code == "http.invalid_target" {
+            write_problem_wire(
+              tcp,
+              400,
+              fault.code,
+              fault.message,
+              "Send an origin-form path or http(s) absolute-form URI.",
+              Some(head.verb),
+              true,
+            ) catch {
+              _ => ()
+            }
+          } else {
+            let resp = @wb.HttpResponse::problem(fault)
+            let _ = write_webbit_response(
+              tcp,
+              head.verb,
+              resp,
+              head.is_http11,
+              true,
+            )
           }
-        } else {
-          let resp = @wb.HttpResponse::problem(fault)
-          let _ = write_webbit_response(tcp, head.verb, resp, true)
+          break
         }
-        break
       }
     }
 
@@ -1328,6 +1373,24 @@ async fn[Env] NativeHttpServer::serve_connection(
         }
     }
 
+    if is_options_star {
+      let opt_resp = @wb.HttpResponse::empty(200, headers=[
+        ("allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
+      ])
+      let close_after = write_webbit_response(
+        tcp,
+        Options,
+        opt_resp,
+        head.is_http11,
+        head.should_close || self.shutdown_flag.val,
+      )
+      if close_after {
+        break
+      }
+      continue
+    }
+
+    let (raw_path, query) = target_pair.unwrap()
     let wb_req = @wb.HttpRequest::new(
       head.verb,
       raw_path,
@@ -1340,6 +1403,7 @@ async fn[Env] NativeHttpServer::serve_connection(
       tcp,
       head.verb,
       wb_resp,
+      head.is_http11,
       head.should_close || self.shutdown_flag.val,
     )
     if close_after {
@@ -1378,6 +1442,8 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
             if self.shutdown_flag.val {
               break
             }
+            // Brief backoff avoids busy-spinning on persistent EMFILE/ENFILE accept errors.
+            @async.sleep(20)
             continue
           }
         }

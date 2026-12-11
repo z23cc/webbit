@@ -15,6 +15,13 @@ test "split_request_target normalizes absolute-form, preserves raw path, and dec
     }
     Err(_) => abort("expected valid absolute-form request target")
   }
+  match split_request_target("http://localhost:8080?return=/echo") {
+    Ok((path, query)) => {
+      assert_eq(path, "/")
+      assert_eq(query, [("return", "/echo")])
+    }
+    Err(_) => abort("expected query slash not to be treated as path")
+  }
   assert_true(split_request_target("/items?bad=%ZZ") is Err(_))
   assert_true(split_request_target("/items?bad=%2") is Err(_))
   assert_true(split_request_target("relative/path") is Err(_))
@@ -392,6 +399,60 @@ async test "NativeHttpServer live loopback TCP: lossless headers, Set-Cookie, CL
       opt_star.contains("allow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
     )
 
+    // Absolute-form with query containing '/' routes to '/' (404), NOT '/echo'
+    let calls_before_abs_q = env.calls
+    let abs_q = raw_tcp_exchange(
+      port,
+      "GET http://127.0.0.1:\{port}?return=/echo HTTP/1.1\r\nHost: 127.0.0.1:\{port}\r\nConnection: close\r\n\r\n",
+    )
+    assert_true(abs_q.has_prefix("HTTP/1.1 404 "))
+    assert_eq(env.calls, calls_before_abs_q)
+
+    // OPTIONS * with declared body + Expect: 100-continue consumes body cleanly without desyncing keep-alive
+    let opt_tcp = @socket.Tcp::connect(@socket.Addr::parse("127.0.0.1:\{port}"))
+    opt_tcp.write(
+      @utf8.encode(
+        "OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:\{port}\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n",
+      ),
+    )
+    let opt_interim = match
+      @async.with_timeout_opt(500, () => opt_tcp.read_some(max_len=1024)) {
+      Some(Some(b)) => @utf8.decode_lossy(b)
+      _ => abort("expected 100 Continue on OPTIONS * with body")
+    }
+    assert_true(opt_interim.has_prefix("HTTP/1.1 100 Continue\r\n\r\n"))
+    opt_tcp.write(
+      @utf8.encode(
+        "bodyGET /cookies HTTP/1.1\r\nHost: 127.0.0.1:\{port}\r\nConnection: close\r\n\r\n",
+      ),
+    )
+    let opt_buf = StringBuilder()
+    for ;; {
+      match opt_tcp.read_some(max_len=2048) {
+        None => break
+        Some(b) => opt_buf.write_string(@utf8.decode_lossy(b))
+      }
+    }
+    opt_tcp.close()
+    let opt_wire = opt_buf.to_string()
+    assert_true(opt_wire.has_prefix("HTTP/1.1 200 OK\r\n"))
+    assert_true(opt_wire.contains("set-cookie: b=2; Path=/; HttpOnly\r\n"))
+
+    // Chunked Int32 overflow regression: 1-byte chunk + 0x7fffffff must immediately return 413
+    let chunk_overflow = raw_tcp_exchange(
+      port,
+      "POST /write HTTP/1.1\r\nHost: 127.0.0.1:\{port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n7fffffff\r\n",
+    )
+    assert_true(chunk_overflow.has_prefix("HTTP/1.1 413 "))
+    assert_true(chunk_overflow.contains("http.payload_too_large"))
+
+    // HTTP/1.0 stream uses close-delimited framing, never Transfer-Encoding: chunked
+    let http10_sse = raw_tcp_exchange(port, "GET /events-idle HTTP/1.0\r\n\r\n")
+    assert_true(http10_sse.has_prefix("HTTP/1.1 200 OK\r\n"))
+    assert_true(!http10_sse.contains("Transfer-Encoding: chunked"))
+    assert_true(http10_sse.contains("Connection: close\r\n"))
+    assert_true(http10_sse.contains("event: tick\ndata: late\n\n"))
+
     // 3. Duplicate Idempotency-Key headers are preserved losslessly and rejected with 422
     let dup_idem = raw_tcp_exchange(
       port,
@@ -756,5 +817,83 @@ async test "serve_stdio_io: cancelling a >64KiB response under OS pipe backpress
     }
     out_read.close()
     assert_true(saw_ping_51)
+  })
+}
+
+///|
+async test "serve_stdio_io: inline overload rejection under stdout backpressure does not block cancelling another in-flight worker" {
+  let (_, mcp) = build_runtime_test_stack(max_stdio_in_flight=2)
+  let env = RtEnv::new()
+  let session = @wb.StdioSession::new(
+    mcp,
+    identity=@wb.Identity::new(subject="stdio-bp2", tenant="acme", scopes=[]),
+  )
+
+  let (in_read, in_write) = @pipe.pipe()
+  let (out_read, out_write) = @pipe.pipe()
+
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      defer {
+        in_read.close()
+        out_write.close()
+      }
+      serve_stdio_io(
+        session,
+        env,
+        in_read as &@aio.Reader,
+        out_write as &@aio.Writer,
+      )
+    })
+
+    // 1. id=1 produces ~80 KiB (blocks stdout writer on OS pipe buffer).
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"big\"],\"pad_len\":80000}}}\n",
+    )
+    // 2. id=2 starts a delayed tool occupying the 2nd in-flight slot.
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"cancel-me\"],\"delay_ms\":500}}}\n",
+    )
+    @async.sleep(30)
+    // 3. id=3 triggers an inline -32001 busy reply while stdout is still backpressured,
+    //    immediately followed by cancelling id=2 BEFORE stdout is drained.
+    in_write.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n")
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n",
+    )
+    in_write.close()
+
+    // Prove id=2 was cancelled immediately BEFORE we read a single byte from stdout!
+    assert_true(
+      @async.with_timeout_opt(300, () => env.cancel_ch.get()) is Some(_),
+    )
+
+    // Now drain stdout: must see id=1 (complete) and id=3 (-32001), NEVER id=2.
+    let mut saw_id1 = false
+    let mut saw_id3_busy = false
+    let mut saw_id2 = false
+    for ;; {
+      match out_read.read_until("\n") {
+        None => break
+        Some(line) =>
+          match @json.parse(line) {
+            Object(m) =>
+              if m.get("id") == Some(Json::number(1.0)) {
+                saw_id1 = true
+              } else if m.get("id") == Some(Json::number(3.0)) {
+                assert_true(line.contains("-32001"))
+                saw_id3_busy = true
+              } else if m.get("id") == Some(Json::number(2.0)) {
+                saw_id2 = true
+              }
+            _ => abort("expected JSON-RPC object")
+          }
+      }
+    }
+    out_read.close()
+    assert_true(saw_id1)
+    assert_true(saw_id3_busy)
+    assert_true(!saw_id2)
+    assert_eq(env.calls, 1)
   })
 }
