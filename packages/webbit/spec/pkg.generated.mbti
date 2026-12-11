@@ -68,7 +68,7 @@ pub struct HttpBind {
 }
 pub fn HttpBind::new(HttpMethod, String, success_status? : Int32) -> Self
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, Hash, @debug.Debug)
 pub(all) enum HttpMethod {
   Get
   Head

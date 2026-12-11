@@ -194,3 +194,13 @@ test "accumulates multiple RFC 6901 pointer errors including nested arrays and u
     }
   }
 }
+
+///|
+test "double and int schemas reject non-finite numbers (NaN and Infinity)" {
+  let d = @schema.double(min=0.0, max=10.0)
+  let i = @schema.int(min=0, max=10)
+  assert_true(d.decode(Json::number(0.0 / 0.0)) is Err(_))
+  assert_true(d.decode(Json::number(1.0 / 0.0)) is Err(_))
+  assert_true(i.decode(Json::number(0.0 / 0.0)) is Err(_))
+  assert_true(i.decode(Json::number(1.0 / 0.0)) is Err(_))
+}

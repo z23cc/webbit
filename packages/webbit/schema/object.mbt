@@ -1,0 +1,320 @@
+///|
+/// Typed field handle carrying a cached single-pass decoded value.
+pub struct FieldKey[A] {
+  priv name : String
+  priv cached : A?
+}
+
+///|
+priv struct RegisteredField[S] {
+  name : String
+  required : Bool
+  schema_json : Json
+  write_encode : (S, Map[String, Json]) -> Unit
+  write_redact : (S, Map[String, Json]) -> Unit
+}
+
+///|
+priv enum BuilderMode[S] {
+  Collect(Array[RegisteredField[S]])
+  Decode(Map[String, Json], String, Set[String], Array[FieldError])
+}
+
+///|
+/// Builder passed into `object(...)` so `S` is inferred top-down for every
+/// getter closure (`s => s.field`) and each field decodes exactly once per call.
+pub struct ObjectBuilder[S] {
+  priv mode : BuilderMode[S]
+}
+
+///|
+pub fn[S, A] ObjectBuilder::req(
+  self : ObjectBuilder[S],
+  name : String,
+  schema : Schema[A],
+  get : (S) -> A,
+  desc? : String,
+  secret~ : Bool = false,
+) -> FieldKey[A] {
+  let effective = if secret { schema.secret() } else { schema }
+  match self.mode {
+    Collect(fields) => {
+      let meta_json = merge_schema_meta(
+        effective.json_schema_value,
+        desc,
+        secret,
+        None,
+      )
+      fields.push({
+        name,
+        required: true,
+        schema_json: meta_json,
+        write_encode: fn(parent, out) {
+          out[name] = (effective.encode_value)(get(parent))
+        },
+        write_redact: fn(parent, out) {
+          out[name] = (effective.redact_value)(get(parent))
+        },
+      })
+      { name, cached: None, }
+    }
+    Decode(obj, base_ptr, seen_keys, errs) => {
+      seen_keys.insert(name)
+      let ptr = join_pointer(base_ptr, name)
+      match obj.get(name) {
+        None => {
+          errs.push({
+            pointer: ptr,
+            code: "field.required",
+            message: "missing required field '\{name}'",
+          })
+          { name, cached: None, }
+        }
+        Some(v) =>
+          match (effective.decode_at)(v, ptr) {
+            Ok(decoded) => { name, cached: Some(decoded), }
+            Err(es) => {
+              for e in es {
+                errs.push(e)
+              }
+              { name, cached: None, }
+            }
+          }
+      }
+    }
+  }
+}
+
+///|
+/// Register a field with a default value when omitted or `null`.
+/// Always encodes explicitly so `decode(encode(x)) == Ok(x)` round-trips cleanly.
+pub fn[S, A] ObjectBuilder::req_default(
+  self : ObjectBuilder[S],
+  name : String,
+  schema : Schema[A],
+  default_val : A,
+  get : (S) -> A,
+  desc? : String,
+  secret~ : Bool = false,
+) -> FieldKey[A] {
+  let effective = if secret { schema.secret() } else { schema }
+  match self.mode {
+    Collect(fields) => {
+      let def_json = (effective.encode_value)(default_val)
+      let meta_json = merge_schema_meta(
+        effective.json_schema_value,
+        desc,
+        secret,
+        Some(def_json),
+      )
+      fields.push({
+        name,
+        required: false,
+        schema_json: meta_json,
+        write_encode: fn(parent, out) {
+          out[name] = (effective.encode_value)(get(parent))
+        },
+        write_redact: fn(parent, out) {
+          out[name] = (effective.redact_value)(get(parent))
+        },
+      })
+      { name, cached: None, }
+    }
+    Decode(obj, base_ptr, seen_keys, errs) => {
+      seen_keys.insert(name)
+      let ptr = join_pointer(base_ptr, name)
+      match obj.get(name) {
+        None | Some(Null) => { name, cached: Some(default_val), }
+        Some(v) =>
+          match (effective.decode_at)(v, ptr) {
+            Ok(decoded) => { name, cached: Some(decoded), }
+            Err(es) => {
+              for e in es {
+                errs.push(e)
+              }
+              { name, cached: None, }
+            }
+          }
+      }
+    }
+  }
+}
+
+///|
+pub fn[S, A] ObjectBuilder::opt(
+  self : ObjectBuilder[S],
+  name : String,
+  schema : Schema[A],
+  get : (S) -> A?,
+  desc? : String,
+  secret~ : Bool = false,
+) -> FieldKey[A?] {
+  let effective = if secret { schema.secret() } else { schema }
+  match self.mode {
+    Collect(fields) => {
+      let meta_json = merge_schema_meta(
+        effective.json_schema_value,
+        desc,
+        secret,
+        None,
+      )
+      fields.push({
+        name,
+        required: false,
+        schema_json: meta_json,
+        write_encode: fn(parent, out) {
+          if get(parent) is Some(v) {
+            out[name] = (effective.encode_value)(v)
+          }
+        },
+        write_redact: fn(parent, out) {
+          if get(parent) is Some(v) {
+            out[name] = (effective.redact_value)(v)
+          }
+        },
+      })
+      { name, cached: None, }
+    }
+    Decode(obj, base_ptr, seen_keys, errs) => {
+      seen_keys.insert(name)
+      let ptr = join_pointer(base_ptr, name)
+      match obj.get(name) {
+        None | Some(Null) => { name, cached: Some(None), }
+        Some(v) =>
+          match (effective.decode_at)(v, ptr) {
+            Ok(decoded) => { name, cached: Some(Some(decoded)), }
+            Err(es) => {
+              for e in es {
+                errs.push(e)
+              }
+              { name, cached: None, }
+            }
+          }
+      }
+    }
+  }
+}
+
+///|
+pub struct ObjectReader {
+  priv base_ptr : String
+}
+
+///|
+pub(all) suberror ReaderError {
+  FieldDecodeFailed(Array[FieldError])
+}
+
+///|
+/// Read a field's cached single-pass decoded value without re-running decoding or `refine`.
+pub fn[A] ObjectReader::get(
+  self : ObjectReader,
+  key : FieldKey[A],
+) -> A raise ReaderError {
+  match key.cached {
+    Some(v) => v
+    None =>
+      raise FieldDecodeFailed(
+        field_err(
+          join_pointer(self.base_ptr, key.name),
+          "schema.foreign_field_key",
+          "field key '\{key.name}' was not decoded by this object builder",
+        ),
+      )
+  }
+}
+
+///|
+fn build_object_json_schema(
+  entries : Array[(String, Bool, Json)],
+  strict : Bool,
+  desc : String?,
+) -> Json {
+  let props : Map[String, Json] = Map([])
+  let required : Array[Json] = []
+  for entry in entries {
+    let (name, is_req, schema_json) = entry
+    props[name] = schema_json
+    if is_req {
+      required.push(Json::string(name))
+    }
+  }
+  let out = base_type_map("object", desc)
+  out["properties"] = Json::object(props)
+  if required.length() > 0 {
+    out["required"] = Json::array(required)
+  }
+  if strict {
+    out["additionalProperties"] = Json::boolean(false)
+  }
+  Json::object(out)
+}
+
+///|
+fn check_unknown_keys(
+  obj : Map[String, Json],
+  allowed : Set[String],
+  base_ptr : String,
+  errs : Array[FieldError],
+) -> Unit {
+  for k, _ in obj {
+    if !allowed.contains(k) {
+      errs.push({
+        pointer: join_pointer(base_ptr, k),
+        code: "field.unknown",
+        message: "unexpected field '\{k}'",
+      })
+    }
+  }
+}
+
+///|
+/// Canonical bidirectional object schema constructor for any field count.
+pub fn[S] object(
+  spec : (ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError,
+  strict~ : Bool = true,
+  desc? : String,
+) -> Schema[S] {
+  let collected : Array[RegisteredField[S]] = []
+  let _ = spec({ mode: Collect(collected), })
+  let entries = collected.map(f => (f.name, f.required, f.schema_json))
+  let schema_json = build_object_json_schema(entries, strict, desc)
+  {
+    json_schema_value: schema_json,
+    decode_at: fn(raw, pointer) {
+      guard raw is Object(obj) else {
+        return Err(
+          field_err(pointer, "type.expected_object", "expected object"),
+        )
+      }
+      let seen_keys : Set[String] = Set([])
+      let errs : Array[FieldError] = []
+      let build = spec({ mode: Decode(obj, pointer, seen_keys, errs), })
+      if strict {
+        check_unknown_keys(obj, seen_keys, pointer, errs)
+      }
+      if errs.length() > 0 {
+        return Err(errs)
+      }
+      try build({ base_ptr: pointer, }) catch {
+        FieldDecodeFailed(es) => Err(es)
+      } noraise {
+        v => Ok(v)
+      }
+    },
+    encode_value: fn(s) {
+      let out : Map[String, Json] = Map([])
+      for f in collected {
+        (f.write_encode)(s, out)
+      }
+      Json::object(out)
+    },
+    redact_value: fn(s) {
+      let out : Map[String, Json] = Map([])
+      for f in collected {
+        (f.write_redact)(s, out)
+      }
+      Json::object(out)
+    },
+  }
+}

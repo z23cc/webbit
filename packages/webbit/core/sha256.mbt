@@ -18,62 +18,32 @@ let sha256_k : FixedArray[UInt32] = [
 ]
 
 ///|
-fn string_to_utf8_bytes(s : String) -> Array[Byte] {
-  let out : Array[Byte] = []
-  for ch in s {
-    let cp = ch.to_int()
-    if cp <= 0x7F {
-      out.push(cp.to_byte())
-    } else if cp <= 0x7FF {
-      out.push((0xC0 | (cp >> 6)).to_byte())
-      out.push((0x80 | (cp & 0x3F)).to_byte())
-    } else if cp <= 0xFFFF {
-      out.push((0xE0 | (cp >> 12)).to_byte())
-      out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
-      out.push((0x80 | (cp & 0x3F)).to_byte())
-    } else {
-      out.push((0xF0 | (cp >> 18)).to_byte())
-      out.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
-      out.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
-      out.push((0x80 | (cp & 0x3F)).to_byte())
-    }
-  }
-  out
-}
-
-///|
-fn hex_nibble(n : UInt32) -> Char {
-  match n {
-    0U => '0'
-    1U => '1'
-    2U => '2'
-    3U => '3'
-    4U => '4'
-    5U => '5'
-    6U => '6'
-    7U => '7'
-    8U => '8'
-    9U => '9'
-    10U => 'a'
-    11U => 'b'
-    12U => 'c'
-    13U => 'd'
-    14U => 'e'
-    _ => 'f'
-  }
-}
+let hex_chars : FixedArray[Char] = [
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
 
 ///|
 /// Pure MoonBit FIPS 180-4 SHA-256 hex digest over UTF-8 bytes of `input`.
 pub fn sha256_hex(input : String) -> String {
-  let msg = string_to_utf8_bytes(input)
-  let bit_len = msg.length().to_uint64() * 8UL
-  msg.push(0x80U.to_byte())
-  while msg.length() % 64 != 56 {
-    msg.push(0x00U.to_byte())
+  let raw = @utf8.encode(input)
+  let msg_len = raw.length()
+  let bit_len = msg_len.to_uint64() * 8UL
+  let pad_len = {
+    let rem = (msg_len + 9) % 64
+    if rem == 0 {
+      msg_len + 9
+    } else {
+      msg_len + 9 + (64 - rem)
+    }
   }
-  for shift = 56; shift >= 0; shift = shift - 8 {
-    msg.push(((bit_len >> shift) & 0xFFUL).to_byte())
+  let msg = FixedArray::make(pad_len, b'\x00')
+  for i = 0; i < msg_len; i = i + 1 {
+    msg[i] = raw[i]
+  }
+  msg[msg_len] = b'\x80'
+  for i = 0; i < 8; i = i + 1 {
+    let shift = (7 - i) * 8
+    msg[pad_len - 8 + i] = ((bit_len >> shift) & 0xFFUL).to_byte()
   }
 
   let mut h0 = 0x6a09e667U
@@ -86,7 +56,7 @@ pub fn sha256_hex(input : String) -> String {
   let mut h7 = 0x5be0cd19U
 
   let w = FixedArray::make(64, 0U)
-  let blocks = msg.length() / 64
+  let blocks = pad_len / 64
   for blk = 0; blk < blocks; blk = blk + 1 {
     let base = blk * 64
     for i = 0; i < 16; i = i + 1 {
@@ -143,7 +113,7 @@ pub fn sha256_hex(input : String) -> String {
   let buf = StringBuilder()
   for word in state {
     for shift = 28; shift >= 0; shift = shift - 4 {
-      buf.write_char(hex_nibble((word >> shift) & 0xFU))
+      buf.write_char(hex_chars[((word >> shift) & 0xFU).reinterpret_as_int()])
     }
   }
   buf.to_string()

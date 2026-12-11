@@ -1,0 +1,392 @@
+///|
+fn base_type_map(ty : String, desc : String?) -> Map[String, Json] {
+  let obj : Map[String, Json] = Map([])
+  obj["type"] = Json::string(ty)
+  if desc is Some(d) {
+    obj["description"] = Json::string(d)
+  }
+  obj
+}
+
+///|
+pub fn string(
+  min_len? : Int32,
+  max_len? : Int32,
+  trim~ : Bool = false,
+  desc? : String,
+) -> Schema[String] {
+  let obj = base_type_map("string", desc)
+  if min_len is Some(n) {
+    obj["minLength"] = Json::number(n.to_double())
+  }
+  if max_len is Some(n) {
+    obj["maxLength"] = Json::number(n.to_double())
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is String(s) else {
+        return Err(
+          field_err(pointer, "type.expected_string", "expected string"),
+        )
+      }
+      let val = if trim { s.trim().to_owned() } else { s }
+      let len = val.length()
+      if min_len is Some(min) && len < min {
+        return Err(
+          field_err(
+            pointer,
+            "string.min_length",
+            "must be at least \{min} characters",
+          ),
+        )
+      }
+      if max_len is Some(max) && len > max {
+        return Err(
+          field_err(
+            pointer,
+            "string.max_length",
+            "must be at most \{max} characters",
+          ),
+        )
+      }
+      Ok(val)
+    },
+    encode_value: s => Json::string(s),
+    redact_value: s => Json::string(s),
+  }
+}
+
+///|
+pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32] {
+  let obj = base_type_map("integer", desc)
+  if min is Some(n) {
+    obj["minimum"] = Json::number(n.to_double())
+  }
+  if max is Some(n) {
+    obj["maximum"] = Json::number(n.to_double())
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is Number(n, ..) else {
+        return Err(
+          field_err(pointer, "type.expected_integer", "expected integer"),
+        )
+      }
+      if n.is_nan() || n.is_inf() {
+        return Err(
+          field_err(pointer, "type.expected_integer", "expected integer"),
+        )
+      }
+      let i = n.to_int()
+      if i.to_double() != n {
+        return Err(
+          field_err(pointer, "type.expected_integer", "expected integer"),
+        )
+      }
+      if min is Some(lo) && i < lo {
+        return Err(field_err(pointer, "number.min", "must be >= \{lo}"))
+      }
+      if max is Some(hi) && i > hi {
+        return Err(field_err(pointer, "number.max", "must be <= \{hi}"))
+      }
+      Ok(i)
+    },
+    encode_value: i => Json::number(i.to_double()),
+    redact_value: i => Json::number(i.to_double()),
+  }
+}
+
+///|
+pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
+  let obj = base_type_map("number", desc)
+  if min is Some(n) {
+    obj["minimum"] = Json::number(n)
+  }
+  if max is Some(n) {
+    obj["maximum"] = Json::number(n)
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is Number(n, ..) else {
+        return Err(
+          field_err(pointer, "type.expected_number", "expected number"),
+        )
+      }
+      if n.is_nan() || n.is_inf() {
+        return Err(
+          field_err(pointer, "number.not_finite", "expected finite number"),
+        )
+      }
+      if min is Some(lo) && n < lo {
+        return Err(field_err(pointer, "number.min", "must be >= \{lo}"))
+      }
+      if max is Some(hi) && n > hi {
+        return Err(field_err(pointer, "number.max", "must be <= \{hi}"))
+      }
+      Ok(n)
+    },
+    encode_value: n => Json::number(n),
+    redact_value: n => Json::number(n),
+  }
+}
+
+///|
+pub fn boolean(desc? : String) -> Schema[Bool] {
+  let obj = base_type_map("boolean", desc)
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      match raw {
+        True => Ok(true)
+        False => Ok(false)
+        _ =>
+          Err(field_err(pointer, "type.expected_boolean", "expected boolean"))
+      }
+    },
+    encode_value: b => Json::boolean(b),
+    redact_value: b => Json::boolean(b),
+  }
+}
+
+///|
+/// Closed string-backed enum schema mapping wire strings to typed MoonBit enum values.
+pub fn[T : Eq] enum_str(
+  variants : Array[(String, T)],
+  desc? : String,
+) -> Schema[T] {
+  let obj = base_type_map("string", desc)
+  obj["enum"] = Json::array(variants.map(pair => Json::string(pair.0)))
+  let encode_fn = fn(val : T) -> Json {
+    for pair in variants {
+      if pair.1 == val {
+        return Json::string(pair.0)
+      }
+    }
+    Json::null()
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is String(s) else {
+        return Err(
+          field_err(pointer, "type.expected_string", "expected enum string"),
+        )
+      }
+      for pair in variants {
+        if pair.0 == s {
+          return Ok(pair.1)
+        }
+      }
+      let allowed = variants.map(p => p.0).join(", ")
+      Err(field_err(pointer, "enum.invalid", "must be one of: \{allowed}"))
+    },
+    encode_value: encode_fn,
+    redact_value: encode_fn,
+  }
+}
+
+///|
+/// Nullable schema allowing explicit JSON `null` (`None`) or a valid `T` (`Some(v)`).
+pub fn[T] nullable(inner : Schema[T], desc? : String) -> Schema[T?] {
+  let obj : Map[String, Json] = Map([])
+  let null_schema = base_type_map("null", None)
+  obj["anyOf"] = Json::array([
+    inner.json_schema_value,
+    Json::object(null_schema),
+  ])
+  if desc is Some(d) {
+    obj["description"] = Json::string(d)
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      match raw {
+        Null => Ok(None)
+        other =>
+          match (inner.decode_at)(other, pointer) {
+            Ok(v) => Ok(Some(v))
+            Err(es) => Err(es)
+          }
+      }
+    },
+    encode_value: v => {
+      match v {
+        None => Json::null()
+        Some(x) => (inner.encode_value)(x)
+      }
+    },
+    redact_value: v => {
+      match v {
+        None => Json::null()
+        Some(x) => (inner.redact_value)(x)
+      }
+    },
+  }
+}
+
+///|
+pub fn[T] array(
+  item : Schema[T],
+  min_items? : Int32,
+  max_items? : Int32,
+  desc? : String,
+) -> Schema[Array[T]] {
+  let obj = base_type_map("array", desc)
+  obj["items"] = item.json_schema_value
+  if min_items is Some(n) {
+    obj["minItems"] = Json::number(n.to_double())
+  }
+  if max_items is Some(n) {
+    obj["maxItems"] = Json::number(n.to_double())
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is Array(xs) else {
+        return Err(field_err(pointer, "type.expected_array", "expected array"))
+      }
+      let errs : Array[FieldError] = []
+      if min_items is Some(lo) && xs.length() < lo {
+        errs.push({
+          pointer,
+          code: "array.min_items",
+          message: "must contain at least \{lo} items",
+        })
+      }
+      if max_items is Some(hi) && xs.length() > hi {
+        errs.push({
+          pointer,
+          code: "array.max_items",
+          message: "must contain at most \{hi} items",
+        })
+      }
+      let out : Array[T] = []
+      for idx, elem in xs {
+        let elem_ptr = join_pointer(pointer, idx.to_string())
+        match (item.decode_at)(elem, elem_ptr) {
+          Ok(v) => out.push(v)
+          Err(es) =>
+            for e in es {
+              errs.push(e)
+            }
+        }
+      }
+      if errs.length() > 0 {
+        Err(errs)
+      } else {
+        Ok(out)
+      }
+    },
+    encode_value: xs => Json::array(xs.map(x => (item.encode_value)(x))),
+    redact_value: xs => Json::array(xs.map(x => (item.redact_value)(x))),
+  }
+}
+
+///|
+/// String-keyed JSON object map schema (`additionalProperties` with typed values).
+pub fn[T] map(
+  value : Schema[T],
+  min_keys? : Int32,
+  max_keys? : Int32,
+  desc? : String,
+) -> Schema[Map[String, T]] {
+  let obj = base_type_map("object", desc)
+  obj["additionalProperties"] = value.json_schema_value
+  if min_keys is Some(n) {
+    obj["minProperties"] = Json::number(n.to_double())
+  }
+  if max_keys is Some(n) {
+    obj["maxProperties"] = Json::number(n.to_double())
+  }
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is Object(m) else {
+        return Err(
+          field_err(pointer, "type.expected_object", "expected object map"),
+        )
+      }
+      let errs : Array[FieldError] = []
+      let count = m.length()
+      if min_keys is Some(lo) && count < lo {
+        errs.push({
+          pointer,
+          code: "map.min_keys",
+          message: "must contain at least \{lo} entries",
+        })
+      }
+      if max_keys is Some(hi) && count > hi {
+        errs.push({
+          pointer,
+          code: "map.max_keys",
+          message: "must contain at most \{hi} entries",
+        })
+      }
+      let out : Map[String, T] = Map([])
+      for k, v in m {
+        let k_ptr = join_pointer(pointer, k)
+        match (value.decode_at)(v, k_ptr) {
+          Ok(decoded) => out[k] = decoded
+          Err(es) =>
+            for e in es {
+              errs.push(e)
+            }
+        }
+      }
+      if errs.length() > 0 {
+        Err(errs)
+      } else {
+        Ok(out)
+      }
+    },
+    encode_value: fn(m) {
+      let out : Map[String, Json] = Map([])
+      for k, v in m {
+        out[k] = (value.encode_value)(v)
+      }
+      Json::object(out)
+    },
+    redact_value: fn(m) {
+      let out : Map[String, Json] = Map([])
+      for k, v in m {
+        out[k] = (value.redact_value)(v)
+      }
+      Json::object(out)
+    },
+  }
+}
+
+///|
+/// Empty unit object schema (`{}`) for zero-parameter operations.
+pub fn empty_object(desc? : String) -> Schema[Unit] {
+  let obj = base_type_map("object", desc)
+  obj["properties"] = Json::empty_object()
+  obj["additionalProperties"] = Json::boolean(false)
+  {
+    json_schema_value: Json::object(obj),
+    decode_at: fn(raw, pointer) {
+      guard raw is Object(m) else {
+        return Err(
+          field_err(pointer, "type.expected_object", "expected empty object"),
+        )
+      }
+      if m.length() == 0 {
+        return Ok(())
+      }
+      let errs : Array[FieldError] = []
+      for k, _ in m {
+        errs.push({
+          pointer: join_pointer(pointer, k),
+          code: "field.unknown",
+          message: "unexpected field '\{k}'",
+        })
+      }
+      Err(errs)
+    },
+    encode_value: _ => Json::empty_object(),
+    redact_value: _ => Json::empty_object(),
+  }
+}

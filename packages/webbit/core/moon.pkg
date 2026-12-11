@@ -1,3 +1,4 @@
 import {
+  "moonbitlang/core/encoding/utf8",
   "z23cc/webbit/spec",
 }

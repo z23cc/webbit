@@ -18,7 +18,7 @@ pub(all) enum Effect {
 }
 
 ///|
-#derive(Debug, Eq)
+#derive(Debug, Eq, Hash)
 pub(all) enum HttpMethod {
   Get
   Head
@@ -102,6 +102,31 @@ pub struct Fault {
 }
 
 ///|
+fn Fault::make(
+  code~ : String,
+  category~ : FaultCategory,
+  message~ : String,
+  pointer? : String,
+  retryable~ : Bool = false,
+  retry_after_ms? : Int32,
+  field_errors~ : Array[@schema.FieldError] = [],
+  hint? : String,
+  suggested_ops~ : Array[String] = [],
+) -> Fault {
+  {
+    code,
+    category,
+    message,
+    pointer,
+    retryable,
+    retry_after_ms,
+    field_errors,
+    hint,
+    suggested_ops,
+  }
+}
+
+///|
 pub fn Fault::http_status(self : Fault) -> Int32 {
   match self.category {
     Validation => 422
@@ -122,24 +147,21 @@ pub fn Fault::validation(
   message~ : String = "input validation failed",
   hint? : String,
 ) -> Fault {
-  let first_ptr = if field_errors.length() > 0 {
+  let pointer = if field_errors.length() > 0 {
     Some(field_errors[0].pointer)
   } else {
     None
   }
-  {
-    code,
-    category: Validation,
-    message,
-    pointer: first_ptr,
-    retryable: false,
-    retry_after_ms: None,
-    field_errors,
-    hint: Some(
-      hint.unwrap_or("Fix the reported JSON Pointer fields and submit again."),
+  Fault::make(
+    code~,
+    category=Validation,
+    message~,
+    pointer?,
+    field_errors~,
+    hint=hint.unwrap_or(
+      "Fix the reported JSON Pointer fields and submit again.",
     ),
-    suggested_ops: [],
-  }
+  )
 }
 
 ///|
@@ -147,17 +169,12 @@ pub fn Fault::unauthorized(
   message : String,
   code~ : String = "auth.unauthorized",
 ) -> Fault {
-  {
-    code,
-    category: Unauthorized,
-    message,
-    pointer: None,
-    retryable: false,
-    retry_after_ms: None,
-    field_errors: [],
-    hint: Some("Supply valid credentials for this transport."),
-    suggested_ops: [],
-  }
+  Fault::make(
+    code~,
+    category=Unauthorized,
+    message~,
+    hint="Supply valid credentials for this transport.",
+  )
 }
 
 ///|
@@ -170,17 +187,7 @@ pub fn Fault::forbidden(
     Some(s) => "Caller lacks required scope '\{s}'."
     None => "Caller is not permitted to perform this operation."
   }
-  {
-    code,
-    category: Forbidden,
-    message,
-    pointer: None,
-    retryable: false,
-    retry_after_ms: None,
-    field_errors: [],
-    hint: Some(hint),
-    suggested_ops: [],
-  }
+  Fault::make(code~, category=Forbidden, message~, hint~)
 }
 
 ///|
@@ -193,17 +200,16 @@ pub fn Fault::conflict(
   hint? : String,
   suggested_ops~ : Array[String] = [],
 ) -> Fault {
-  {
-    code,
-    category: Conflict,
-    message,
-    pointer,
-    retryable,
-    retry_after_ms,
-    field_errors: [],
-    hint,
-    suggested_ops,
-  }
+  Fault::make(
+    code~,
+    category=Conflict,
+    message~,
+    pointer?,
+    retryable~,
+    retry_after_ms?,
+    hint?,
+    suggested_ops~,
+  )
 }
 
 ///|
@@ -214,17 +220,14 @@ pub fn Fault::not_found(
   hint? : String,
   suggested_ops~ : Array[String] = [],
 ) -> Fault {
-  {
-    code,
-    category: NotFound,
-    message,
-    pointer,
-    retryable: false,
-    retry_after_ms: None,
-    field_errors: [],
-    hint,
-    suggested_ops,
-  }
+  Fault::make(
+    code~,
+    category=NotFound,
+    message~,
+    pointer?,
+    hint?,
+    suggested_ops~,
+  )
 }
 
 ///|
@@ -234,17 +237,14 @@ pub fn Fault::rate_limited(
   code~ : String = "rate.limited",
   hint? : String,
 ) -> Fault {
-  {
-    code,
-    category: RateLimited,
-    message,
-    pointer: None,
-    retryable: true,
-    retry_after_ms: Some(retry_after_ms),
-    field_errors: [],
-    hint: Some(hint.unwrap_or("Wait for retry_after_ms and retry.")),
-    suggested_ops: [],
-  }
+  Fault::make(
+    code~,
+    category=RateLimited,
+    message~,
+    retryable=true,
+    retry_after_ms~,
+    hint=hint.unwrap_or("Wait for retry_after_ms and retry."),
+  )
 }
 
 ///|
@@ -254,17 +254,14 @@ pub fn Fault::transient(
   retry_after_ms~ : Int32 = 500,
   hint? : String,
 ) -> Fault {
-  {
-    code,
-    category: Transient,
-    message,
-    pointer: None,
-    retryable: true,
-    retry_after_ms: Some(retry_after_ms),
-    field_errors: [],
-    hint: Some(hint.unwrap_or("Temporary failure; retry with backoff.")),
-    suggested_ops: [],
-  }
+  Fault::make(
+    code~,
+    category=Transient,
+    message~,
+    retryable=true,
+    retry_after_ms~,
+    hint=hint.unwrap_or("Temporary failure; retry with backoff."),
+  )
 }
 
 ///|
@@ -273,17 +270,7 @@ pub fn Fault::internal(
   code~ : String = "internal.error",
   hint? : String,
 ) -> Fault {
-  {
-    code,
-    category: Internal,
-    message,
-    pointer: None,
-    retryable: false,
-    retry_after_ms: None,
-    field_errors: [],
-    hint,
-    suggested_ops: [],
-  }
+  Fault::make(code~, category=Internal, message~, hint?)
 }
 
 ///|
