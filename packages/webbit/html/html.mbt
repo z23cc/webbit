@@ -1,7 +1,10 @@
 ///|
 /// Opaque XSS-safe HTML fragment. Text nodes and attribute values are always
-/// escaped; `el(...)` validates tag/attribute names, blocks inline `on*` event
-/// handlers, and enforces an allowlist on URL attributes (`href`/`action`/`src`/etc.).
+/// escaped; `el(...)` blocks raw-text & active/dangerous elements (`script`,
+/// `style`, `iframe`, `object`, `embed`, `base`, `template`, `svg`, `math`,
+/// `noscript`), strips `on*`, `srcdoc`, `style`, `http-equiv`, and `xmlns`
+/// attributes, and enforces URL allowlists on `href`/`action`/`src`/`xlink:href`/
+/// `srcset`/etc. Use `raw_trusted` exclusively for static trusted markup.
 pub struct Html {
   priv chunks : Array[String]
 }
@@ -34,11 +37,11 @@ pub fn escape_html(s : String) -> String {
 }
 
 ///|
-/// Verify a URL is safe for `href`, `action`, `src`, or `formaction`:
-/// allows relative paths starting with `/` (rejecting protocol-relative `//`
-/// and `/\`), same-page `#...` anchors, or explicit `http://` / `https://` URLs.
-/// Rejects `javascript:`, `data:`, `vbscript:`, control characters, and
-/// leading/trailing whitespace.
+/// Verify a URL is safe for `href`, `action`, `src`, `formaction`, `xlink:href`,
+/// or `srcset` candidates: allows relative paths starting with `/` (rejecting
+/// protocol-relative `//` and `/\`), same-page `#...` anchors, or explicit
+/// `http://` / `https://` URLs. Rejects `javascript:`, `data:`, `vbscript:`,
+/// control characters, and leading/trailing whitespace.
 pub fn is_safe_url(url : String) -> Bool {
   if url.length() == 0 {
     return false
@@ -69,6 +72,33 @@ pub fn is_safe_url(url : String) -> Bool {
 }
 
 ///|
+fn is_safe_srcset(raw : String) -> Bool {
+  let trimmed = raw.trim().to_owned()
+  if trimmed == "" {
+    return false
+  }
+  let mut count = 0
+  for part in trimmed.split(",") {
+    let cand = part.trim().to_owned()
+    if cand == "" {
+      return false
+    }
+    let mut url_token = ""
+    for ch in cand {
+      if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+        break
+      }
+      url_token = url_token + ch.to_string()
+    }
+    if !is_safe_url(url_token) {
+      return false
+    }
+    count += 1
+  }
+  count > 0
+}
+
+///|
 fn is_ascii_alpha(ch : Char) -> Bool {
   (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 }
@@ -94,6 +124,23 @@ fn is_valid_tag_name(tag : String) -> Bool {
 }
 
 ///|
+fn is_forbidden_tag(tag_lower : String) -> Bool {
+  match tag_lower {
+    "script"
+    | "style"
+    | "iframe"
+    | "object"
+    | "embed"
+    | "base"
+    | "template"
+    | "svg"
+    | "math"
+    | "noscript" => true
+    _ => false
+  }
+}
+
+///|
 fn is_valid_attr_name(name : String) -> Bool {
   let chars = name.to_array()
   if chars.length() == 0 || !is_ascii_alpha(chars[0]) {
@@ -106,6 +153,17 @@ fn is_valid_attr_name(name : String) -> Bool {
     }
   }
   true
+}
+
+///|
+fn is_forbidden_attr(attr_lower : String) -> Bool {
+  if attr_lower.has_prefix("on") {
+    return true
+  }
+  match attr_lower {
+    "srcdoc" | "style" | "http-equiv" | "xmlns" => true
+    _ => false
+  }
 }
 
 ///|
@@ -132,10 +190,23 @@ fn is_void_element(tag_lower : String) -> Bool {
 ///|
 fn is_url_attr(attr_lower : String) -> Bool {
   match attr_lower {
-    "href" | "action" | "src" | "formaction" | "poster" | "cite" | "data" =>
-      true
+    "href"
+    | "action"
+    | "src"
+    | "formaction"
+    | "poster"
+    | "cite"
+    | "data"
+    | "xlink:href"
+    | "background"
+    | "ping" => true
     _ => false
   }
+}
+
+///|
+fn is_srcset_attr(attr_lower : String) -> Bool {
+  attr_lower == "srcset" || attr_lower == "imagesrcset"
 }
 
 ///|
@@ -174,15 +245,21 @@ pub fn fragment(children : Array[Html]) -> Html {
 
 ///|
 /// Explicit escape hatch for pre-sanitized / static trusted HTML (such as
-/// `<!DOCTYPE html>`). Never pass untrusted user input here.
+/// `<!DOCTYPE html>` or static `<script type="module" src="/app.js">`).
+/// Never pass untrusted user input here.
 pub fn raw_trusted(html : String) -> Html {
   { chunks: [html], }
 }
 
 ///|
-/// Create an HTML element with validated tag/attribute names, automatic text &
-/// attribute escaping, URL-attribute allowlist (`href`/`action`/`src`/etc.),
-/// and automatic blocking of inline `on*` event handler attributes.
+/// Create an XSS-safe HTML element:
+/// - Rejects invalid tag names and active/raw-text elements (`script`, `style`,
+///   `iframe`, `object`, `embed`, `base`, `template`, `svg`, `math`, `noscript`).
+/// - Drops `on*` event handlers, `srcdoc`, `style`, `http-equiv`, `xmlns`, and
+///   duplicate attributes (preserving first occurrence).
+/// - Validates URL attributes (`href`/`action`/`src`/`xlink:href`/etc.) and
+///   `srcset`/`imagesrcset` candidates against `is_safe_url`.
+/// - Emits boolean attributes cleanly (omitting explicit `"false"`).
 pub fn el(
   tag : String,
   attrs~ : Array[(String, String)] = [],
@@ -192,22 +269,44 @@ pub fn el(
     return { chunks: [], }
   }
   let tag_lower = tag.to_lower()
+  if is_forbidden_tag(tag_lower) {
+    return { chunks: [], }
+  }
   let sb = StringBuilder()
   sb.write_char('<')
   sb.write_string(tag_lower)
+  let seen_attrs : Set[String] = Set([])
   for pair in attrs {
     if !is_valid_attr_name(pair.0) {
       continue
     }
     let attr_lower = pair.0.to_lower()
-    if attr_lower.has_prefix("on") {
+    if is_forbidden_attr(attr_lower) || seen_attrs.contains(attr_lower) {
       continue
     }
-    if is_boolean_attr(attr_lower) && pair.1 == "" {
+    if is_boolean_attr(attr_lower) {
+      if pair.1.trim().to_owned().to_lower() == "false" {
+        seen_attrs.insert(attr_lower)
+        continue
+      }
+      seen_attrs.insert(attr_lower)
       sb.write_char(' ')
       sb.write_string(attr_lower)
       continue
     }
+    if is_srcset_attr(attr_lower) {
+      if !is_safe_srcset(pair.1) {
+        continue
+      }
+      seen_attrs.insert(attr_lower)
+      sb.write_char(' ')
+      sb.write_string(attr_lower)
+      sb.write_string("=\"")
+      sb.write_string(escape_html(pair.1))
+      sb.write_char('"')
+      continue
+    }
+    seen_attrs.insert(attr_lower)
     let val = if is_url_attr(attr_lower) && !is_safe_url(pair.1) {
       "#"
     } else {

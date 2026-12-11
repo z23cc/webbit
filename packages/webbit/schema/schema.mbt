@@ -42,7 +42,7 @@ pub fn[T] Schema::is_object(self : Schema[T]) -> Bool {
 }
 
 ///|
-fn json_contains_write_only(node : Json) -> Bool {
+pub fn json_contains_write_only(node : Json) -> Bool {
   match node {
     Object(m) => {
       if m.get("writeOnly") == Some(Json::boolean(true)) {
@@ -145,6 +145,62 @@ pub fn[T] Schema::is_dynamic_map(self : Schema[T]) -> Bool {
     (Some(String("object")), None, Some(True)) => true
     _ => false
   }
+}
+
+///|
+/// Return true if a JSON Schema property can be projected losslessly onto a
+/// declarative HTML/WebMCP `<form>` control (non-nullable scalar or array of
+/// non-nullable scalar; `nullable` is rejected because HTML form encoding cannot
+/// distinguish JSON `null` from empty string `""`).
+pub fn is_webmcp_form_bindable_schema(prop_json : Json) -> Bool {
+  guard prop_json is Object(m) else { return false }
+  if m.contains("anyOf") {
+    return false
+  }
+  match m.get("type") {
+    Some(String("string"))
+    | Some(String("integer"))
+    | Some(String("number"))
+    | Some(String("boolean")) => true
+    Some(String("array")) =>
+      match m.get("items") {
+        Some(Object(im)) =>
+          if im.contains("anyOf") {
+            false
+          } else {
+            match im.get("type") {
+              Some(String("string"))
+              | Some(String("integer"))
+              | Some(String("number"))
+              | Some(String("boolean")) => true
+              _ => false
+            }
+          }
+        _ => false
+      }
+    _ => false
+  }
+}
+
+///|
+/// List top-level object property names (excluding `excluded`, e.g. path params)
+/// that cannot be represented losslessly as declarative WebMCP HTML form controls.
+pub fn[T] Schema::unrepresentable_webmcp_properties(
+  self : Schema[T],
+  excluded : Set[String],
+) -> Array[String] {
+  let bad : Array[String] = []
+  guard self.json_schema_value is Object(m) else { return bad }
+  guard m.get("properties") is Some(Object(props)) else { return bad }
+  for k, v in props {
+    if excluded.contains(k) {
+      continue
+    }
+    if !is_webmcp_form_bindable_schema(v) {
+      bad.push(k)
+    }
+  }
+  bad
 }
 
 ///|

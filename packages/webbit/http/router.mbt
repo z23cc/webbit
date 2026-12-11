@@ -695,8 +695,8 @@ async fn[Env] Router::dispatch(
     }
     Some(MatchedRaw(entry, path_params)) => {
       trace_target.val = entry.route.decl.path
-      match entry.route.kind {
-        Standard(handler) => {
+      match entry.route.form_post {
+        None => {
           let principal = match
             resolve_standard_principal(
               auth_state,
@@ -714,20 +714,27 @@ async fn[Env] Router::dispatch(
             is Some(fault) {
             return HttpResponse::problem(fault)
           }
-          handler(env, principal, req, path_params)
+          (entry.route.handler)(env, principal, req, path_params)
         }
-        FormPost(verify_csrf, form_handler) => {
+        Some(fp) => {
           if enforce_form_post_origin(req, self.config.trusted_origins)
             is Some(fault) {
             return HttpResponse::problem(fault)
           }
-          if auth_state is AuthNone &&
-            entry.route.decl.access is Authenticated(_) {
-            return HttpResponse::problem(
-              @spec.Fault::unauthorized(
-                "authentication required for '\{entry.route.decl.path}'",
-              ),
+          let identity_opt : @core.Identity? = match auth_state {
+            AuthNone => None
+            AuthBearer(id) => Some(id)
+            AuthCookie(id) => Some(id)
+          }
+          // Enforce Access (401/403 scopes) BEFORE Content-Type & body parsing,
+          // without prematurely constructing Principal::from_cookie_csrf_verified.
+          if @core.check_identity_access(
+              entry.route.decl.access,
+              identity_opt,
+              entry.route.decl.path,
             )
+            is Some(fault) {
+            return HttpResponse::problem(fault)
           }
           let cts = req.headers_all("content-type")
           if cts.length() != 1 || !media_type_is_form_urlencoded(cts[0]) {
@@ -753,16 +760,11 @@ async fn[Env] Router::dispatch(
             Ok(v) => v
             Err(fault) => return HttpResponse::problem(fault)
           }
-          let identity_opt : @core.Identity? = match auth_state {
-            AuthNone => None
-            AuthBearer(id) => Some(id)
-            AuthCookie(id) => Some(id)
-          }
           if enforce_form_post_csrf(
               req,
               self.config.trusted_origins,
               csrf_opt,
-              tok => verify_csrf(identity_opt, tok),
+              tok => (fp.verify_csrf)(identity_opt, req, tok),
             )
             is Some(fault) {
             return HttpResponse::problem(fault)
@@ -773,15 +775,7 @@ async fn[Env] Router::dispatch(
             AuthCookie(id) =>
               Some(@core.Principal::from_cookie_csrf_verified(id))
           }
-          if @core.check_access(
-              entry.route.decl.access,
-              principal,
-              entry.route.decl.path,
-            )
-            is Some(fault) {
-            return HttpResponse::problem(fault)
-          }
-          form_handler(env, principal, req, path_params, pairs)
+          (fp.handler)(env, principal, req, path_params, pairs)
         }
       }
     }

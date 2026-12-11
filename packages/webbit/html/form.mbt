@@ -15,7 +15,7 @@ fn is_form_scalar_schema(schema : Json) -> Bool {
 }
 
 ///|
-fn is_form_representable_schema(schema : Json) -> Bool {
+fn is_plain_form_representable_schema(schema : Json) -> Bool {
   if is_form_scalar_schema(schema) {
     return true
   }
@@ -28,6 +28,46 @@ fn is_form_representable_schema(schema : Json) -> Bool {
       }
     _ => false
   }
+}
+
+///|
+fn hex_nibble(n : Int32) -> Char {
+  if n < 10 {
+    Int32::unsafe_to_char('0'.to_int() + n)
+  } else {
+    Int32::unsafe_to_char('a'.to_int() + (n - 10))
+  }
+}
+
+///|
+/// Injective HTML-safe ID token encoding: ASCII `[A-Za-z0-9-]` pass through,
+/// while `_` and every other character (whitespace, `/`, punctuation, non-ASCII)
+/// are encoded as `_<hex>_`. Guarantees collision-free, whitespace-free `id`,
+/// `for`, and `aria-describedby` tokens for arbitrary JSON property names.
+fn encode_html_id_token(raw : String) -> String {
+  let sb = StringBuilder()
+  for ch in raw {
+    if is_ascii_alnum(ch) || ch == '-' {
+      sb.write_char(ch)
+    } else {
+      let mut cp = ch.to_int()
+      sb.write_char('_')
+      if cp == 0 {
+        sb.write_char('0')
+      } else {
+        let digits : Array[Char] = []
+        while cp > 0 {
+          digits.push(hex_nibble(cp & 0x0f))
+          cp = cp >> 4
+        }
+        for i = digits.length() - 1; i >= 0; i = i - 1 {
+          sb.write_char(digits[i])
+        }
+      }
+      sb.write_char('_')
+    }
+  }
+  sb.to_string()
 }
 
 ///|
@@ -76,14 +116,6 @@ fn schema_json_string(m : Map[String, Json], key : String) -> String? {
   match m.get(key) {
     Some(String(s)) => Some(s)
     _ => None
-  }
-}
-
-///|
-fn schema_json_bool(m : Map[String, Json], key : String) -> Bool {
-  match m.get(key) {
-    Some(True) => true
-    _ => false
   }
 }
 
@@ -159,16 +191,18 @@ fn push_field_error(
 /// from an `OpSpec[I, O, E]`.
 ///
 /// Security & correctness invariants (enforced fail-closed at runtime):
-/// - `verb` must be `Get` or `Post`; `Get` forbids non-`ReadOnly` ops and forbids
-///   `csrf_token` (so CSRF tokens are never leaked into URL query strings).
+/// - `verb` must be `Get` or `Post`; `Get` forbids non-`ReadOnly` ops, forbids
+///   `csrf_token`, and forbids any rendered secret (`writeOnly`) field.
 /// - `action` must pass `is_safe_url` (no `javascript:`, `data:`, `//`, or `#`).
 /// - When `spec.webmcp` is `Some(wm)`:
 ///   - `wm.auto_submit == true` with `spec.effect != ReadOnly` returns `Err(Fault)`.
 ///   - Any `secret=true` (`writeOnly`) field in input or output returns `Err(Fault)`.
-///   - Non-form-representable input properties (nested objects, reserved `_csrf`) return `Err(Fault)`.
+///   - Tool name must pass `@core.is_wire_safe_tool_name`.
+///   - Every rendered input property must pass `@schema.is_webmcp_form_bindable_schema`
+///     (rejecting `nullable`, nested objects, arrays of objects, and `_csrf`).
 ///   - Emits `toolname`, `tooldescription`, optional `toolautosubmit`, and per-field `toolparamdescription`.
-/// - For non-WebMCP SSR forms with `writeOnly` fields (e.g. password login), renders
-///   `<input type="password" autocomplete="off">` and NEVER echoes submitted `values`.
+/// - For non-WebMCP SSR forms with `writeOnly` fields (scalar OR array of secret),
+///   renders `<input type="password" autocomplete="off">` and NEVER echoes submitted `values`.
 /// - Aligns both `Fault.field_errors` and top-level `Fault.pointer` (e.g. `TitleTaken`
 ///   with `pointer=Some("/title")`) to inline `aria-invalid` / `role="alert"` field errors.
 pub fn[I, O, E] render_op_form(
@@ -243,6 +277,21 @@ pub fn[I, O, E] render_op_form(
     )
   }
   if spec.webmcp is Some(wm) {
+    if !@core.is_wire_safe_tool_name(wm.resolved_name(spec.name)) {
+      return Err(
+        @spec.Fault::validation(
+          [
+            {
+              pointer: "",
+              code: "webmcp.invalid_tool_name",
+              message: "WebMCP tool name '\{wm.resolved_name(spec.name)}' is not wire-safe",
+            },
+          ],
+          code="webmcp.invalid_tool_name",
+          message="WebMCP tool name is not wire-safe",
+        ),
+      )
+    }
     if wm.auto_submit && spec.effect != ReadOnly {
       return Err(
         @spec.Fault::forbidden(
@@ -297,7 +346,8 @@ pub fn[I, O, E] render_op_form(
     }
   }
 
-  // Validate representability of every rendered property fail-closed.
+  let is_webmcp = spec.webmcp is Some(_)
+  // Validate representability and GET-secret rules of every rendered property fail-closed.
   let rendered_props : Set[String] = Set([])
   for prop_name, prop_json in props {
     if path_params.contains(prop_name) {
@@ -318,14 +368,27 @@ pub fn[I, O, E] render_op_form(
         ),
       )
     }
-    if !is_form_representable_schema(prop_json) {
+    if verb == Get && @schema.json_contains_write_only(prop_json) {
+      return Err(
+        @spec.Fault::forbidden(
+          "GET form cannot include secret (writeOnly) field '\{prop_name}' for op '\{spec.name}'",
+          code="form.secret_in_get",
+        ),
+      )
+    }
+    let representable = if is_webmcp {
+      @schema.is_webmcp_form_bindable_schema(prop_json)
+    } else {
+      is_plain_form_representable_schema(prop_json)
+    }
+    if !representable {
       return Err(
         @spec.Fault::validation(
           [
             {
               pointer: @schema.join_pointer("", prop_name),
               code: "form.unrepresentable_field",
-              message: "field '\{prop_name}' cannot be represented as a flat HTML form control",
+              message: "field '\{prop_name}' cannot be represented losslessly as a flat HTML form control",
             },
           ],
           code="form.unrepresentable_field",
@@ -406,7 +469,11 @@ pub fn[I, O, E] render_op_form(
     )
   }
 
-  let is_webmcp = spec.webmcp is Some(_)
+  let safe_prefix = if id_prefix == "" {
+    ""
+  } else {
+    encode_html_id_token(id_prefix) + "-"
+  }
   for prop_name, prop_json in props {
     if path_params.contains(prop_name) {
       continue
@@ -425,13 +492,9 @@ pub fn[I, O, E] render_op_form(
       Some(d) => Some(d)
       None => schema_json_string(eff_meta, "description")
     }
-    let write_only = schema_json_bool(raw_meta, "writeOnly") ||
-      schema_json_bool(eff_meta, "writeOnly")
-    let field_id = if id_prefix == "" {
-      "field-\{prop_name}"
-    } else {
-      "\{id_prefix}-field-\{prop_name}"
-    }
+    // Recursive writeOnly check catches top-level, nullable, AND array-of-secret fields.
+    let write_only = @schema.json_contains_write_only(prop_json)
+    let field_id = "\{safe_prefix}field-\{encode_html_id_token(prop_name)}"
     let err_id = "\{field_id}-error"
     let help_id = "\{field_id}-help"
     let f_errs = field_err_map.get(prop_name).unwrap_or([])
@@ -469,17 +532,20 @@ pub fn[I, O, E] render_op_form(
         Object(im) => schema_json_string(im, "type").unwrap_or("string")
         _ => "string"
       }
-      let input_type = if item_ty == "integer" || item_ty == "number" {
+      let input_type = if write_only {
+        "password"
+      } else if item_ty == "integer" || item_ty == "number" {
         "number"
       } else {
         "text"
       }
-      let legend_children : Array[Html] = [text(prop_name)]
-      let fs_children : Array[Html] = [el("legend", children=legend_children)]
+      let fs_children : Array[Html] = [el("legend", children=[text(prop_name)])]
       let non_empty_vals : Array[String] = []
-      for v in submitted {
-        if v != "" {
-          non_empty_vals.push(v)
+      if !write_only {
+        for v in submitted {
+          if v != "" {
+            non_empty_vals.push(v)
+          }
         }
       }
       let render_item_input = fn(idx : Int32, val : String) -> Html {
@@ -487,12 +553,18 @@ pub fn[I, O, E] render_op_form(
           ("type", input_type),
           ("id", "\{field_id}-\{idx}"),
           ("name", prop_name),
-          ("value", val),
         ]
-        if item_ty == "integer" {
-          attrs.push(("step", "1"))
-        } else if item_ty == "number" {
-          attrs.push(("step", "any"))
+        if write_only {
+          attrs.push(("autocomplete", "off"))
+        } else {
+          attrs.push(("value", val))
+        }
+        if !write_only {
+          if item_ty == "integer" {
+            attrs.push(("step", "1"))
+          } else if item_ty == "number" {
+            attrs.push(("step", "any"))
+          }
         }
         if is_webmcp && desc is Some(d) && idx == 0 {
           attrs.push(("toolparamdescription", d))
@@ -508,7 +580,6 @@ pub fn[I, O, E] render_op_form(
       for idx, val in non_empty_vals {
         fs_children.push(render_item_input(idx, val))
       }
-      // Always include one trailing empty input for adding a new item without JS.
       fs_children.push(render_item_input(non_empty_vals.length(), ""))
       if desc is Some(d) {
         fs_children.push(
@@ -561,9 +632,10 @@ pub fn[I, O, E] render_op_form(
       match schema_enum_strings(eff_meta) {
         Some(variants) => {
           let options : Array[Html] = []
-          if !is_req || single_val == "" {
+          let valid_selected = variants.contains(single_val)
+          if !is_req || !valid_selected {
             let opt_attrs : Array[(String, String)] = [("value", "")]
-            if single_val == "" {
+            if !valid_selected {
               opt_attrs.push(("selected", ""))
             }
             options.push(
@@ -584,9 +656,10 @@ pub fn[I, O, E] render_op_form(
         None =>
           if ty == "boolean" {
             let options : Array[Html] = []
-            if !is_req || (single_val != "true" && single_val != "false") {
+            let valid_bool = single_val == "true" || single_val == "false"
+            if !is_req || !valid_bool {
               let opt_attrs : Array[(String, String)] = [("value", "")]
-              if single_val != "true" && single_val != "false" {
+              if !valid_bool {
                 opt_attrs.push(("selected", ""))
               }
               options.push(
@@ -617,10 +690,12 @@ pub fn[I, O, E] render_op_form(
             } else if single_val != "" {
               control_attrs.push(("value", single_val))
             }
-            if ty == "integer" {
-              control_attrs.push(("step", "1"))
-            } else if ty == "number" {
-              control_attrs.push(("step", "any"))
+            if !write_only {
+              if ty == "integer" {
+                control_attrs.push(("step", "1"))
+              } else if ty == "number" {
+                control_attrs.push(("step", "any"))
+              }
             }
             if schema_json_number_str(eff_meta, "minLength") is Some(v) {
               control_attrs.push(("minlength", v))

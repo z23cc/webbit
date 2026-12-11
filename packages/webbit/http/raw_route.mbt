@@ -1,26 +1,26 @@
 ///|
-priv enum RawRouteKind[Env] {
-  Standard(
-    async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse,
-  )
-  FormPost(
-    (@core.Identity?, String) -> Bool,
-    async (
-      Env,
-      @core.Principal?,
-      HttpRequest,
-      Map[String, String],
-      Array[(String, String)],
-    ) -> HttpResponse,
-  )
+priv struct FormPostSpec[Env] {
+  verify_csrf : (@core.Identity?, HttpRequest, String) -> Bool
+  handler : async (
+    Env,
+    @core.Principal?,
+    HttpRequest,
+    Map[String, String],
+    Array[(String, String)],
+  ) -> HttpResponse
 }
 
 ///|
 /// Authenticated escape-hatch HTTP route carrying both verification metadata
 /// (`RawRouteDecl`) and an async streaming-capable handler.
+///
+/// For `RawRoute::form_post`, the public `handler` field is a fail-closed CSRF
+/// rejection stub so calling `route.handler` directly can never bypass the
+/// `Router`'s `Origin` + `Sec-Fetch-Site` + session-bound `_csrf` gate.
 pub struct RawRoute[Env] {
   decl : @core.RawRouteDecl
-  priv kind : RawRouteKind[Env]
+  handler : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse
+  priv form_post : FormPostSpec[Env]?
 }
 
 ///|
@@ -33,21 +33,24 @@ pub fn[Env] RawRoute::new(
 ) -> RawRoute[Env] {
   {
     decl: @core.RawRouteDecl::new(verb, path, reason~, access~),
-    kind: Standard(handler),
+    handler,
+    form_post: None,
   }
 }
 
 ///|
 /// Dedicated zero-JS HTML `<form method="post">` route (`POST` only).
 /// Enforces exact `Origin` in `trusted_origins`, rejects `Sec-Fetch-Site: cross-site`,
-/// requires `Content-Type: application/x-www-form-urlencoded`, strictly parses form
-/// pairs, and verifies a single session-bound `_csrf` field via `verify_csrf` BEFORE
-/// invoking `handler` (without relaxing `X-CSRF-Token` header checks on JSON `Op`s).
+/// checks `Access` scopes before body parsing, requires
+/// `Content-Type: application/x-www-form-urlencoded`, strictly parses form pairs,
+/// and verifies a single session-bound `_csrf` field via
+/// `verify_csrf(identity, req, token)` BEFORE constructing a cookie `Principal`
+/// or invoking `handler` (without relaxing `X-CSRF-Token` header checks on JSON `Op`s).
 pub fn[Env] RawRoute::form_post(
   path : String,
   reason~ : String,
   access~ : @spec.Access,
-  verify_csrf~ : (@core.Identity?, String) -> Bool,
+  verify_csrf~ : (@core.Identity?, HttpRequest, String) -> Bool,
   handler~ : async (
     Env,
     @core.Principal?,
@@ -58,6 +61,14 @@ pub fn[Env] RawRoute::form_post(
 ) -> RawRoute[Env] {
   {
     decl: @core.RawRouteDecl::new(Post, path, reason~, access~),
-    kind: FormPost(verify_csrf, handler),
+    handler: (_env, _principal, _req, _params) => {
+      HttpResponse::problem(
+        @spec.Fault::forbidden(
+          "form_post routes must be dispatched through Router to enforce CSRF verification",
+          code="auth.csrf_failed",
+        ),
+      )
+    },
+    form_post: Some({ verify_csrf, handler, }),
   }
 }

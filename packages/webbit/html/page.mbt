@@ -70,7 +70,7 @@ pub fn[Env] form_action_route(
   path : String,
   reason~ : String,
   access~ : @spec.Access,
-  verify_csrf~ : (@core.Identity?, String) -> Bool,
+  verify_csrf~ : (@core.Identity?, @http.HttpRequest, String) -> Bool,
   handle~ : async (
     Env,
     @core.Principal?,

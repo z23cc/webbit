@@ -183,10 +183,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
           "verify.webmcp_unrepresentable_input", "WebMCP dynamic map root input cannot be projected to declarative HTML forms",
         )
       }
-      for bad_field in spec.input.unrepresentable_query_properties(path_params) {
+      for bad_field in spec.input.unrepresentable_webmcp_properties(path_params) {
         push_issue(
           "verify.webmcp_unrepresentable_input",
-          "WebMCP field '\{bad_field}' cannot be represented in declarative HTML form controls",
+          "WebMCP field '\{bad_field}' cannot be represented losslessly in declarative HTML form controls",
         )
       }
       if spec.input.json_schema() is Object(root_m) &&
@@ -229,6 +229,11 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
               "WebMCP field '\{fname}' must declare a non-empty desc for toolparamdescription and form labels",
             )
           }
+        }
+      }
+      for sample in spec.input_samples {
+        if spec.input.roundtrips_via_form(sample, path_params) is Err(msg) {
+          push_issue("verify.webmcp_form_roundtrip_mismatch", msg)
         }
       }
     }

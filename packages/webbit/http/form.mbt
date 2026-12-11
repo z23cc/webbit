@@ -90,6 +90,8 @@ pub fn HttpRequest::form(
 }
 
 ///|
+/// Decode a single form component without ever reflecting raw names or values
+/// in error messages (prevents leaking malformed `writeOnly` secret values).
 fn percent_decode_form_component(raw : String) -> Result[String, String] {
   let chars = raw.to_array()
   let bytes : Array[Byte] = []
@@ -101,14 +103,14 @@ fn percent_decode_form_component(raw : String) -> Result[String, String] {
       i += 1
     } else if ch == '%' {
       if i + 2 >= chars.length() {
-        return Err("incomplete percent-encoding in form field '\{raw}'")
+        return Err("incomplete percent-encoding in form body")
       }
       match (hex_val(chars[i + 1]), hex_val(chars[i + 2])) {
         (Some(hi), Some(lo)) => {
           bytes.push(((hi << 4) | lo).to_byte())
           i += 3
         }
-        _ => return Err("invalid percent-encoding in form field '\{raw}'")
+        _ => return Err("invalid percent-encoding in form body")
       }
     } else {
       let encoded = @utf8.encode(ch.to_string())
@@ -120,7 +122,7 @@ fn percent_decode_form_component(raw : String) -> Result[String, String] {
   }
   let buf = Bytes::from_array(bytes)
   try @utf8.decode(buf) catch {
-    _ => Err("invalid UTF-8 sequence in percent-encoded form field")
+    _ => Err("invalid UTF-8 sequence in percent-encoded form body")
   } noraise {
     s => Ok(s)
   }
@@ -138,6 +140,7 @@ fn form_encoding_fault(message : String) -> @spec.Fault {
 ///|
 /// Strictly decode an `application/x-www-form-urlencoded` body into lossless
 /// `(name, value)` pairs (`+` -> space, strict `%XX` + UTF-8 validation).
+/// Error messages never reflect raw submitted field names or values.
 pub fn decode_form_pairs(
   body : Bytes,
 ) -> Result[Array[(String, String)], @spec.Fault] {
@@ -150,6 +153,7 @@ pub fn decode_form_pairs(
     s => s
   }
   let out : Array[(String, String)] = []
+  let mut pair_idx = 0
   for seg_view in raw_text.split("&") {
     let seg = seg_view.to_owned()
     if seg == "" {
@@ -179,13 +183,20 @@ pub fn decode_form_pairs(
     }
     let k = match percent_decode_form_component(raw_k) {
       Ok(s) => s
-      Err(msg) => return Err(form_encoding_fault(msg))
+      Err(msg) =>
+        return Err(
+          form_encoding_fault("\{msg} (entry \{pair_idx}, field name)"),
+        )
     }
     let v = match percent_decode_form_component(raw_v) {
       Ok(s) => s
-      Err(msg) => return Err(form_encoding_fault(msg))
+      Err(msg) =>
+        return Err(
+          form_encoding_fault("\{msg} (entry \{pair_idx}, field value)"),
+        )
     }
     out.push((k, v))
+    pair_idx += 1
   }
   Ok(out)
 }
@@ -222,162 +233,32 @@ pub fn extract_single_form_field(
 }
 
 ///|
-fn required_field_set(input_schema : Json) -> Set[String] {
-  let out : Set[String] = Set([])
-  guard input_schema is Object(m) else { return out }
-  guard m.get("required") is Some(Array(arr)) else { return out }
-  for item in arr {
-    if item is String(name) {
-      out.insert(name)
-    }
-  }
-  out
-}
-
-///|
-fn is_non_string_scalar_schema(schema_opt : Json?) -> Bool {
-  let effective = match schema_opt {
-    Some(s) => Some(@schema.unwrap_nullable_schema(s))
-    None => None
-  }
-  match effective {
-    Some(Object(m)) =>
-      match m.get("type") {
-        Some(String("integer"))
-        | Some(String("number"))
-        | Some(String("boolean")) => true
-        _ => false
-      }
-    _ => false
-  }
-}
-
-///|
 /// Coerce decoded HTML form pairs and optional route `path_params` into a JSON
-/// object matching `input_schema` (so the caller can pass it directly to
-/// `spec.input.decode(...)` or `app.call(...)`).
-///
-/// Semantics:
-/// - `reserved_keys` (default `["_csrf"]`) are stripped from input and rejected if
-///   also declared as schema properties.
-/// - Non-required scalar fields submitted as `""` are omitted (allowing optional
-///   and `req_default` fields to fall back cleanly).
-/// - Required `integer`/`number`/`boolean` fields submitted as `""` are omitted
-///   so `Schema::decode` emits `field.required` instead of a type mismatch.
-/// - Array fields collect repeated keys and drop empty strings `""`.
-/// - Duplicate scalar keys or path/body key conflicts fail with `input.duplicate_conflict`.
+/// object matching `input_schema` (delegating to `@schema.coerce_form_pairs` so
+/// HTTP runtime and `App::verify` WebMCP round-trip checks share ONE canonical
+/// implementation).
 pub fn decode_form_input(
   pairs : Array[(String, String)],
   input_schema : Json,
   path_params~ : Map[String, String] = Map([]),
   reserved_keys~ : Array[String] = ["_csrf"],
 ) -> Result[Json, @spec.Fault] {
-  guard input_schema is Object(schema_map) else {
-    return Err(
-      @spec.Fault::validation([
-        {
-          pointer: "",
-          code: "type.expected_object",
-          message: "form input schema must be a JSON object schema",
-        },
-      ]),
-    )
-  }
-  if schema_map.get("properties") is Some(Object(props)) {
-    for rk in reserved_keys {
-      if props.contains(rk) {
-        return Err(
+  match
+    @schema.coerce_form_pairs(pairs, input_schema, path_params~, reserved_keys~) {
+    Ok(j) => Ok(j)
+    Err(errs) =>
+      if errs.length() == 1 && errs[0].code == "input.reserved_field_conflict" {
+        Err(
           @spec.Fault::validation(
-            [
-              {
-                pointer: @schema.join_pointer("", rk),
-                code: "input.reserved_field_conflict",
-                message: "schema declares reserved form field '\{rk}'",
-              },
-            ],
+            errs,
             code="input.reserved_field_conflict",
-            message="schema declares reserved form field '\{rk}'",
+            message=errs[0].message,
           ),
         )
+      } else {
+        Err(@spec.Fault::validation(errs))
       }
-    }
   }
-  let required = required_field_set(input_schema)
-  let grouped : Map[String, Array[String]] = Map([])
-  for pair in pairs {
-    if reserved_keys.contains(pair.0) {
-      continue
-    }
-    match grouped.get(pair.0) {
-      Some(arr) => arr.push(pair.1)
-      None => grouped[pair.0] = [pair.1]
-    }
-  }
-  let merged : Map[String, Json] = Map([])
-  let errs : Array[@schema.FieldError] = []
-  for k, vals in grouped {
-    let ptr = @schema.join_pointer("", k)
-    let pschema = prop_schema(input_schema, k)
-    match is_array_schema(pschema) {
-      Some(item_schema) => {
-        let non_empty : Array[String] = []
-        for raw_v in vals {
-          if raw_v != "" {
-            non_empty.push(raw_v)
-          }
-        }
-        if non_empty.length() == 0 && !required.contains(k) {
-          continue
-        }
-        let items : Array[Json] = []
-        for idx, raw_v in non_empty {
-          let elem_ptr = @schema.join_pointer(ptr, idx.to_string())
-          match coerce_scalar(raw_v, Some(item_schema), elem_ptr) {
-            Ok(jv) => items.push(jv)
-            Err(e) => errs.push(e)
-          }
-        }
-        merged[k] = Json::array(items)
-      }
-      None =>
-        if vals.length() > 1 {
-          errs.push({
-            pointer: ptr,
-            code: "input.duplicate_conflict",
-            message: "duplicate form field '\{k}' is not allowed for scalar parameter",
-          })
-        } else {
-          let raw = vals[0]
-          if raw == "" &&
-            (!required.contains(k) || is_non_string_scalar_schema(pschema)) {
-            continue
-          }
-          match coerce_scalar(raw, pschema, ptr) {
-            Ok(jv) => merged[k] = jv
-            Err(e) => errs.push(e)
-          }
-        }
-    }
-  }
-  for k, raw_v in path_params {
-    let ptr = @schema.join_pointer("", k)
-    if merged.contains(k) {
-      errs.push({
-        pointer: ptr,
-        code: "input.duplicate_conflict",
-        message: "parameter '\{k}' supplied in both path and form body",
-      })
-      continue
-    }
-    match coerce_scalar(raw_v, prop_schema(input_schema, k), ptr) {
-      Ok(jv) => merged[k] = jv
-      Err(e) => errs.push(e)
-    }
-  }
-  if errs.length() > 0 {
-    return Err(@spec.Fault::validation(errs))
-  }
-  Ok(Json::object(merged))
 }
 
 ///|

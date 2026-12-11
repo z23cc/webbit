@@ -97,12 +97,48 @@ pub fn check_access(
 }
 
 ///|
+/// Enforce `Access` against a pre-CSRF `Identity?` so routes (such as
+/// `RawRoute::form_post`) can return 401/403 before parsing request bodies
+/// without prematurely constructing `Principal::from_cookie_csrf_verified`.
+pub fn check_identity_access(
+  access : @spec.Access,
+  identity : Identity?,
+  target_name : String,
+) -> @spec.Fault? {
+  match access {
+    Public => None
+    Authenticated(req_scopes) =>
+      match identity {
+        None =>
+          Some(
+            @spec.Fault::unauthorized(
+              "authentication required for '\{target_name}'",
+            ),
+          )
+        Some(id) => {
+          for req_scope in req_scopes {
+            if !id.scopes.contains(req_scope) {
+              return Some(
+                @spec.Fault::forbidden(
+                  "missing scope '\{req_scope}'",
+                  required_scope=req_scope,
+                ),
+              )
+            }
+          }
+          None
+        }
+      }
+  }
+}
+
+///|
 fn is_reserved_path(path : String) -> Bool {
   path == "/mcp" || path == "/llms.txt" || path == "/openapi.json"
 }
 
 ///|
-fn is_wire_safe_tool_name(name : String) -> Bool {
+pub fn is_wire_safe_tool_name(name : String) -> Bool {
   if name.length() == 0 {
     return false
   }
@@ -394,6 +430,17 @@ pub async fn[Env, I, O, E] App::call(
   deps~ : RuntimeDeps = RuntimeDeps::default(),
   req~ : RequestMeta = RequestMeta::default(),
 ) -> Result[O, @spec.Fault] {
+  if self.ops_by_name.get(spec.name) is Some(registered) {
+    if registered.meta.input_schema != spec.input.json_schema() ||
+      registered.meta.output_schema != spec.output.json_schema() {
+      return Err(
+        @spec.Fault::internal(
+          "spec '\{spec.name}' does not match registered operation schema",
+          code="internal.spec_mismatch",
+        ),
+      )
+    }
+  }
   match
     self.invoke(
       spec.name,

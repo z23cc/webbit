@@ -12,6 +12,8 @@ pub fn[T] array(Schema[T], min_items? : Int32, max_items? : Int32, desc? : Strin
 
 pub fn boolean(desc? : String) -> Schema[Bool]
 
+pub fn coerce_form_pairs(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, Array[FieldError]]
+
 pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double]
 
 pub fn empty_object(desc? : String) -> Schema[Unit]
@@ -24,7 +26,11 @@ pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32]
 
 pub fn is_query_bindable_schema(@json.Json) -> Bool
 
+pub fn is_webmcp_form_bindable_schema(@json.Json) -> Bool
+
 pub fn join_pointer(String, String) -> String
+
+pub fn json_contains_write_only(@json.Json) -> Bool
 
 pub fn[T] map(Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> Schema[Map[String, T]]
 
@@ -78,8 +84,10 @@ pub fn[T] Schema::is_object(Self[T]) -> Bool
 pub fn[T] Schema::json_schema(Self[T]) -> @json.Json
 pub fn[T] Schema::redact(Self[T], T) -> @json.Json
 pub fn[T] Schema::refine(Self[T], code~ : String, message~ : String, (T) -> Bool) -> Self[T]
+pub fn[T : Eq] Schema::roundtrips_via_form(Self[T], T, @set.Set[String]) -> Result[Unit, String]
 pub fn[T] Schema::secret(Self[T]) -> Self[T]
 pub fn[T] Schema::unrepresentable_query_properties(Self[T], @set.Set[String]) -> Array[String]
+pub fn[T] Schema::unrepresentable_webmcp_properties(Self[T], @set.Set[String]) -> Array[String]
 
 // Type aliases
 

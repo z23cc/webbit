@@ -100,9 +100,10 @@ pub impl BodySink for MemoryBodySink
 
 pub struct RawRoute[Env] {
   decl : @core.RawRouteDecl
+  handler : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse
   // private fields
 }
-pub fn[Env] RawRoute::form_post(String, reason~ : String, access~ : @spec.Access, verify_csrf~ : (@core.Identity?, String) -> Bool, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String], Array[(String, String)]) -> HttpResponse) -> Self[Env]
+pub fn[Env] RawRoute::form_post(String, reason~ : String, access~ : @spec.Access, verify_csrf~ : (@core.Identity?, HttpRequest, String) -> Bool, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String], Array[(String, String)]) -> HttpResponse) -> Self[Env]
 pub fn[Env] RawRoute::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse) -> Self[Env]
 
 pub struct Router[Env] {

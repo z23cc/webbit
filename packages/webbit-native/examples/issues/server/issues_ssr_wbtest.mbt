@@ -4,7 +4,8 @@ priv struct SsrAuth {}
 ///|
 impl @wb.Authenticator for SsrAuth with fn authenticate(_self, input) {
   if input.header("cookie") is Some(cookie_val) {
-    if cookie_val == "sid=editor-cookie" {
+    // Two distinct session cookies for the EXACT SAME Identity (tests session-bound CSRF!).
+    if cookie_val == "sid=editor-cookie" || cookie_val == "sid=editor-cookie-2" {
       return Authenticated(
         @wb.Identity::new(subject="human-carol", tenant="acme", scopes=[
           "issues:read", "issues:write",
@@ -37,18 +38,22 @@ impl @wb.Authenticator for SsrAuth with fn authenticate(_self, input) {
 }
 
 ///|
-fn session_csrf_token_for(principal : @wb.Principal?) -> String {
-  match principal {
-    Some(p) => "csrf-for-\{p.subject}"
+fn session_csrf_token_for(req : @wb.HttpRequest) -> String {
+  match req.header("cookie") {
+    Some(cookie) => "csrf-for-\{cookie}"
     None => "csrf-anon"
   }
 }
 
 ///|
-fn verify_session_csrf(id : @wb.Identity?, token : String) -> Bool {
-  match id {
-    Some(ident) => token == "csrf-for-\{ident.subject}"
-    None => false
+fn verify_session_csrf(
+  id : @wb.Identity?,
+  req : @wb.HttpRequest,
+  token : String,
+) -> Bool {
+  match (id, req.header("cookie")) {
+    (Some(_), Some(cookie)) => token == "csrf-for-\{cookie}"
+    _ => false
   }
 }
 
@@ -166,7 +171,14 @@ priv struct ReservedCsrfInput {
 }
 
 ///|
-test "M7 verify: App::verify catches all WebMCP static rule violations" {
+#derive(Eq)
+priv struct LossyFormInput {
+  note : String?
+  q : String?
+}
+
+///|
+test "M7 verify: App::verify catches all WebMCP static rules including nullable and lossy form round-trip" {
   // 1. auto_submit on non-ReadOnly op
   let bad_autosubmit : @wb.OpSpec[
     @api.RenameIssueInput,
@@ -218,7 +230,6 @@ test "M7 verify: App::verify catches all WebMCP static rule violations" {
   )
   let codes2 = app2.verify(strict=true).map(i => i.code)
   assert_true(codes2.contains("verify.webmcp_secret_schema"))
-  // Also catches missing field descriptions on create_issue_input_schema
   assert_true(codes2.contains("verify.webmcp_missing_field_desc"))
 
   // 3. unrepresentable nested object input on WebMCP op
@@ -299,10 +310,86 @@ test "M7 verify: App::verify catches all WebMCP static rule violations" {
   assert_true(codes4.contains("verify.webmcp_reserved_field"))
   assert_true(codes4.contains("verify.invalid_webmcp_tool_name"))
   assert_true(codes4.contains("verify.duplicate_webmcp_tool_name"))
+
+  // 5. nullable field AND lossy optional "" sample caught by verify(strict=true)
+  let lossy_schema : @wb.Schema[LossyFormInput] = @wb.object(b => {
+    let note = b.req(
+      "note",
+      @wb.nullable(@wb.string()),
+      s => s.note,
+      desc="Nullable note",
+    )
+    let q = b.opt("q", @wb.string(), s => s.q, desc="Optional query")
+    r => { note: r.get(note), q: r.get(q), }
+  })
+  let bad_lossy : @wb.OpSpec[LossyFormInput, @api.PingOutput, @api.IssueError] = @wb.OpSpec::new(
+    name="bad_lossy",
+    summary="Lossy form op",
+    effect=ReadOnly,
+    input=lossy_schema,
+    output=@api.ping_output_schema(),
+    webmcp=@wb.WebMcpBind::default(),
+    input_samples=[{ note: None, q: Some(""), }],
+    output_samples=[{ status: "ok", }],
+  )
+  let app5 : @wb.App[Unit] = @wb.App::new()
+  app5.add(
+    @wb.bind(bad_lossy, @wb.Policy::public_unit(), (_c, _i) => { status: "ok", }),
+  )
+  let codes5 = app5.verify(strict=true).map(i => i.code)
+  assert_true(codes5.contains("verify.webmcp_unrepresentable_input"))
+  assert_true(codes5.contains("verify.webmcp_form_roundtrip_mismatch"))
 }
 
 ///|
-async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/422/409, CSRF matrix, and JSON Op isolation" {
+test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged forms and accepts valid variations" {
+  let rename_spec = webmcp_rename_spec()
+
+  // FAKE1: non-control <div name="title">, disabled _csrf, toolautosubmit inside data-note
+  let fake1 = "<form action=\"/ui/issues/ISS-1/rename\" data-webbit-op=\"issues_rename\" toolname=\"issues_rename\" tooldescription=\"Rename issue\" data-note=\"toolautosubmit\"><input type=\"hidden\" name=\"_csrf\" value=\"\" disabled><div name=\"title\" toolparamdescription=\"New unique issue title\"></div></form>"
+  let errs1 = @tk.check_webmcp_form_contract(
+    fake1,
+    rename_spec,
+    action="/ui/issues/ISS-1/rename",
+    require_csrf=true,
+  )
+  assert_true(errs1.length() >= 2)
+
+  // FAKE2: entity-encoded javascript: URI inside form
+  let fake2 = "<form action=\"/ui/issues/ISS-1/rename\" data-webbit-op=\"issues_rename\" toolname=\"issues_rename\" tooldescription=\"Rename issue\"><input type=\"hidden\" name=\"_csrf\" value=\"ok\"><input name=\"title\" toolparamdescription=\"New unique issue title\"><a href=\"java&#115;cript:alert(1)\">bad</a></form>"
+  let errs2 = @tk.check_webmcp_form_contract(
+    fake2,
+    rename_spec,
+    action="/ui/issues/ISS-1/rename",
+    require_csrf=true,
+  )
+  assert_true(errs2.any(e => e.contains("forbidden URI scheme")))
+
+  // FAKE3: single-quoted path param <input name='id'>
+  let fake3 = "<form action=\"/ui/issues/ISS-1/rename\" data-webbit-op=\"issues_rename\" toolname=\"issues_rename\" tooldescription=\"Rename issue\"><input type=\"hidden\" name=\"_csrf\" value=\"ok\"><input name='id'><input name=\"title\" toolparamdescription=\"New unique issue title\"></form>"
+  let errs3 = @tk.check_webmcp_form_contract(
+    fake3,
+    rename_spec,
+    action="/ui/issues/ISS-1/rename",
+    require_csrf=true,
+  )
+  assert_true(errs3.any(e => e.contains("path parameter 'id'")))
+
+  // Valid variation: uppercase <FORM>, reversed _csrf attrs, single quotes, and page prose mentioning javascript:
+  let valid_varied = "<p>Note: we block javascript: links safely.</p><FORM data-webbit-op='issues_rename' action='/ui/issues/ISS-1/rename' toolname='issues_rename' tooldescription='Rename issue'><INPUT name='_csrf' value='tok-99' type='hidden'><INPUT name='title' toolparamdescription='New unique issue title'></FORM>"
+  assert_eq(
+    @tk.check_webmcp_form_contract(
+      valid_varied,
+      rename_spec,
+      action="/ui/issues/ISS-1/rename",
+      require_csrf=true,
+    ),
+    [],
+  )
+}
+
+///|
+async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409, per-session CSRF, auth-before-422, and JSON Op isolation" {
   let app = build_issues_app()
   let rename_spec = webmcp_rename_spec()
   let list_spec = webmcp_list_spec()
@@ -319,128 +406,135 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
     ),
   )
 
-  // Register SSR GET page + zero-JS POST form_action_route using App::call + render_op_form
-  harness.router.raw_route(
-    @wb.page_route(
-      "/ui/issues/{id}/edit",
-      reason="SSR edit form for zero-JS and WebMCP declarative projection",
-      access=Authenticated(["issues:read"]),
-      render=async fn(svc, principal, _req, path_params) {
-        let id = path_params.get("id").unwrap_or("ISS-1")
-        let list_res = app.call(
-          @api.list_issues_spec(),
-          svc,
-          { status: None, tags: [], limit: 50, },
-          principal?,
-          deps=harness.deps,
-        )
-        let current_title = match list_res {
-          Ok(out) => {
-            let mut found = ""
-            for item in out.items {
-              if item.id == id {
-                found = item.title
-              }
+  // Public RawRoute.handler compatibility check (standard route readable; form_post fails closed directly).
+  let std_route : @wb.RawRoute[IssueService] = @wb.page_route(
+    "/ui/issues/{id}/edit",
+    reason="SSR edit form for zero-JS and WebMCP declarative projection",
+    access=Authenticated(["issues:read"]),
+    render=async fn(svc, principal, req, path_params) {
+      let id = path_params.get("id").unwrap_or("ISS-1")
+      let list_res = app.call(
+        @api.list_issues_spec(),
+        svc,
+        { status: None, tags: [], limit: 50, },
+        principal?,
+        deps=harness.deps,
+      )
+      let current_title = match list_res {
+        Ok(out) => {
+          let mut found = ""
+          for item in out.items {
+            if item.id == id {
+              found = item.title
             }
-            found
           }
-          Err(_) => ""
+          found
         }
-        let csrf = session_csrf_token_for(principal)
-        let rename_form = match
+        Err(_) => ""
+      }
+      let csrf = session_csrf_token_for(req)
+      let rename_form = match
+        @wb.render_op_form(
+          rename_spec,
+          action="/ui/issues/\{id}/rename",
+          values=Map([("title", [current_title])]),
+          csrf_token=csrf,
+          submit_label="Save title",
+        ) {
+        Ok(h) => h
+        Err(f) => @wb.text(f.message)
+      }
+      let search_form = match
+        @wb.render_op_form(
+          list_spec,
+          action="/ui/issues",
+          verb=Get,
+          submit_label="Filter",
+          id_prefix="search",
+        ) {
+        Ok(h) => h
+        Err(f) => @wb.text(f.message)
+      }
+      @wb.render_document(
+        title="Edit \{id}",
+        @wb.fragment([search_form, rename_form]),
+      )
+    },
+  )
+  let fp_route : @wb.RawRoute[IssueService] = @wb.form_action_route(
+    "/ui/issues/{id}/rename",
+    reason="Zero-JS POST rename action with PRG 303 and inline 422/409 re-render",
+    access=Authenticated(["issues:write"]),
+    verify_csrf=verify_session_csrf,
+    handle=async fn(svc, principal, req, path_params, pairs) {
+      let id = path_params.get("id").unwrap_or("")
+      let csrf = session_csrf_token_for(req)
+      let values = @wb.form_pairs_to_values(pairs)
+      let action = "/ui/issues/\{id}/rename"
+      let render_err_page = fn(f : @wb.Fault) -> @wb.HttpResponse {
+        let html = match
           @wb.render_op_form(
             rename_spec,
-            action="/ui/issues/\{id}/rename",
-            values=Map([("title", [current_title])]),
+            action~,
+            values~,
+            fault=f,
             csrf_token=csrf,
             submit_label="Save title",
           ) {
-          Ok(h) => h
-          Err(f) => @wb.text(f.message)
+          Ok(h) => @wb.render_document(title="Edit \{id}", h).render()
+          Err(rf) => rf.message
         }
-        let search_form = match
-          @wb.render_op_form(
-            list_spec,
-            action="/ui/issues",
-            verb=Get,
-            submit_label="Filter",
-            id_prefix="search",
-          ) {
-          Ok(h) => h
-          Err(f) => @wb.text(f.message)
-        }
-        @wb.render_document(
-          title="Edit \{id}",
-          @wb.fragment([search_form, rename_form]),
-        )
-      },
-    ),
+        @wb.HttpResponse::html(f.http_status(), html, headers=[
+          ("cache-control", "private, no-store"),
+          ("vary", "Authorization, Cookie"),
+        ])
+      }
+      let input_json = match
+        @wb.decode_form_input(
+          pairs,
+          @api.rename_issue_spec().input.json_schema(),
+          path_params~,
+        ) {
+        Ok(j) => j
+        Err(f) => return render_err_page(f)
+      }
+      let decoded_input = match
+        @api.rename_issue_spec().input.decode(input_json) {
+        Ok(v) => v
+        Err(field_errs) =>
+          return render_err_page(@wb.Fault::validation(field_errs))
+      }
+      match
+        app.call(
+          @api.rename_issue_spec(),
+          svc,
+          decoded_input,
+          principal?,
+          deps=harness.deps,
+        ) {
+        Ok(updated) =>
+          @wb.HttpResponse::redirect_see_other("/ui/issues/\{updated.id}")
+        Err(fault) => render_err_page(fault)
+      }
+    },
   )
-
-  harness.router.raw_route(
-    @wb.form_action_route(
-      "/ui/issues/{id}/rename",
-      reason="Zero-JS POST rename action with PRG 303 and inline 422/409 re-render",
-      access=Authenticated(["issues:write"]),
-      verify_csrf=verify_session_csrf,
-      handle=async fn(svc, principal, _req, path_params, pairs) {
-        let id = path_params.get("id").unwrap_or("")
-        let csrf = session_csrf_token_for(principal)
-        let values = @wb.form_pairs_to_values(pairs)
-        let action = "/ui/issues/\{id}/rename"
-        let render_err_page = fn(f : @wb.Fault) -> @wb.HttpResponse {
-          let html = match
-            @wb.render_op_form(
-              rename_spec,
-              action~,
-              values~,
-              fault=f,
-              csrf_token=csrf,
-              submit_label="Save title",
-            ) {
-            Ok(h) => @wb.render_document(title="Edit \{id}", h).render()
-            Err(rf) => rf.message
-          }
-          @wb.HttpResponse::html(f.http_status(), html, headers=[
-            ("cache-control", "private, no-store"),
-            ("vary", "Authorization, Cookie"),
-          ])
-        }
-        let input_json = match
-          @wb.decode_form_input(
-            pairs,
-            @api.rename_issue_spec().input.json_schema(),
-            path_params~,
-          ) {
-          Ok(j) => j
-          Err(f) => return render_err_page(f)
-        }
-        let decoded_input = match
-          @api.rename_issue_spec().input.decode(input_json) {
-          Ok(v) => v
-          Err(field_errs) =>
-            return render_err_page(@wb.Fault::validation(field_errs))
-        }
-        match
-          app.call(
-            @api.rename_issue_spec(),
-            svc,
-            decoded_input,
-            principal?,
-            deps=harness.deps,
-          ) {
-          Ok(updated) =>
-            @wb.HttpResponse::redirect_see_other("/ui/issues/\{updated.id}")
-          Err(fault) => render_err_page(fault)
-        }
-      },
-    ),
-  )
+  harness.router.raw_route(std_route)
+  harness.router.raw_route(fp_route)
 
   assert_eq(harness.verify(strict=true), [])
   let svc = IssueService::new()
 
-  // 1. Direct App::call typed invocation works end-to-end
+  // Direct call to RawRoute.handler on form_post MUST fail closed with 403 auth.csrf_failed.
+  let direct_fp = (fp_route.handler)(
+    svc,
+    None,
+    @wb.HttpRequest::new(Post, "/ui/issues/ISS-1/rename"),
+    Map([]),
+  )
+  assert_eq(direct_fp.status, 403)
+  assert_true(direct_fp.body_text().unwrap().contains("auth.csrf_failed"))
+
+  // 1. Direct App::call typed invocation + schema-mismatch guard
   let editor_principal = @wb.Principal::from_bearer(
     @wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
       "issues:read", "issues:write",
@@ -459,6 +553,25 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
       assert_eq(out.items[0].id, "ISS-1")
     }
     Err(f) => fail("expected App::call Ok, got \{f.code}: \{f.message}")
+  }
+  let mismatched_spec : @wb.OpSpec[Unit, @api.PingOutput, @api.IssueError] = @wb.OpSpec::new(
+    name="issues_list",
+    summary="Wrong schema for issues_list",
+    effect=ReadOnly,
+    input=@wb.empty_object(),
+    output=@api.ping_output_schema(),
+  )
+  match
+    app.call(
+      mismatched_spec,
+      svc,
+      (),
+      principal=editor_principal,
+      deps=harness.deps,
+    ) {
+    Err(f) => assert_eq(f.code, "internal.spec_mismatch")
+    Ok(_) =>
+      fail("expected internal.spec_mismatch on mismatched App::call spec")
   }
 
   // 2. GET SSR page sets private/no-store headers and passes WebMCP contract
@@ -489,20 +602,22 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   )
   assert_true(page_html.contains("value=\"Initial issue\""))
 
-  // 3. Discovery (/openapi.json and /mcp) must NOT be polluted by /ui/* routes
+  // 3. Discovery (/openapi.json) must NOT be polluted by /ui/* routes
   let openapi_resp = harness.page_get(svc, "/openapi.json", headers=[
     ("cookie", "sid=editor-cookie"),
   ])
   assert_eq(openapi_resp.status, 200)
   assert_false(openapi_resp.body_text().unwrap().contains("/ui/issues"))
 
-  // 4. CSRF matrix on form_action_route
-  let carol_csrf = "csrf-for-human-carol"
+  // 4. CSRF & Auth-precedence matrix on form_action_route
+  let carol_s1_csrf = "csrf-for-sid=editor-cookie"
+  let carol_s2_csrf = "csrf-for-sid=editor-cookie-2"
+
   // 4a. Missing Origin -> 403 auth.csrf_failed
   let r_no_origin = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [("_csrf", carol_s1_csrf), ("title", "Valid New Title")],
     headers=[("cookie", "sid=editor-cookie")],
   )
   assert_eq(r_no_origin.status, 403)
@@ -512,7 +627,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_evil_origin = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [("_csrf", carol_s1_csrf), ("title", "Valid New Title")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://evil.example.com",
   )
@@ -522,7 +637,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_null_origin = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [("_csrf", carol_s1_csrf), ("title", "Valid New Title")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="null",
   )
@@ -532,7 +647,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_cross_site = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [("_csrf", carol_s1_csrf), ("title", "Valid New Title")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
     sec_fetch_site="cross-site",
@@ -549,21 +664,29 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   )
   assert_eq(r_no_csrf.status, 403)
 
-  // 4f. Wrong-session _csrf (Dave's token on Carol's Cookie) -> 403
-  let r_wrong_csrf = harness.form_post(
+  // 4f. Independent sessions of the SAME Identity (human-carol): session 2 token
+  //     MUST be rejected on session 1 cookie!
+  let r_other_session_same_id = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", "csrf-for-human-dave"), ("title", "Valid New Title")],
+    [("_csrf", carol_s2_csrf), ("title", "Valid New Title")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
   )
-  assert_eq(r_wrong_csrf.status, 403)
+  assert_eq(r_other_session_same_id.status, 403)
+  assert_true(
+    r_other_session_same_id.body_text().unwrap().contains("auth.csrf_failed"),
+  )
 
   // 4g. Duplicate _csrf -> 422 input.duplicate_conflict
   let r_dup_csrf = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [
+      ("_csrf", carol_s1_csrf),
+      ("_csrf", carol_s1_csrf),
+      ("title", "Valid New Title"),
+    ],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
   )
@@ -576,23 +699,29 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_anon = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Valid New Title")],
+    [("_csrf", carol_s1_csrf), ("title", "Valid New Title")],
     origin="https://app.example.com",
   )
   assert_eq(r_anon.status, 401)
 
-  // 4i. Cookie reader lacking issues:write scope (even with valid _csrf) -> 403 auth.forbidden
-  let r_reader = harness.form_post(
+  // 4i. Cookie reader lacking issues:write scope gets 403 auth.forbidden BEFORE 422
+  //     even when sending invalid JSON Content-Type!
+  let r_reader_bad_ct = harness.router.handle(
     svc,
-    "/ui/issues/ISS-1/rename",
-    [("_csrf", "csrf-for-human-dave"), ("title", "Valid New Title")],
-    headers=[("cookie", "sid=reader-cookie")],
-    origin="https://app.example.com",
+    @wb.HttpRequest::json(
+      Post,
+      "/ui/issues/ISS-1/rename",
+      Json::object(Map([("title", Json::string("Valid New Title"))])),
+      headers=[
+        ("cookie", "sid=reader-cookie"),
+        ("origin", "https://app.example.com"),
+      ],
+    ),
   )
-  assert_eq(r_reader.status, 403)
-  assert_true(r_reader.body_text().unwrap().contains("auth.forbidden"))
+  assert_eq(r_reader_bad_ct.status, 403)
+  assert_true(r_reader_bad_ct.body_text().unwrap().contains("auth.forbidden"))
 
-  // 4j. Wrong Content-Type (JSON instead of form-urlencoded) -> 422 http.unsupported_content_type
+  // 4j. Authorized editor with wrong Content-Type (JSON instead of form-urlencoded) -> 422
   let r_bad_ct = harness.router.handle(
     svc,
     @wb.HttpRequest::json(
@@ -615,7 +744,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_invalid = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "x")],
+    [("_csrf", carol_s1_csrf), ("title", "x")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
     sec_fetch_site="same-origin",
@@ -631,7 +760,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_conflict = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Closed ticket")],
+    [("_csrf", carol_s1_csrf), ("title", "Closed ticket")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
   )
@@ -647,7 +776,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_ok = harness.form_post(
     svc,
     "/ui/issues/ISS-1/rename",
-    [("_csrf", carol_csrf), ("title", "Zero-JS Renamed Issue")],
+    [("_csrf", carol_s1_csrf), ("title", "Zero-JS Renamed Issue")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
     sec_fetch_site="same-origin",
@@ -663,7 +792,7 @@ async test "M7 E2E: App::call, zero-JS SSR page_route + form_action_route PRG/42
   let r_json_no_csrf_header = harness.form_post(
     svc,
     "/issues",
-    [("_csrf", carol_csrf), ("title", "Should Not Work")],
+    [("_csrf", carol_s1_csrf), ("title", "Should Not Work")],
     headers=[("cookie", "sid=editor-cookie")],
     origin="https://app.example.com",
   )

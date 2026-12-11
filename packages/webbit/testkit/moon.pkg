@@ -6,5 +6,4 @@ import {
   "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
-  "z23cc/webbit/html",
 }
