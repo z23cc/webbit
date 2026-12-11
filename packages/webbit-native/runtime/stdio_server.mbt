@@ -110,9 +110,9 @@ fn[Env] verify_stdio_startup(
 }
 
 ///|
-async fn log_stderr(stderr : &@aio.Writer?, msg : String) -> Unit {
-  if stderr is Some(w) {
-    w.write(@utf8.encode("[webbit-stdio] \{msg}\n")) catch {
+fn enqueue_stderr(stderr_queue : @async.Queue[Bytes]?, msg : String) -> Unit {
+  if stderr_queue is Some(q) {
+    ignore(q.try_put(@utf8.encode("[webbit-stdio] \{msg}\n"))) catch {
       _ => ()
     }
   }
@@ -156,6 +156,12 @@ pub async fn[Env] serve_stdio_io(
   let write_queue : @async.Queue[OutgoingFrame?] = @async.Queue(
     kind=Blocking(queue_cap),
   )
+  // Best-effort bounded stderr queue so an undrained stderr pipe can NEVER
+  // stall the stdin reader loop or delay fatal session shutdown.
+  let stderr_queue : @async.Queue[Bytes]? = match stderr {
+    Some(_) => Some(@async.Queue(kind=DiscardLatest(32)))
+    None => None
+  }
 
   let enqueue_worker_frame : async (Bytes, (() -> Unit)?) -> Unit = (
     frame,
@@ -163,26 +169,25 @@ pub async fn[Env] serve_stdio_io(
   ) => write_queue.put(Some({ bytes: frame, on_complete, }))
 
   // The sole stdin reader loop must never block waiting on a stalled stdout pipe;
-  // saturating the bounded output buffer fails the stalled session fast and cancels
-  // all in-flight workers cleanly instead of dropping cancellation responsiveness.
-  let enqueue_inline_frame : async (Bytes, (() -> Unit)?) -> Unit = (
+  // saturating the bounded output buffer fails the stalled session immediately
+  // without awaiting I/O so all in-flight workers cancel promptly.
+  let enqueue_inline_frame : (Bytes, (() -> Unit)?) -> Unit raise = (
     frame,
     on_complete,
   ) => {
     let accepted = write_queue.try_put(Some({ bytes: frame, on_complete, }))
     if !accepted {
-      log_stderr(
-        stderr,
-        "stdout output queue saturated (\{queue_cap} frames); aborting stalled STDIO session",
-      )
       raise RuntimeError::StdioOutputBackpressure(queue_cap~)
     }
   }
 
-  let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
+  let emit_frame_error : (@wb.StdioFrameError) -> Unit raise = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
-        log_stderr(stderr, "rejected oversized STDIO frame (> \{max_bytes} B)")
+        enqueue_stderr(
+          stderr_queue,
+          "rejected oversized STDIO frame (> \{max_bytes} B)",
+        )
         enqueue_inline_frame(
           encode_stdio_error_frame(
             None,
@@ -193,7 +198,7 @@ pub async fn[Env] serve_stdio_io(
         )
       }
       InvalidUtf8 => {
-        log_stderr(stderr, "rejected invalid UTF-8 STDIO frame")
+        enqueue_stderr(stderr_queue, "rejected invalid UTF-8 STDIO frame")
         enqueue_inline_frame(
           encode_stdio_error_frame(
             None,
@@ -207,6 +212,17 @@ pub async fn[Env] serve_stdio_io(
   }
 
   @async.with_task_group(session_group => {
+    if (stderr, stderr_queue) is (Some(err_writer), Some(err_q)) {
+      session_group.spawn_bg(no_wait=true, allow_failure=true, () => {
+        for ;; {
+          let bytes = err_q.get()
+          err_writer.write(bytes) catch {
+            _ => break
+          }
+        }
+      })
+    }
+
     // Dedicated session-owned writer task: immune to per-request cancellation,
     // releases tickets only after physical write completion, and cancels the
     // whole session if the stdout pipe breaks.
@@ -244,8 +260,8 @@ pub async fn[Env] serve_stdio_io(
                     session.handle_json(env, parsed_json)
                   }) catch {
                     _ => {
-                      log_stderr(
-                        stderr, "internal error handling STDIO request",
+                      enqueue_stderr(
+                        stderr_queue, "internal error handling STDIO request",
                       )
                       Some(
                         @wb.StdioStep::Write(

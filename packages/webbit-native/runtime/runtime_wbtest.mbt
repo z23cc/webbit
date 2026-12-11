@@ -909,7 +909,9 @@ async test "serve_stdio_io: saturating inline output queue under stalled stdout 
 
   let (in_read, in_write) = @pipe.pipe()
   let (out_read, out_write) = @pipe.pipe()
-  let (err_read, err_write) = @pipe.pipe()
+  // Use an undrained in-memory @aio.pipe() for stderr (blocks on first write)
+  // to prove neither frame-error logs nor fatal backpressure ever block on stderr.
+  let (err_read, err_write) = @aio.pipe()
   let mut got_backpressure = false
 
   @async.with_task_group(group => {
@@ -943,7 +945,9 @@ async test "serve_stdio_io: saturating inline output queue under stalled stdout 
     )
     @async.sleep(30)
 
-    // 2. Burst 15 overload pings (> queue_cap=12) while stdout is stalled.
+    // 2. Emit a frame error (triggers stderr diagnostic on the undrained @aio.pipe())
+    //    and burst 15 overload pings (> queue_cap=12) while stdout is stalled.
+    in_write.write(b"\xff\xfe\n")
     for i = 100; i < 115; i = i + 1 {
       in_write.write("{\"jsonrpc\":\"2.0\",\"id\":\{i},\"method\":\"ping\"}\n")
     }
