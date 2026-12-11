@@ -11,7 +11,7 @@ import {
 // Values
 pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 
-pub fn[I, O, E] decide_form_submit(@spec.OpSpec[I, O, E], Array[(String, String)], path_params? : Map[String, String], agent_invoked? : Bool, csrf_token? : String, idempotency_key? : String, base_path? : String, enhance_human_submit? : Bool) -> SubmitAction
+pub fn[I, O, E] decide_form_submit(@spec.OpSpec[I, O, E], Array[(String, String)], path_params? : Map[String, String], agent_invoked? : Bool, csrf_token? : String, idempotency_key? : String, base_path? : String, enhance_human_submit? : Bool, require_csrf? : Bool) -> SubmitAction
 
 pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
 
@@ -52,10 +52,11 @@ pub fn WebMcpRegistry::active_tool_names(Self) -> Array[String]
 pub fn WebMcpRegistry::dispose_all(Self) -> Unit
 pub fn WebMcpRegistry::is_available(Self) -> Bool
 pub fn WebMcpRegistry::new(&ModelContextHost) -> Self
-pub fn[I, O] WebMcpRegistry::register_client_tool(Self, name~ : String, description~ : String, input~ : @schema.Schema[I], output~ : @schema.Schema[O], read_only? : Bool, idempotent? : Bool, destructive? : Bool, (I) -> Result[O, @spec.Fault]) -> Result[ToolHandle, String]
-pub fn[I, O, E] WebMcpRegistry::register_server_tool(Self, @spec.OpSpec[I, O, E], &FetchHost, csrf_token~ : () -> String?, idempotency_key? : () -> String?, base_path? : String, on_result? : (Result[O, @spec.Fault]) -> Unit) -> Result[ToolHandle, String]
+pub fn[I, O] WebMcpRegistry::register_client_tool(Self, name~ : String, description~ : String, input~ : @schema.Schema[I], output~ : @schema.Schema[O], read_only? : Bool, idempotent? : Bool, destructive? : Bool, on_register_error? : (String) -> Unit, (I) -> Result[O, @spec.Fault]) -> Result[ToolHandle, String]
+pub fn[I, O, E] WebMcpRegistry::register_server_tool(Self, @spec.OpSpec[I, O, E], &FetchHost, csrf_token~ : () -> String?, idempotency_key? : () -> String?, base_path? : String, on_result? : (Result[O, @spec.Fault]) -> Unit, on_register_error? : (String) -> Unit) -> Result[ToolHandle, String]
 pub fn WebMcpRegistry::release_declarative_name(Self, String) -> Unit
 pub fn WebMcpRegistry::reserve_declarative_name(Self, String) -> Result[Unit, String]
+pub fn WebMcpRegistry::track_declarative_handle(Self, String?, () -> Unit) -> ToolHandle
 
 // Type aliases
 
@@ -66,5 +67,5 @@ pub(open) trait FetchHost {
 
 pub(open) trait ModelContextHost {
   fn is_available(Self) -> Bool
-  fn register(Self, ToolDescriptor, (@json.Json, (Result[@json.Json, @spec.Fault]) -> Unit) -> Unit) -> Result[() -> Unit, String]
+  fn register(Self, ToolDescriptor, (@json.Json, (Result[@json.Json, @spec.Fault]) -> Unit) -> Unit, (String) -> Unit) -> Result[() -> Unit, String]
 }

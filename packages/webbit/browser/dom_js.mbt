@@ -15,8 +15,9 @@ extern "js" fn js_register_webmcp_tool(
   run : (String, (Bool, String) -> Unit) -> Unit,
   on_ok : (() -> Unit) -> Unit,
   on_err : (String) -> Unit,
+  on_async_err : (String) -> Unit,
 ) -> Unit =
-  #| (descriptorJson, run, onOk, onErr) => {
+  #| (descriptorJson, run, onOk, onErr, onAsyncErr) => {
   #|   try {
   #|     const g = typeof globalThis !== "undefined" ? globalThis : null;
   #|     const ctx =
@@ -45,7 +46,10 @@ extern "js" fn js_register_webmcp_tool(
   #|             reject(new Error("WebMCP tool arguments are not JSON-serializable"));
   #|             return;
   #|           }
-  #|           run(payload, (ok, jsonText) => {
+  #|           let settled = false;
+  #|           const done = (ok, jsonText) => {
+  #|             if (settled) return;
+  #|             settled = true;
   #|             let parsed = null;
   #|             try {
   #|               parsed = JSON.parse(jsonText);
@@ -57,18 +61,33 @@ extern "js" fn js_register_webmcp_tool(
   #|             } else {
   #|               resolve({ isError: true, fault: parsed });
   #|             }
-  #|           });
+  #|           };
+  #|           try {
+  #|             run(payload, done);
+  #|           } catch (err) {
+  #|             if (!settled) {
+  #|               settled = true;
+  #|               reject(err);
+  #|             }
+  #|           }
   #|         }),
   #|     };
   #|     const ret = ctx.registerTool(tool, { signal: controller.signal });
-  #|     if (ret && typeof ret.catch === "function") {
-  #|       ret.catch(() => {});
-  #|     }
-  #|     onOk(() => {
+  #|     const dispose = () => {
   #|       try {
   #|         controller.abort();
   #|       } catch (_e) {}
-  #|     });
+  #|     };
+  #|     onOk(dispose);
+  #|     if (ret && typeof ret.then === "function") {
+  #|       ret.then(
+  #|         () => {},
+  #|         (err) => {
+  #|           dispose();
+  #|           onAsyncErr(err && err.message ? String(err.message) : String(err));
+  #|         },
+  #|       );
+  #|     }
   #|   } catch (err) {
   #|     onErr(err && err.message ? String(err.message) : String(err));
   #|   }
@@ -85,21 +104,54 @@ extern "js" fn js_fetch_json(
   on_err : (String) -> Unit,
 ) -> Unit =
   #| (verb, url, headersJson, hasBody, bodyJson, onOk, onErr) => {
+  #|   let settled = false;
+  #|   const deliverOk = (status, hasJson, text) => {
+  #|     if (settled) return;
+  #|     settled = true;
+  #|     onOk(status, hasJson, text);
+  #|   };
+  #|   const deliverErr = (msg) => {
+  #|     if (settled) return;
+  #|     settled = true;
+  #|     onErr(msg);
+  #|   };
+  #|   let fetchTarget = "";
+  #|   let init = null;
+  #|   const g = typeof globalThis !== "undefined" ? globalThis : null;
   #|   try {
   #|     if (
   #|       typeof url !== "string" ||
   #|       !url.startsWith("/") ||
   #|       url.startsWith("//") ||
-  #|       url.startsWith("/\\")
+  #|       url.startsWith("/\\") ||
+  #|       /[\x00-\x1f\x7f\\]/.test(url)
   #|     ) {
-  #|       onErr("BrowserFetchHost only permits same-origin relative URLs starting with '/'");
+  #|       deliverErr("BrowserFetchHost only permits same-origin relative URLs starting with '/'");
   #|       return;
   #|     }
-  #|     const g = typeof globalThis !== "undefined" ? globalThis : null;
   #|     if (!g || typeof g.fetch !== "function") {
-  #|       onErr("globalThis.fetch is unavailable");
+  #|       deliverErr("globalThis.fetch is unavailable");
   #|       return;
   #|     }
+  #|     // Resolve against the document's true origin (immune to <base href="..."> hijacks)
+  #|     // and verify parsed origin matches before issuing a `mode: "same-origin"` fetch.
+  #|     const docOrigin =
+  #|       (g.location && typeof g.location.origin === "string" && g.location.origin !== "null"
+  #|         ? g.location.origin
+  #|         : g.document &&
+  #|             g.document.location &&
+  #|             typeof g.document.location.origin === "string" &&
+  #|             g.document.location.origin !== "null"
+  #|           ? g.document.location.origin
+  #|           : null);
+  #|     const syntheticBase = "https://webbit-same-origin.invalid";
+  #|     const baseOrigin = docOrigin || syntheticBase;
+  #|     const parsed = new URL(url, baseOrigin);
+  #|     if (parsed.origin !== baseOrigin) {
+  #|       deliverErr("BrowserFetchHost blocked cross-origin URL resolution");
+  #|       return;
+  #|     }
+  #|     fetchTarget = docOrigin ? parsed.href : parsed.pathname + parsed.search;
   #|     const pairs = JSON.parse(headersJson);
   #|     const headers = {};
   #|     for (const pair of pairs) {
@@ -110,36 +162,53 @@ extern "js" fn js_fetch_json(
   #|     if (hasBody) {
   #|       headers["content-type"] = "application/json";
   #|     }
-  #|     const init = {
+  #|     init = {
   #|       method: verb,
+  #|       mode: "same-origin",
   #|       credentials: "same-origin",
+  #|       redirect: "follow",
   #|       headers,
   #|     };
   #|     if (hasBody) {
   #|       init.body = bodyJson;
   #|     }
-  #|     Promise.resolve(g.fetch(url, init))
-  #|       .then((resp) =>
-  #|         resp.text().then((text) => {
-  #|           const status = resp.status | 0;
-  #|           if (status === 204 || !text || text.trim() === "") {
-  #|             onOk(status, false, "");
-  #|             return;
-  #|           }
-  #|           try {
-  #|             JSON.parse(text);
-  #|             onOk(status, true, text);
-  #|           } catch (_e) {
-  #|             onOk(status, false, "");
-  #|           }
-  #|         }),
-  #|       )
-  #|       .catch((err) => {
-  #|         onErr(err && err.message ? String(err.message) : String(err));
-  #|       });
   #|   } catch (err) {
-  #|     onErr(err && err.message ? String(err.message) : String(err));
+  #|     deliverErr(err && err.message ? String(err.message) : String(err));
+  #|     return;
   #|   }
+  #|   // Start fetch immediately, compute transport outcome cleanly BEFORE invoking
+  #|   // application callbacks, and pass deliverOk/deliverErr as sibling .then
+  #|   // handlers so observer exceptions never trigger JSON parse or network catches.
+  #|   let fetchPromise = null;
+  #|   try {
+  #|     fetchPromise = Promise.resolve(g.fetch(fetchTarget, init));
+  #|   } catch (err) {
+  #|     deliverErr(err && err.message ? String(err.message) : String(err));
+  #|     return;
+  #|   }
+  #|   fetchPromise
+  #|     .then((resp) =>
+  #|       resp.text().then((text) => {
+  #|         const status = resp.status | 0;
+  #|         if (status === 204 || !text || text.trim() === "") {
+  #|           return { ok: true, status, hasJson: false, text: "" };
+  #|         }
+  #|         try {
+  #|           JSON.parse(text);
+  #|           return { ok: true, status, hasJson: true, text };
+  #|         } catch (_e) {
+  #|           return { ok: true, status, hasJson: false, text: "" };
+  #|         }
+  #|       }),
+  #|     )
+  #|     .then(
+  #|       (outcome) => {
+  #|         deliverOk(outcome.status, outcome.hasJson, outcome.text);
+  #|       },
+  #|       (err) => {
+  #|         deliverErr(err && err.message ? String(err.message) : String(err));
+  #|       },
+  #|     );
   #| }
 
 ///|
@@ -168,15 +237,146 @@ extern "js" fn js_attach_form_submit(
   #|       onErr("form element not found for selector: " + selector);
   #|       return;
   #|     }
-  #|     const renderAlert = (text) => {
-  #|       if (typeof form.querySelector !== "function") return;
-  #|       const alertEl = form.querySelector(".webbit-form-alert");
-  #|       if (alertEl) {
-  #|         alertEl.textContent = text;
+  #|     const pointerTopField = (ptr) => {
+  #|       if (typeof ptr !== "string" || !ptr.startsWith("/") || ptr.length <= 1) {
+  #|         return null;
+  #|       }
+  #|       const seg = ptr.slice(1).split("/")[0];
+  #|       return seg.replace(/~1/g, "/").replace(/~0/g, "~");
+  #|     };
+  #|     const findControlsByName = (fieldName) => {
+  #|       const out = [];
+  #|       const list =
+  #|         typeof form.querySelectorAll === "function"
+  #|           ? form.querySelectorAll("input, select, textarea")
+  #|           : Array.isArray(form.elements)
+  #|             ? form.elements
+  #|             : [];
+  #|       for (const el of list) {
+  #|         const n =
+  #|           typeof el.getAttribute === "function"
+  #|             ? el.getAttribute("name")
+  #|             : el.name;
+  #|         if (n === fieldName) out.push(el);
+  #|       }
+  #|       return out;
+  #|     };
+  #|     const clearDomErrors = () => {
+  #|       if (typeof form.querySelector === "function") {
+  #|         const existingAlert = form.querySelector(".webbit-form-alert");
+  #|         if (existingAlert) existingAlert.textContent = "";
+  #|       }
+  #|       if (typeof form.querySelectorAll === "function") {
+  #|         for (const el of form.querySelectorAll("[aria-invalid='true']")) {
+  #|           if (typeof el.removeAttribute === "function") {
+  #|             el.removeAttribute("aria-invalid");
+  #|           }
+  #|         }
+  #|         for (const el of form.querySelectorAll(".webbit-field-error")) {
+  #|           el.textContent = "";
+  #|         }
+  #|       }
+  #|     };
+  #|     const ensureFormAlert = () => {
+  #|       if (typeof form.querySelector === "function") {
+  #|         const existing = form.querySelector(".webbit-form-alert");
+  #|         if (existing) return existing;
+  #|       }
+  #|       if (typeof doc.createElement === "function") {
+  #|         const div = doc.createElement("div");
+  #|         if (typeof div.setAttribute === "function") {
+  #|           div.setAttribute("class", "webbit-form-alert");
+  #|           div.setAttribute("role", "alert");
+  #|         } else {
+  #|           div.className = "webbit-form-alert";
+  #|         }
+  #|         if (typeof form.prepend === "function") {
+  #|           form.prepend(div);
+  #|         } else if (typeof form.appendChild === "function") {
+  #|           form.appendChild(div);
+  #|         }
+  #|         return div;
+  #|       }
+  #|       return null;
+  #|     };
+  #|     const renderFaultDom = (faultJson) => {
+  #|       clearDomErrors();
+  #|       if (!faultJson) return;
+  #|       let fault = null;
+  #|       try {
+  #|         fault = JSON.parse(faultJson);
+  #|       } catch (_e) {
+  #|         return;
+  #|       }
+  #|       if (!fault || typeof fault !== "object") return;
+  #|       const fieldMsgs = new Map();
+  #|       const formMsgs = [];
+  #|       const addFieldMsg = (name, msg) => {
+  #|         if (!fieldMsgs.has(name)) fieldMsgs.set(name, []);
+  #|         fieldMsgs.get(name).push(msg);
+  #|       };
+  #|       if (Array.isArray(fault.field_errors)) {
+  #|         for (const fe of fault.field_errors) {
+  #|           const fname = pointerTopField(fe && fe.pointer);
+  #|           const ctrls = fname ? findControlsByName(fname) : [];
+  #|           if (fname && ctrls.length > 0) {
+  #|             addFieldMsg(fname, String(fe.message || ""));
+  #|           } else if (fe && fe.message) {
+  #|             formMsgs.push(String(fe.message));
+  #|           }
+  #|         }
+  #|       }
+  #|       if (typeof fault.pointer === "string") {
+  #|         const fname = pointerTopField(fault.pointer);
+  #|         const ctrls = fname ? findControlsByName(fname) : [];
+  #|         if (fname && ctrls.length > 0 && !fieldMsgs.has(fname)) {
+  #|           addFieldMsg(fname, String(fault.message || ""));
+  #|         } else if (formMsgs.length === 0 && fault.message) {
+  #|           formMsgs.push(String(fault.message));
+  #|         }
+  #|       } else if (fieldMsgs.size === 0 && fault.message) {
+  #|         formMsgs.push(String(fault.message));
+  #|       }
+  #|       for (const [fname, msgs] of fieldMsgs.entries()) {
+  #|         const ctrls = findControlsByName(fname);
+  #|         const joined = msgs.join("; ");
+  #|         for (const ctrl of ctrls) {
+  #|           if (typeof ctrl.setAttribute === "function") {
+  #|             ctrl.setAttribute("aria-invalid", "true");
+  #|           }
+  #|         }
+  #|         const firstCtrl = ctrls[0];
+  #|         const parent = firstCtrl && firstCtrl.parentNode;
+  #|         let errNode =
+  #|           parent && typeof parent.querySelector === "function"
+  #|             ? parent.querySelector(".webbit-field-error")
+  #|             : null;
+  #|         if (!errNode && parent && typeof doc.createElement === "function") {
+  #|           errNode = doc.createElement("p");
+  #|           if (typeof errNode.setAttribute === "function") {
+  #|             errNode.setAttribute("class", "webbit-field-error");
+  #|             errNode.setAttribute("role", "alert");
+  #|           }
+  #|           if (typeof parent.appendChild === "function") {
+  #|             parent.appendChild(errNode);
+  #|           }
+  #|         }
+  #|         if (errNode) {
+  #|           errNode.textContent = joined;
+  #|         }
+  #|       }
+  #|       if (formMsgs.length > 0 || fault.hint) {
+  #|         const alertEl = ensureFormAlert();
+  #|         if (alertEl) {
+  #|           const parts = [...formMsgs];
+  #|           if (fault.hint) parts.push(String(fault.hint));
+  #|           alertEl.textContent = parts.join(" — ");
+  #|         }
   #|       }
   #|     };
   #|     const listener = (event) => {
   #|       const pairs = [];
+  #|       let usedFormData = false;
   #|       if (typeof g.FormData === "function") {
   #|         try {
   #|           const fd = new g.FormData(form);
@@ -185,8 +385,10 @@ extern "js" fn js_attach_form_submit(
   #|               pairs.push([String(entry[0]), entry[1]]);
   #|             }
   #|           }
+  #|           usedFormData = true;
   #|         } catch (_e) {}
-  #|       } else if (Array.isArray(form.__webbitFields)) {
+  #|       }
+  #|       if (!usedFormData && Array.isArray(form.__webbitFields)) {
   #|         for (const entry of form.__webbitFields) {
   #|           pairs.push([String(entry[0]), String(entry[1])]);
   #|         }
@@ -214,6 +416,8 @@ extern "js" fn js_attach_form_submit(
   #|       };
   #|       const finish = (ok, jsonText) => {
   #|         if (!resolveAgent) return;
+  #|         const fn = resolveAgent;
+  #|         resolveAgent = null;
   #|         let parsed = null;
   #|         try {
   #|           parsed = JSON.parse(jsonText);
@@ -221,19 +425,23 @@ extern "js" fn js_attach_form_submit(
   #|           parsed = { raw: jsonText };
   #|         }
   #|         if (ok) {
-  #|           resolveAgent(parsed);
+  #|           fn(parsed);
   #|         } else {
-  #|           resolveAgent({ isError: true, fault: parsed });
+  #|           fn({ isError: true, fault: parsed });
   #|         }
-  #|         resolveAgent = null;
   #|       };
-  #|       onSubmit(JSON.stringify(pairs), agentInvoked, prevent, finish, renderAlert);
+  #|       onSubmit(JSON.stringify(pairs), agentInvoked, prevent, finish, renderFaultDom);
   #|     };
   #|     form.addEventListener("submit", listener);
   #|     onOk(() => {
   #|       try {
   #|         if (typeof form.removeEventListener === "function") {
   #|           form.removeEventListener("submit", listener);
+  #|         }
+  #|         if (typeof form.removeAttribute === "function") {
+  #|           form.removeAttribute("toolname");
+  #|           form.removeAttribute("tooldescription");
+  #|           form.removeAttribute("toolautosubmit");
   #|         }
   #|       } catch (_e) {}
   #|     });
@@ -245,6 +453,7 @@ extern "js" fn js_attach_form_submit(
 ///|
 /// Production browser `ModelContextHost` probing `document.modelContext ?? navigator.modelContext`
 /// and using a dedicated `AbortController` per tool registration (`dispose()` calls `abort()`).
+/// Handles both synchronous throws AND asynchronous Promise rejections from `registerTool`.
 pub struct BrowserModelContextHost {}
 
 ///|
@@ -264,6 +473,7 @@ pub impl ModelContextHost for BrowserModelContextHost with fn register(
   _self,
   descriptor,
   execute,
+  on_async_error,
 ) {
   let result : Ref[Result[() -> Unit, String]] = {
     val: Err("WebMCP registration did not complete synchronously"),
@@ -271,8 +481,9 @@ pub impl ModelContextHost for BrowserModelContextHost with fn register(
   js_register_webmcp_tool(
     descriptor.to_webmcp_json().stringify(),
     fn(raw_json_str, js_done) {
-      let parsed_args = try @json.parse(raw_json_str) catch {
-        _ => {
+      let parsed_args = match parse_json_opt(raw_json_str) {
+        Some(v) => v
+        None => {
           let f = @spec.Fault::validation(
             [
               {
@@ -287,8 +498,6 @@ pub impl ModelContextHost for BrowserModelContextHost with fn register(
           js_done(false, f.to_json().stringify())
           return
         }
-      } noraise {
-        v => v
       }
       execute(parsed_args, fn(res) {
         match res {
@@ -299,13 +508,14 @@ pub impl ModelContextHost for BrowserModelContextHost with fn register(
     },
     fn(dispose) { result.val = Ok(dispose) },
     fn(err_msg) { result.val = Err(err_msg) },
+    on_async_error,
   )
   result.val
 }
 
 ///|
-/// Production browser `FetchHost` enforcing same-origin relative URLs and
-/// `credentials: "same-origin"`.
+/// Production browser `FetchHost` enforcing same-origin URL resolution against
+/// `location.origin`, `mode: "same-origin"`, and `credentials: "same-origin"`.
 pub struct BrowserFetchHost {}
 
 ///|
@@ -340,12 +550,7 @@ pub impl FetchHost for BrowserFetchHost with fn fetch_json(
         on_done(Ok((status, None)))
         return
       }
-      let parsed : Json? = try @json.parse(text) catch {
-        _ => None
-      } noraise {
-        v => Some(v)
-      }
-      on_done(Ok((status, parsed)))
+      on_done(Ok((status, parse_json_opt(text))))
     },
     fn(err_msg) { on_done(Err(err_msg)) },
   )
@@ -353,12 +558,7 @@ pub impl FetchHost for BrowserFetchHost with fn fetch_json(
 
 ///|
 fn parse_form_pairs_json(raw : String) -> Array[(String, String)] {
-  let parsed = try @json.parse(raw) catch {
-    _ => return []
-  } noraise {
-    v => v
-  }
-  guard parsed is Array(items) else { return [] }
+  guard parse_json_opt(raw) is Some(Array(items)) else { return [] }
   let out : Array[(String, String)] = []
   for item in items {
     if item is Array(pair) &&
@@ -375,9 +575,11 @@ fn parse_form_pairs_json(raw : String) -> Array[(String, String)] {
 /// Attach progressive enhancement + WebMCP declarative `SubmitEvent.agentInvoked` /
 /// `respondWith` interception to a rendered `<form>` element in the DOM.
 ///
-/// If `spec.webmcp` is `Some(wm)`, reserves its declarative tool name in `registry`
-/// so imperative tools in the same document cannot collide with it, and releases
-/// the reservation on `handle.dispose()`.
+/// Tracks the returned `ToolHandle` inside `registry` so `registry.dispose_all()`
+/// removes the listener, clears `toolname` attributes, and releases the reserved
+/// declarative tool name cleanly on logout / tenant switch.
+/// Renders both form-level alerts and per-field `Fault.field_errors` / `Fault.pointer`
+/// feedback via `textContent` (never `innerHTML`).
 pub fn[I, O, E] attach_declarative_form(
   registry : WebMcpRegistry,
   selector : String,
@@ -388,8 +590,14 @@ pub fn[I, O, E] attach_declarative_form(
   idempotency_key~ : () -> String? = () => None,
   base_path~ : String = "",
   enhance_human_submit~ : Bool = true,
+  require_csrf~ : Bool = true,
   on_result~ : (Result[O, @spec.Fault]) -> Unit = _ => (),
 ) -> Result[ToolHandle, String] {
+  if !is_safe_same_origin_base(base_path) {
+    return Err(
+      "base_path must be empty or a normalized same-origin path prefix without '?', '#', '..', or trailing '/'",
+    )
+  }
   let mut reserved_name : String? = None
   if spec.webmcp is Some(wm) {
     if wm.auto_submit && spec.effect != ReadOnly {
@@ -408,13 +616,17 @@ pub fn[I, O, E] attach_declarative_form(
       Err(msg) => return Err(msg)
     }
   }
+  let expected_status : Int32 = match spec.http {
+    Some(h) => h.success_status
+    None => 200
+  }
 
   let attach_res : Ref[Result[() -> Unit, String]] = {
     val: Err("form submit listener attachment did not complete synchronously"),
   }
   js_attach_form_submit(
     selector,
-    fn(pairs_json, agent_invoked, prevent_default, finish_agent, render_alert) {
+    fn(pairs_json, agent_invoked, prevent_default, finish_agent, render_fault) {
       let pairs = parse_form_pairs_json(pairs_json)
       let decision = decide_form_submit(
         spec,
@@ -425,84 +637,44 @@ pub fn[I, O, E] attach_declarative_form(
         idempotency_key?=idempotency_key(),
         base_path~,
         enhance_human_submit~,
+        require_csrf~,
       )
       match decision {
         NativeSubmit => ()
         RenderLocalFault(fault, respond_to_agent~) => {
           prevent_default()
-          render_alert(fault.message)
-          on_result(Err(fault))
+          let fault_str = fault.to_json().stringify()
+          render_fault(fault_str)
           if respond_to_agent {
-            finish_agent(false, fault.to_json().stringify())
+            finish_agent(false, fault_str)
           }
+          on_result(Err(fault))
         }
         InterceptFetch(verb~, url~, headers~, body~, respond_to_agent~) => {
           prevent_default()
           fetcher.fetch_json(verb, url, headers, body, fn(res) {
-            match res {
-              Err(net_msg) => {
-                let f = @spec.Fault::transient(
-                  code="browser.network_error",
-                  message=net_msg,
-                )
-                render_alert(f.message)
-                on_result(Err(f))
+            match
+              decode_server_response(
+                spec.name,
+                expected_status,
+                spec.output,
+                res,
+              ) {
+              Ok(out_val) => {
+                render_fault("")
                 if respond_to_agent {
-                  finish_agent(false, f.to_json().stringify())
+                  finish_agent(true, spec.output.encode(out_val).stringify())
                 }
+                on_result(Ok(out_val))
               }
-              Ok((status, body_opt)) =>
-                if status >= 200 && status < 300 {
-                  let target = if status == 204 {
-                    Json::object(Map([]))
-                  } else {
-                    match body_opt {
-                      Some(j) => j
-                      None => {
-                        let f = @spec.Fault::internal(
-                          "expected JSON response body for HTTP \{status}",
-                          code="browser.invalid_response",
-                        )
-                        render_alert(f.message)
-                        on_result(Err(f))
-                        if respond_to_agent {
-                          finish_agent(false, f.to_json().stringify())
-                        }
-                        return
-                      }
-                    }
-                  }
-                  match spec.output.decode(target) {
-                    Ok(out_val) => {
-                      render_alert("")
-                      on_result(Ok(out_val))
-                      if respond_to_agent {
-                        finish_agent(
-                          true,
-                          spec.output.encode(out_val).stringify(),
-                        )
-                      }
-                    }
-                    Err(_) => {
-                      let f = @spec.Fault::internal(
-                        "server response did not match output schema for '\{spec.name}'",
-                        code="browser.output_decode",
-                      )
-                      render_alert(f.message)
-                      on_result(Err(f))
-                      if respond_to_agent {
-                        finish_agent(false, f.to_json().stringify())
-                      }
-                    }
-                  }
-                } else {
-                  let f = parse_fault_json(status, body_opt)
-                  render_alert(f.message)
-                  on_result(Err(f))
-                  if respond_to_agent {
-                    finish_agent(false, f.to_json().stringify())
-                  }
+              Err(fault) => {
+                let fault_str = fault.to_json().stringify()
+                render_fault(fault_str)
+                if respond_to_agent {
+                  finish_agent(false, fault_str)
                 }
+                on_result(Err(fault))
+              }
             }
           })
         }
@@ -520,14 +692,6 @@ pub fn[I, O, E] attach_declarative_form(
       Err(msg)
     }
     Ok(remove_listener) =>
-      Ok({
-        disposed: { val: false, },
-        dispose_fn: fn() {
-          remove_listener()
-          if reserved_name is Some(n) {
-            registry.release_declarative_name(n)
-          }
-        },
-      })
+      Ok(registry.track_declarative_handle(reserved_name, remove_listener))
   }
 }

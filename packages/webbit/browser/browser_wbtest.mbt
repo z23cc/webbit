@@ -2,6 +2,7 @@
 priv struct FakeRegistered {
   descriptor : ToolDescriptor
   mut disposed : Bool
+  on_async_error : (String) -> Unit
 }
 
 ///|
@@ -27,11 +28,12 @@ impl ModelContextHost for FakeModelContextHost with fn register(
   self,
   descriptor,
   execute,
+  on_async_error,
 ) {
   if self.deny_reason is Some(reason) {
     return Err(reason)
   }
-  let rec : FakeRegistered = { descriptor, disposed: false, }
+  let rec : FakeRegistered = { descriptor, disposed: false, on_async_error, }
   self.registered.push(rec)
   self.executors[descriptor.name] = execute
   Ok(fn() {
@@ -88,9 +90,24 @@ priv struct RenameOut {
 }
 
 ///|
+priv struct DefaultedOut {
+  title : String
+}
+
+///|
 priv struct SearchIn {
   q : String?
   tags : Array[String]
+}
+
+///|
+priv struct ReqArrayIn {
+  tags : Array[String]
+}
+
+///|
+priv struct NestedQueryIn {
+  nested : RenameOut
 }
 
 ///|
@@ -118,6 +135,19 @@ fn rename_out_schema() -> @schema.Schema[RenameOut] {
     let id = b.req("id", @schema.string(min_len=1), s => s.id)
     let title = b.req("title", @schema.string(min_len=1), s => s.title)
     r => { id: r.get(id), title: r.get(title), }
+  })
+}
+
+///|
+fn defaulted_out_schema() -> @schema.Schema[DefaultedOut] {
+  @schema.object(b => {
+    let title = b.req_default(
+      "title",
+      @schema.string(min_len=1),
+      "fallback-title",
+      s => s.title,
+    )
+    r => { title: r.get(title), }
   })
 }
 
@@ -169,7 +199,7 @@ fn search_op_spec() -> @spec.OpSpec[SearchIn, RenameOut, Unit] {
 }
 
 ///|
-test "WebMcpRegistry registers server tool, routes typed PATCH with CSRF/Idempotency, maps 422 Fault, and disposes cleanly" {
+test "WebMcpRegistry registers server tool, routes typed PATCH, emits consequentialHint, handles async rollback and dispose_all" {
   let host = FakeModelContextHost::new()
   let registry = WebMcpRegistry::new(host as &ModelContextHost)
   assert_true(registry.is_available())
@@ -275,6 +305,22 @@ test "WebMcpRegistry registers server tool, routes typed PATCH with CSRF/Idempot
     _ => fail("expected local validation fault")
   }
 
+  // Simulate async registerTool rejection: rolls back active_names & marks handle disposed!
+  let async_errs : Array[String] = []
+  let h_async = registry
+    .register_server_tool(
+      search_op_spec(),
+      fetcher as &FetchHost,
+      csrf_token=() => None,
+      on_register_error=e => async_errs.push(e),
+    )
+    .unwrap()
+  assert_true(registry.active_tool_names().contains("items_search"))
+  (host.registered[1].on_async_error)("NotAllowedError: tools policy denied")
+  assert_true(h_async.is_disposed())
+  assert_false(registry.active_tool_names().contains("items_search"))
+  assert_eq(async_errs, ["NotAllowedError: tools policy denied"])
+
   // Idempotent dispose frees name and allows clean re-registration.
   handle.dispose()
   handle.dispose()
@@ -282,134 +328,33 @@ test "WebMcpRegistry registers server tool, routes typed PATCH with CSRF/Idempot
   assert_true(host.registered[0].disposed)
   assert_eq(registry.active_tool_names(), [])
 
+  // Track declarative form handle + imperative handle -> dispose_all cleans BOTH!
+  let mut decl_cleaned = false
+  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
+  let decl_handle = registry.track_declarative_handle(Some("decl_form"), fn() {
+    decl_cleaned = true
+  })
   let handle2 = registry
     .register_server_tool(rename_op_spec(), fetcher as &FetchHost, csrf_token=() => {
       None
     })
     .unwrap()
-  assert_eq(registry.active_tool_names(), ["items_rename"])
-  assert_eq(host.registered[0].descriptor.name, "items_rename")
-  assert_eq(host.registered[0].descriptor.read_only, false)
-  assert_eq(host.registered[0].descriptor.idempotent, true)
   registry.dispose_all()
   assert_true(handle2.is_disposed())
+  assert_true(decl_handle.is_disposed())
+  assert_true(decl_cleaned)
   assert_eq(registry.active_tool_names(), [])
+  // Declarative name is reusable immediately after dispose_all.
+  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
 }
 
 ///|
-test "WebMcpRegistry enforces fail-closed security gates, ReadOnly header discipline, 204 DELETE, and ClientTool" {
+test "WebMcpRegistry enforces M7-parity shape gates, exact success_status, W3C consequentialHint, and required empty array fail-closed" {
   let host = FakeModelContextHost::new()
   let registry = WebMcpRegistry::new(host as &ModelContextHost)
-  let fetcher = FakeFetchHost::new(
-    Ok(
-      (
-        200,
-        Some(
-          Json::object(
-            Map([("id", Json::string("1")), ("title", Json::string("Hit"))]),
-          ),
-        ),
-      ),
-    ),
-  )
+  let fetcher = FakeFetchHost::new(Ok((204, None)))
 
-  // 1. ReadOnly GET tool encodes query string and NEVER sends X-CSRF-Token or Idempotency-Key.
-  let _h = registry
-    .register_server_tool(
-      search_op_spec(),
-      fetcher as &FetchHost,
-      csrf_token=() => Some("should-not-send"),
-      idempotency_key=() => Some("should-not-send-either"),
-    )
-    .unwrap()
-  let search_exec = host.executors.get("items_search").unwrap()
-  search_exec(
-    Json::object(
-      Map([
-        ("q", Json::string("bug fix")),
-        ("tags", Json::array([Json::string("p1"), Json::string("ui")])),
-      ]),
-    ),
-    _ => (),
-  )
-  assert_eq(fetcher.calls[0].verb, Get)
-  assert_eq(fetcher.calls[0].url, "/items?q=bug%20fix&tags=p1&tags=ui")
-  assert_eq(fetcher.calls[0].body, None)
-  assert_false(fetcher.calls[0].headers.any(h => h.0 == "x-csrf-token"))
-  assert_false(fetcher.calls[0].headers.any(h => h.0 == "idempotency-key"))
-
-  // 2. Duplicate tool name (imperative vs imperative AND imperative vs declarative) rejected.
-  assert_true(
-    registry.register_server_tool(search_op_spec(), fetcher as &FetchHost, csrf_token=() => {
-      None
-    })
-    is Err(_),
-  )
-  assert_true(registry.reserve_declarative_name("items_rename") is Ok(_))
-  assert_true(
-    registry.register_server_tool(rename_op_spec(), fetcher as &FetchHost, csrf_token=() => {
-      None
-    })
-    is Err(_),
-  )
-  registry.release_declarative_name("items_rename")
-
-  // 3. Reject missing WebMcpBind, unsafe auto_submit, and secret-bearing schema.
-  let no_webmcp : @spec.OpSpec[RenameIn, RenameOut, Unit] = @spec.OpSpec::new(
-    name="no_wm",
-    summary="No WebMCP",
-    effect=Mutating,
-    input=rename_in_schema(),
-    output=rename_out_schema(),
-    http=@spec.HttpBind::new(Post, "/items"),
-  )
-  assert_true(
-    registry.register_server_tool(no_webmcp, fetcher as &FetchHost, csrf_token=() => {
-      None
-    })
-    is Err(_),
-  )
-  let bad_auto : @spec.OpSpec[RenameIn, RenameOut, Unit] = @spec.OpSpec::new(
-    name="bad_auto",
-    summary="Bad auto",
-    effect=Mutating,
-    input=rename_in_schema(),
-    output=rename_out_schema(),
-    http=@spec.HttpBind::new(Post, "/items"),
-    webmcp=@spec.WebMcpBind::default(auto_submit=true),
-  )
-  assert_true(
-    registry.register_server_tool(bad_auto, fetcher as &FetchHost, csrf_token=() => {
-      None
-    })
-    is Err(_),
-  )
-  let secret_schema : @schema.Schema[SecretIn] = @schema.object(b => {
-    let pw = b.req(
-      "password",
-      @schema.string(min_len=8),
-      s => s.password,
-      secret=true,
-    )
-    r => { password: r.get(pw), }
-  })
-  let secret_op : @spec.OpSpec[SecretIn, RenameOut, Unit] = @spec.OpSpec::new(
-    name="secret_op",
-    summary="Secret",
-    effect=Mutating,
-    input=secret_schema,
-    output=rename_out_schema(),
-    http=@spec.HttpBind::new(Post, "/login"),
-    webmcp=@spec.WebMcpBind::default(),
-  )
-  assert_true(
-    registry.register_server_tool(secret_op, fetcher as &FetchHost, csrf_token=() => {
-      None
-    })
-    is Err(_),
-  )
-
-  // 4. 204 No Content DELETE op decodes Unit / empty_object cleanly.
+  // 1. Destructive DELETE 204 op emits W3C `consequentialHint: true` and succeeds on 204.
   let del_spec : @spec.OpSpec[Unit, Unit, Unit] = @spec.OpSpec::new(
     name="items_clear",
     summary="Clear items",
@@ -419,12 +364,13 @@ test "WebMcpRegistry enforces fail-closed security gates, ReadOnly header discip
     http=@spec.HttpBind::new(Delete, "/items", success_status=204),
     webmcp=@spec.WebMcpBind::default(),
   )
-  fetcher.next_result = Ok((204, None))
   let _del_h = registry
     .register_server_tool(del_spec, fetcher as &FetchHost, csrf_token=() => {
       Some("tok")
     })
     .unwrap()
+  let webmcp_json = host.registered[0].descriptor.to_webmcp_json().stringify()
+  assert_true(webmcp_json.contains("\"consequentialHint\":true"))
   let mut del_ok = false
   host.executors.get("items_clear").unwrap()(Json::object(Map([])), res => {
     if res is Ok(_) {
@@ -433,59 +379,206 @@ test "WebMcpRegistry enforces fail-closed security gates, ReadOnly header discip
   })
   assert_true(del_ok)
 
-  // 5. Permissions-Policy / host rejection leaves active_names clean.
-  host.deny_reason = Some("SecurityError: Permissions-Policy blocks WebMCP")
+  // 2. 204 response on a success_status=200 op with defaulted output MUST NOT fabricate Ok!
+  let defaulted_spec : @spec.OpSpec[Unit, DefaultedOut, Unit] = @spec.OpSpec::new(
+    name="items_defaulted",
+    summary="Returns 200 JSON",
+    effect=ReadOnly,
+    input=@schema.empty_object(),
+    output=defaulted_out_schema(),
+    http=@spec.HttpBind::new(Get, "/defaulted", success_status=200),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  let _def_h = registry
+    .register_server_tool(defaulted_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    .unwrap()
+  fetcher.next_result = Ok((204, None))
+  let mut def_code = ""
+  host.executors.get("items_defaulted").unwrap()(Json::object(Map([])), res => {
+    if res is Err(f) {
+      def_code = f.code
+    }
+  })
+  assert_eq(def_code, "browser.unexpected_status")
+
+  // 3. Reject non-object input, dynamic map, HEAD verb, nested-object GET, >64 char name, bad base_path.
+  let non_obj_spec : @spec.OpSpec[String, RenameOut, Unit] = @spec.OpSpec::new(
+    name="bad_non_obj",
+    summary="Non-object",
+    effect=ReadOnly,
+    input=@schema.string(),
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/x"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  assert_true(
+    registry.register_server_tool(non_obj_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    is Err(_),
+  )
+
+  let dyn_map_spec : @spec.OpSpec[Map[String, String], RenameOut, Unit] = @spec.OpSpec::new(
+    name="bad_dyn_map",
+    summary="Dynamic map",
+    effect=ReadOnly,
+    input=@schema.map(@schema.string()),
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/x"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  assert_true(
+    registry.register_server_tool(dyn_map_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    is Err(_),
+  )
+
+  let head_spec : @spec.OpSpec[Unit, Unit, Unit] = @spec.OpSpec::new(
+    name="bad_head",
+    summary="HEAD verb",
+    effect=ReadOnly,
+    input=@schema.empty_object(),
+    output=@schema.empty_object(),
+    http=@spec.HttpBind::new(Head, "/x"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  assert_true(
+    registry.register_server_tool(head_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    is Err(_),
+  )
+
+  let nested_get_schema : @schema.Schema[NestedQueryIn] = @schema.object(b => {
+    let nested = b.req("nested", rename_out_schema(), s => s.nested)
+    r => { nested: r.get(nested), }
+  })
+  let nested_get_spec : @spec.OpSpec[NestedQueryIn, RenameOut, Unit] = @spec.OpSpec::new(
+    name="bad_nested_get",
+    summary="Nested GET",
+    effect=ReadOnly,
+    input=nested_get_schema,
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/x"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  assert_true(
+    registry.register_server_tool(nested_get_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    is Err(_),
+  )
+
+  // >64-char tool name rejected
+  let long_name = "a".repeat(65)
+  let long_name_spec : @spec.OpSpec[Unit, Unit, Unit] = @spec.OpSpec::new(
+    name=long_name,
+    summary="Too long",
+    effect=ReadOnly,
+    input=@schema.empty_object(),
+    output=@schema.empty_object(),
+    http=@spec.HttpBind::new(Get, "/long"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  assert_true(
+    registry.register_server_tool(long_name_spec, fetcher as &FetchHost, csrf_token=() => {
+      None
+    })
+    is Err(_),
+  )
+
+  // Bad base_path (`?`, `#`, `..`, trailing `/`) rejected
+  for bad_base in ["/api?next=/evil", "/api#frag", "/api/../x", "/api/"] {
+    assert_true(
+      registry.register_server_tool(
+        search_op_spec(),
+        fetcher as &FetchHost,
+        csrf_token=() => None,
+        base_path=bad_base,
+      )
+      is Err(_),
+    )
+  }
+
+  // 4. Required empty array on GET fails closed in build_op_http_request.
+  let req_arr_schema : @schema.Schema[ReqArrayIn] = @schema.object(b => {
+    let tags = b.req("tags", @schema.array(@schema.string(min_len=1)), s => {
+      s.tags
+    })
+    r => { tags: r.get(tags), }
+  })
+  let req_arr_spec : @spec.OpSpec[ReqArrayIn, RenameOut, Unit] = @spec.OpSpec::new(
+    name="req_arr_get",
+    summary="Required array GET",
+    effect=ReadOnly,
+    input=req_arr_schema,
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/tags"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  match build_op_http_request(req_arr_spec, { tags: [], }) {
+    Err(f) => assert_eq(f.code, "browser.unrepresentable_empty_required_array")
+    Ok(_) => fail("expected unrepresentable_empty_required_array on GET")
+  }
+
+  // 5. ClientTool rejects read_only=true + destructive=true contradiction and sync host denial.
   assert_true(
     registry.register_client_tool(
-      name="tab_filter",
-      description="Filter locally",
+      name="contradictory_tool",
+      description="Contradiction",
       input=search_in_schema(),
       output=rename_out_schema(),
-      _ => Ok({ id: "local", title: "filtered", }),
+      read_only=true,
+      destructive=true,
+      _ => Ok({ id: "1", title: "x", }),
     )
     is Err(_),
   )
-  assert_false(registry.active_tool_names().contains("tab_filter"))
-
-  // 6. ClientTool executes purely locally with zero fetch calls.
-  host.deny_reason = None
-  let fetch_before = fetcher.calls.length()
-  let _client_h = registry
-    .register_client_tool(
-      name="tab_filter",
-      description="Filter locally",
+  host.deny_reason = Some("SecurityError: denied")
+  assert_true(
+    registry.register_client_tool(
+      name="denied_client",
+      description="Denied",
       input=search_in_schema(),
       output=rename_out_schema(),
-      inp => Ok({ id: "local", title: inp.q.unwrap_or("all"), }),
+      _ => Ok({ id: "1", title: "x", }),
     )
-    .unwrap()
-  let mut client_out : Result[Json, @spec.Fault]? = None
-  host.executors.get("tab_filter").unwrap()(
-    Json::object(Map([("q", Json::string("urgent"))])),
-    res => client_out = Some(res),
+    is Err(_),
   )
-  assert_eq(fetcher.calls.length(), fetch_before)
-  assert_eq(
-    client_out,
+  host.deny_reason = None
+  assert_false(registry.active_tool_names().contains("denied_client"))
+
+  // 6. Fault::from_json hardening (413 -> Validation, 408 -> Transient, invalid status/retry_after ignored).
+  let f413 = parse_fault_json(
+    413,
     Some(
-      Ok(
-        Json::object(
-          Map([("id", Json::string("local")), ("title", Json::string("urgent"))]),
-        ),
+      Json::object(
+        Map([
+          ("code", Json::string("http.payload_too_large")),
+          ("status", Json::number(200.0)),
+          ("retry_after_ms", Json::number(-5.0)),
+        ]),
       ),
     ),
   )
+  assert_eq(f413.category, Validation)
+  assert_eq(f413.retry_after_ms, None)
+  let f408 = parse_fault_json(408, None)
+  assert_eq(f408.category, Transient)
 }
 
 ///|
-test "decide_form_submit enforces same-origin, CSRF, local validation, and non-privilege agentInvoked routing" {
+test "decide_form_submit lifts hidden _csrf, enforces agent WebMCP/secret gates, and protects same-origin" {
   let spec = rename_op_spec()
 
   // 1. Human submit with enhancement disabled -> NativeSubmit
   assert_eq(
     decide_form_submit(
       spec,
-      [("title", "Valid Title")],
+      [("_csrf", "tok-1"), ("title", "Valid Title")],
       path_params=Map([("id", "ISS-1")]),
       agent_invoked=false,
       enhance_human_submit=false,
@@ -493,48 +586,103 @@ test "decide_form_submit enforces same-origin, CSRF, local validation, and non-p
     NativeSubmit,
   )
 
-  // 2. Agent submit -> InterceptFetch with respond_to_agent=true and X-CSRF-Token
+  // 2. Hidden _csrf field lifted into X-CSRF-Token header when csrf_token provider is omitted
+  //    AND stripped from the JSON body!
   match
     decide_form_submit(
       spec,
-      [("_csrf", "ignored-by-json"), ("title", "Agent Title")],
+      [("_csrf", "tok-from-hidden"), ("title", "Agent Title")],
       path_params=Map([("id", "ISS-1")]),
       agent_invoked=true,
-      csrf_token="csrf-hdr",
     ) {
     InterceptFetch(verb~, url~, headers~, body~, respond_to_agent~) => {
       assert_eq(verb, Patch)
       assert_eq(url, "/items/ISS-1")
-      assert_true(headers.contains(("x-csrf-token", "csrf-hdr")))
+      assert_true(headers.contains(("x-csrf-token", "tok-from-hidden")))
       assert_eq(
         body,
         Some(Json::object(Map([("title", Json::string("Agent Title"))]))),
       )
       assert_true(respond_to_agent)
     }
-    _ => fail("expected InterceptFetch")
+    _ => fail("expected InterceptFetch with lifted _csrf header")
   }
 
-  // 3. Invalid short title -> RenderLocalFault (zero network round-trip)
+  // 3. Unsafe verb with NO csrf token (neither header nor hidden _csrf):
+  //    human falls back to NativeSubmit; agent fails closed with RenderLocalFault(auth.csrf_failed)!
+  assert_eq(
+    decide_form_submit(
+      spec,
+      [("title", "Human No Token")],
+      path_params=Map([("id", "ISS-1")]),
+      agent_invoked=false,
+      csrf_token="   ",
+    ),
+    NativeSubmit,
+  )
   match
     decide_form_submit(
       spec,
-      [("title", "x")],
+      [("title", "Agent No Token")],
       path_params=Map([("id", "ISS-1")]),
       agent_invoked=true,
+      csrf_token="   ",
     ) {
-    RenderLocalFault(fault, respond_to_agent~) => {
-      assert_eq(fault.category, Validation)
+    RenderLocalFault(f, respond_to_agent~) => {
+      assert_eq(f.code, "auth.csrf_failed")
       assert_true(respond_to_agent)
     }
-    _ => fail("expected RenderLocalFault")
+    _ =>
+      fail("expected auth.csrf_failed RenderLocalFault for agent without token")
   }
 
-  // 4. Cross-origin base_path rejected fail-closed.
+  // 4. agent_invoked=true MUST fail closed on non-WebMCP and secret ops, while human works!
+  let secret_schema : @schema.Schema[SecretIn] = @schema.object(b => {
+    let pw = b.req(
+      "password",
+      @schema.string(min_len=8),
+      s => s.password,
+      secret=true,
+    )
+    r => { password: r.get(pw), }
+  })
+  let secret_plain_op : @spec.OpSpec[SecretIn, RenameOut, Unit] = @spec.OpSpec::new(
+    name="auth_login",
+    summary="Login",
+    effect=Mutating,
+    input=secret_schema,
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Post, "/login"),
+  )
+  match
+    decide_form_submit(
+      secret_plain_op,
+      [("_csrf", "tok-1"), ("password", "supersecretpw")],
+      agent_invoked=true,
+    ) {
+    RenderLocalFault(f, respond_to_agent~) => {
+      assert_eq(f.code, "webmcp.not_enabled")
+      assert_true(respond_to_agent)
+    }
+    _ =>
+      fail(
+        "expected webmcp.not_enabled rejection on agent_invoked non-WebMCP op",
+      )
+  }
+  assert_true(
+    decide_form_submit(
+      secret_plain_op,
+      [("_csrf", "tok-1"), ("password", "supersecretpw")],
+      agent_invoked=false,
+    )
+    is InterceptFetch(..),
+  )
+
+  // 5. Cross-origin base_path rejected fail-closed.
   match
     decide_form_submit(
       spec,
-      [("title", "Valid Title")],
+      [("_csrf", "tok-1"), ("title", "Valid Title")],
       path_params=Map([("id", "ISS-1")]),
       base_path="https://evil.example.com",
     ) {

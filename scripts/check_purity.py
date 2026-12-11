@@ -5,7 +5,8 @@
 3. No legacy moon.mod.json / moon.pkg.json manifests exist under packages/.
 4. Every package under packages/webbit-native/ importing moonbitlang/async declares supported_targets = "+native".
 5. packages/webbit/facade.mbt and packages/webbit/moon.pkg never import z23cc/webbit/browser.
-6. Under packages/webbit/, `extern "js"` is permitted ONLY inside packages/webbit/browser/.
+6. Under packages/webbit/, `extern "js"` (with any MoonBit trivia, e.g. `extern"js"`) is
+   permitted ONLY inside packages/webbit/browser/.
 """
 
 import pathlib
@@ -21,6 +22,79 @@ NATIVE_DIR = ROOT / "packages" / "webbit-native"
 
 def strip_line_comments(text: str) -> str:
     return "\n".join(re.sub(r"//.*", "", line) for line in text.splitlines())
+
+
+def tokenize_moonbit_for_extern(source: str) -> list[tuple[str, str]]:
+    """Minimal lexer recognizing comments, multiline `#|` / `$|` lines, string/char
+    literals, and identifiers so `extern "js"` / `extern"js"` outside strings & comments
+    is reliably caught regardless of whitespace."""
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(source)
+    at_line_start = True
+    while i < n:
+        ch = source[i]
+        if ch in (" ", "\t", "\r"):
+            i += 1
+            continue
+        if ch == "\n":
+            at_line_start = True
+            i += 1
+            continue
+        # Line comments `//...` and MoonBit multiline raw strings `#|...` / `$|...`
+        if source.startswith("//", i):
+            nl = source.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        if at_line_start and (source.startswith("#|", i) or source.startswith("$|", i)):
+            nl = source.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        at_line_start = False
+        # String literal (double-quoted, handling escapes)
+        if ch == '"':
+            j = i + 1
+            buf: list[str] = []
+            while j < n and source[j] != '"':
+                if source[j] == "\\" and j + 1 < n:
+                    buf.append(source[j : j + 2])
+                    j += 2
+                else:
+                    buf.append(source[j])
+                    j += 1
+            tokens.append(("STR", "".join(buf)))
+            i = j + 1 if j < n else n
+            continue
+        # Byte/char literals `'...'` or `b'...'` / `b"..."`
+        if ch == "'" or (ch == "b" and i + 1 < n and source[i + 1] in ("'", '"')):
+            quote = ch if ch == "'" else source[i + 1]
+            j = i + (1 if ch == "'" else 2)
+            while j < n and source[j] != quote:
+                if source[j] == "\\" and j + 1 < n:
+                    j += 2
+                else:
+                    j += 1
+            i = j + 1 if j < n else n
+            tokens.append(("LIT", ""))
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (source[j].isalnum() or source[j] == "_"):
+                j += 1
+            tokens.append(("IDENT", source[i:j]))
+            i = j
+            continue
+        tokens.append(("SYM", ch))
+        i += 1
+    return tokens
+
+
+def contains_extern_js(source: str) -> bool:
+    tokens = tokenize_moonbit_for_extern(source)
+    for idx in range(len(tokens) - 1):
+        if tokens[idx] == ("IDENT", "extern") and tokens[idx + 1] == ("STR", "js"):
+            return True
+    return False
 
 
 def fail(msg: str) -> None:
@@ -75,13 +149,13 @@ def main() -> None:
     for mbt_file in sorted(CORE_DIR.rglob("*.mbt")):
         if BROWSER_DIR in mbt_file.parents:
             continue
-        text = strip_line_comments(mbt_file.read_text(encoding="utf-8"))
-        if re.search(r'\bextern\s+"js"', text):
+        source = mbt_file.read_text(encoding="utf-8")
+        if contains_extern_js(source):
             fail(
                 f"{mbt_file.relative_to(ROOT)} contains `extern \"js\"` outside packages/webbit/browser/"
             )
 
-    print("Purity gates OK: zero-dep packages/webbit, modern manifests, +native guards, and browser extern \"js\" boundary verified.")
+    print('Purity gates OK: zero-dep packages/webbit, modern manifests, +native guards, and browser extern "js" boundary verified.')
 
 
 if __name__ == "__main__":

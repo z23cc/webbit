@@ -139,7 +139,7 @@ fn is_reserved_path(path : String) -> Bool {
 
 ///|
 pub fn is_wire_safe_tool_name(name : String) -> Bool {
-  if name.length() == 0 {
+  if name.length() == 0 || name.length() > 64 {
     return false
   }
   for ch in name {

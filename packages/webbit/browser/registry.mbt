@@ -24,12 +24,13 @@ pub fn ToolDescriptor::new(
 
 ///|
 /// Serialize as a W3C WebMCP `ModelContextTool` metadata object
-/// (`name`, `description`, `inputSchema`, `annotations`).
+/// (`name`, `description`, `inputSchema`, `annotations` with `readOnlyHint` and
+/// W3C `consequentialHint` mapped from `destructive`).
 pub fn ToolDescriptor::to_webmcp_json(self : ToolDescriptor) -> Json {
   let annotations : Map[String, Json] = Map([
     ("readOnlyHint", Json::boolean(self.read_only)),
+    ("consequentialHint", Json::boolean(self.destructive)),
     ("idempotentHint", Json::boolean(self.idempotent)),
-    ("destructiveHint", Json::boolean(self.destructive)),
   ])
   Json::object(
     Map([
@@ -47,10 +48,14 @@ pub fn ToolDescriptor::to_webmcp_json(self : ToolDescriptor) -> Json {
 pub(open) trait ModelContextHost {
   fn is_available(Self) -> Bool
   /// Register a tool with an `AbortController`-backed unregister callback.
+  /// `on_async_error` is invoked if a Promise-returning `registerTool` rejects
+  /// asynchronously (e.g. `NotAllowedError` / `InvalidStateError`), allowing
+  /// `WebMcpRegistry` to roll back tool reservation and notify observers.
   fn register(
     Self,
     descriptor : ToolDescriptor,
     execute : (Json, (Result[Json, @spec.Fault]) -> Unit) -> Unit,
+    on_async_error : (String) -> Unit,
   ) -> Result[() -> Unit, String]
 }
 
@@ -70,9 +75,9 @@ pub(open) trait FetchHost {
 }
 
 ///|
-/// Idempotent handle returned by tool or declarative-form registration.
-/// Calling `dispose()` unregisters the tool (`controller.abort()`) and frees
-/// its tool name for subsequent re-registration in the same document.
+/// Idempotent handle returned by imperative tool or declarative-form registration.
+/// Calling `dispose()` unregisters the tool/listener and frees its tool name
+/// for subsequent re-registration in the same document.
 pub struct ToolHandle {
   priv disposed : Ref[Bool]
   priv dispose_fn : () -> Unit
@@ -92,19 +97,26 @@ pub fn ToolHandle::is_disposed(self : ToolHandle) -> Bool {
 }
 
 ///|
-/// Single-document WebMCP tool registry tracking active imperative tools and
-/// reserved declarative `<form toolname="...">` names to enforce global name
-/// uniqueness and one-call `dispose_all()` cleanup on logout / tenant switch.
+/// Single-document WebMCP tool registry tracking BOTH active imperative tools
+/// and attached declarative `<form toolname="...">` handles to enforce global
+/// name uniqueness and one-call `dispose_all()` cleanup on logout / tenant switch.
 pub struct WebMcpRegistry {
   priv host : &ModelContextHost
-  priv active_names : Set[String]
+  priv mut next_reg_id : Int32
+  priv active_names : Map[String, Int32]
   priv declared_form_names : Set[String]
-  priv handles : Array[ToolHandle]
+  priv handles : Map[Int32, ToolHandle]
 }
 
 ///|
 pub fn WebMcpRegistry::new(host : &ModelContextHost) -> WebMcpRegistry {
-  { host, active_names: Set([]), declared_form_names: Set([]), handles: [], }
+  {
+    host,
+    next_reg_id: 1,
+    active_names: Map([]),
+    declared_form_names: Set([]),
+    handles: Map([]),
+  }
 }
 
 ///|
@@ -118,7 +130,7 @@ pub fn WebMcpRegistry::active_tool_names(
   self : WebMcpRegistry,
 ) -> Array[String] {
   let out : Array[String] = []
-  for name in self.active_names {
+  for name, _ in self.active_names {
     out.push(name)
   }
   out
@@ -152,29 +164,80 @@ pub fn WebMcpRegistry::release_declarative_name(
 }
 
 ///|
-/// Dispose every active imperative tool handle (e.g. on logout or tenant switch).
+/// Track an attached declarative form handle inside this registry so
+/// `dispose_all()` removes its listener, clears its DOM tool exposure, and
+/// releases its reserved name cleanly on logout / tenant switch.
+pub fn WebMcpRegistry::track_declarative_handle(
+  self : WebMcpRegistry,
+  reserved_name : String?,
+  cleanup : () -> Unit,
+) -> ToolHandle {
+  let reg_id = self.next_reg_id
+  self.next_reg_id += 1
+  let handle : ToolHandle = {
+    disposed: { val: false, },
+    dispose_fn: fn() {
+      self.handles.remove(reg_id)
+      if reserved_name is Some(n) {
+        self.declared_form_names.remove(n)
+      }
+      cleanup()
+    },
+  }
+  self.handles[reg_id] = handle
+  handle
+}
+
+///|
+/// Dispose every active imperative tool handle AND every tracked declarative
+/// form handle (e.g. on logout or tenant switch), clearing all active and
+/// reserved tool names.
 pub fn WebMcpRegistry::dispose_all(self : WebMcpRegistry) -> Unit {
-  for handle in self.handles {
+  let snapshot : Array[ToolHandle] = []
+  for _, handle in self.handles {
+    snapshot.push(handle)
+  }
+  for handle in snapshot {
     handle.dispose()
   }
   self.handles.clear()
   self.active_names.clear()
+  self.declared_form_names.clear()
 }
 
 ///|
+/// Validate `base_path` as empty or a strict same-origin path prefix:
+/// - Must start with `/`
+/// - No control characters, `?`, `#`, or `\`
+/// - No empty segments (`//` or trailing `/`) and no `.` or `..` segments
 fn is_safe_same_origin_base(base_path : String) -> Bool {
   if base_path == "" {
     return true
   }
+  if !base_path.has_prefix("/") || base_path == "/" {
+    return false
+  }
   for ch in base_path {
     let code = ch.to_int()
-    if code < 0x20 || code == 0x7f {
+    if code < 0x20 || code == 0x7f || ch == '?' || ch == '#' || ch == '\\' {
       return false
     }
   }
-  base_path.has_prefix("/") &&
-  !base_path.has_prefix("//") &&
-  !base_path.has_prefix("/\\")
+  if base_path.has_suffix("/") {
+    return false
+  }
+  let mut first = true
+  for part in base_path.split("/") {
+    if first {
+      first = false
+      continue
+    }
+    let seg = part.to_owned()
+    if seg == "" || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -221,16 +284,32 @@ fn json_scalar_to_string(v : Json) -> String? {
     String(s) => Some(s)
     True => Some("true")
     False => Some("false")
-    Number(n, ..) => {
-      let i = n.to_int()
-      if i.to_double() == n {
-        Some(i.to_string())
+    Number(n, ..) =>
+      if n.is_nan() || n.is_inf() {
+        None
       } else {
-        Some(n.to_string())
+        let i = n.to_int()
+        if i.to_double() == n {
+          Some(i.to_string())
+        } else {
+          Some(n.to_string())
+        }
       }
-    }
     _ => None
   }
+}
+
+///|
+fn required_schema_fields(input_schema : Json) -> Set[String] {
+  let out : Set[String] = Set([])
+  guard input_schema is Object(m) else { return out }
+  guard m.get("required") is Some(Array(arr)) else { return out }
+  for item in arr {
+    if item is String(name) {
+      out.insert(name)
+    }
+  }
+  out
 }
 
 ///|
@@ -238,7 +317,8 @@ fn json_scalar_to_string(v : Json) -> String? {
 /// matching `webbit/http`'s `merge_http_input` wire contract:
 /// - `{param}` segments are percent-encoded strictly (rejecting empty, `.`, or `..`).
 /// - Safe / bodyless methods (`GET`, `HEAD`, `DELETE`) encode remaining scalar/array
-///   fields into the URL query string with `body = None`.
+///   fields into the URL query string with `body = None`, failing closed when a
+///   required array is empty (since URL query strings cannot carry an empty-array marker).
 /// - Body methods (`POST`, `PUT`, `PATCH`) send remaining fields as a JSON object body.
 pub fn[I, O, E] build_op_http_request(
   spec : @spec.OpSpec[I, O, E],
@@ -267,11 +347,11 @@ pub fn[I, O, E] build_op_http_request(
           {
             pointer: "",
             code: "browser.unsafe_base_path",
-            message: "base_path must be empty or a relative same-origin path starting with '/'",
+            message: "base_path must be empty or a normalized same-origin path prefix without '?', '#', '..', or trailing '/'",
           },
         ],
         code="browser.unsafe_base_path",
-        message="base_path must be a same-origin relative path",
+        message="base_path must be a normalized same-origin path prefix",
       ),
     )
   }
@@ -315,7 +395,7 @@ pub fn[I, O, E] build_op_http_request(
                     {
                       pointer: @schema.join_pointer("", param),
                       code: "browser.non_scalar_path_param",
-                      message: "path parameter '\{param}' must be a scalar value",
+                      message: "path parameter '\{param}' must be a finite scalar value",
                     },
                   ]),
                 )
@@ -346,24 +426,14 @@ pub fn[I, O, E] build_op_http_request(
       }
     }
   }
-  let normalized_base = if base_path.has_suffix("/") {
-    let chars = base_path.to_array()
-    let sb = StringBuilder()
-    for i = 0; i < chars.length() - 1; i = i + 1 {
-      sb.write_char(chars[i])
-    }
-    sb.to_string()
-  } else {
-    base_path
-  }
   let concrete_path = if path_parts.is_empty() {
-    if normalized_base == "" {
+    if base_path == "" {
       "/"
     } else {
-      normalized_base
+      base_path
     }
   } else {
-    "\{normalized_base}/" + path_parts.join("/")
+    "\{base_path}/" + path_parts.join("/")
   }
 
   let uses_body = http_bind.verb == Post ||
@@ -378,6 +448,7 @@ pub fn[I, O, E] build_op_http_request(
     }
     Ok((http_bind.verb, concrete_path, Some(Json::object(body_map))))
   } else {
+    let required = required_schema_fields(spec.input.json_schema())
     let query_parts : Array[String] = []
     for k, v in fields {
       if path_keys.contains(k) {
@@ -385,7 +456,22 @@ pub fn[I, O, E] build_op_http_request(
       }
       let enc_k = percent_encode_component(k)
       match v {
-        Array(items) =>
+        Array(items) => {
+          if items.is_empty() && required.contains(k) {
+            return Err(
+              @spec.Fault::validation(
+                [
+                  {
+                    pointer: @schema.join_pointer("", k),
+                    code: "browser.unrepresentable_empty_required_array",
+                    message: "required array field '\{k}' cannot be encoded as empty in a URL query string",
+                  },
+                ],
+                code="browser.unrepresentable_empty_required_array",
+                message="required empty array cannot be represented in URL query string",
+              ),
+            )
+          }
           for item in items {
             match json_scalar_to_string(item) {
               Some(s) =>
@@ -396,12 +482,13 @@ pub fn[I, O, E] build_op_http_request(
                     {
                       pointer: @schema.join_pointer("", k),
                       code: "browser.unrepresentable_query_param",
-                      message: "query array field '\{k}' contains non-scalar item",
+                      message: "query array field '\{k}' contains non-scalar or non-finite item",
                     },
                   ]),
                 )
             }
           }
+        }
         other =>
           match json_scalar_to_string(other) {
             Some(s) =>
@@ -429,21 +516,6 @@ pub fn[I, O, E] build_op_http_request(
 }
 
 ///|
-fn status_to_fault_category(status : Int32) -> @spec.FaultCategory {
-  match status {
-    400 | 422 => Validation
-    401 => Unauthorized
-    403 => Forbidden
-    404 => NotFound
-    405 => MethodNotAllowed
-    409 => Conflict
-    429 => RateLimited
-    502 | 503 | 504 => Transient
-    _ => Internal
-  }
-}
-
-///|
 /// Parse an RFC 9457 `application/problem+json` response into a structured
 /// `@spec.Fault`, falling back cleanly to a status-derived `Fault` when the
 /// body is absent or non-JSON (such as a proxy 502 page).
@@ -453,7 +525,7 @@ pub fn parse_fault_json(status : Int32, raw_opt : Json?) -> @spec.Fault {
       return fault
     }
   }
-  match status_to_fault_category(status) {
+  match @spec.FaultCategory::from_http_status(status) {
     Validation =>
       @spec.Fault::validation(
         [],
@@ -527,38 +599,85 @@ fn build_fetch_headers(
 }
 
 ///|
-/// Register a server-backed `OpSpec[I, O, E]` as an imperative W3C WebMCP tool
-/// backed by same-origin typed JSON `fetch`.
-///
-/// Enforces all Phase 2 D3 runtime fail-closed gates:
-/// - Explicit `spec.webmcp` opt-in and `spec.http` binding required.
-/// - Rejects `auto_submit=true` on non-`ReadOnly` ops.
-/// - Rejects any `secret=true` (`writeOnly`) field in input or output.
-/// - Rejects non-wire-safe or duplicate tool names across the document.
-/// - Only attaches `X-CSRF-Token` on unsafe HTTP methods and `Idempotency-Key`
-///   on non-`ReadOnly` ops when explicitly supplied.
-pub fn[I, O, E] WebMcpRegistry::register_server_tool(
-  self : WebMcpRegistry,
+/// Shared response decoder for `register_server_tool` and `attach_declarative_form`.
+/// Requires `status == expected_status` and takes the empty-object path ONLY
+/// when `expected_status == 204`.
+fn[O] decode_server_response(
+  op_name : String,
+  expected_status : Int32,
+  output_schema : @schema.Schema[O],
+  res : Result[(Int32, Json?), String],
+) -> Result[O, @spec.Fault] {
+  match res {
+    Err(net_msg) =>
+      Err(@spec.Fault::transient(code="browser.network_error", message=net_msg))
+    Ok((status, body_opt)) =>
+      if status == expected_status {
+        let decode_target = if expected_status == 204 {
+          Json::object(Map([]))
+        } else {
+          match body_opt {
+            Some(j) => j
+            None =>
+              return Err(
+                @spec.Fault::internal(
+                  "expected JSON response body for HTTP \{status}",
+                  code="browser.invalid_response",
+                ),
+              )
+          }
+        }
+        match output_schema.decode(decode_target) {
+          Ok(out_val) => Ok(out_val)
+          Err(_) =>
+            Err(
+              @spec.Fault::internal(
+                "server response did not match output schema for '\{op_name}'",
+                code="browser.output_decode",
+              ),
+            )
+        }
+      } else if status >= 200 && status < 300 {
+        Err(
+          @spec.Fault::internal(
+            "unexpected HTTP status \{status} for '\{op_name}' (expected \{expected_status})",
+            code="browser.unexpected_status",
+          ),
+        )
+      } else {
+        Err(parse_fault_json(status, body_opt))
+      }
+  }
+}
+
+///|
+fn[I, O, E] validate_server_tool_spec(
   spec : @spec.OpSpec[I, O, E],
-  fetcher : &FetchHost,
-  csrf_token~ : () -> String?,
-  idempotency_key~ : () -> String? = () => None,
-  base_path~ : String = "",
-  on_result~ : (Result[O, @spec.Fault]) -> Unit = _ => (),
-) -> Result[ToolHandle, String] {
+  base_path : String,
+) -> Result[(String, @spec.WebMcpBind, @spec.HttpBind), String] {
   guard spec.webmcp is Some(wm) else {
     return Err(
       "operation '\{spec.name}' does not opt into WebMCP (webmcp is None)",
     )
   }
-  guard spec.http is Some(_) else {
+  guard spec.http is Some(http_bind) else {
     return Err(
       "operation '\{spec.name}' requires HttpBind to register as a server-backed WebMCP tool",
     )
   }
   if !is_safe_same_origin_base(base_path) {
     return Err(
-      "base_path must be empty or a relative same-origin path starting with '/'",
+      "base_path must be empty or a normalized same-origin path prefix without '?', '#', '..', or trailing '/'",
+    )
+  }
+  if http_bind.verb == Head || http_bind.verb == Options {
+    return Err(
+      "operation '\{spec.name}' with \{http_bind.verb.as_str()} verb cannot return a WebMCP tool output body",
+    )
+  }
+  if spec.effect != ReadOnly && http_bind.verb.is_safe() {
+    return Err(
+      "non-ReadOnly operation '\{spec.name}' cannot bind to safe HTTP method \{http_bind.verb.as_str()}",
     )
   }
   if wm.auto_submit && spec.effect != ReadOnly {
@@ -571,9 +690,68 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
       "WebMCP tool cannot expose operation '\{spec.name}' containing secret (writeOnly) fields",
     )
   }
+  if !spec.input.is_object() || spec.input.is_dynamic_map() {
+    return Err(
+      "WebMCP server tool '\{spec.name}' input schema must be a fixed object",
+    )
+  }
+  let segments = match @spec.parse_route_path(http_bind.path) {
+    Ok(segs) => segs
+    Err(msg) => return Err(msg)
+  }
+  let path_params : Set[String] = Set([])
+  for seg in segments {
+    if seg is Param(p) {
+      path_params.insert(p)
+      if !spec.input.has_scalar_property(p) {
+        return Err(
+          "path parameter '{\{p}}' on '\{spec.name}' must be a scalar top-level input field",
+        )
+      }
+    }
+  }
+  let uses_body = http_bind.verb == Post ||
+    http_bind.verb == Put ||
+    http_bind.verb == Patch
+  if !uses_body {
+    let bad_query = spec.input.unrepresentable_query_properties(path_params)
+    if !bad_query.is_empty() {
+      return Err(
+        "operation '\{spec.name}' has non-query-representable field '\{bad_query[0]}' on \{http_bind.verb.as_str()} route",
+      )
+    }
+  }
   let tool_name = wm.resolved_name(spec.name)
   if !@core.is_wire_safe_tool_name(tool_name) {
-    return Err("WebMCP tool name '\{tool_name}' is not wire-safe")
+    return Err(
+      "WebMCP tool name '\{tool_name}' is not wire-safe (1..64 [A-Za-z0-9_-])",
+    )
+  }
+  Ok((tool_name, wm, http_bind))
+}
+
+///|
+/// Register a server-backed `OpSpec[I, O, E]` as an imperative W3C WebMCP tool
+/// backed by same-origin typed JSON `fetch`.
+///
+/// Enforces all Phase 2 D3 + M7 `verify` runtime fail-closed gates, rolls back
+/// active registration automatically if the browser's `registerTool` Promise
+/// rejects asynchronously, and settles agent Promises before notifying UI
+/// observers.
+pub fn[I, O, E] WebMcpRegistry::register_server_tool(
+  self : WebMcpRegistry,
+  spec : @spec.OpSpec[I, O, E],
+  fetcher : &FetchHost,
+  csrf_token~ : () -> String?,
+  idempotency_key~ : () -> String? = () => None,
+  base_path~ : String = "",
+  on_result~ : (Result[O, @spec.Fault]) -> Unit = _ => (),
+  on_register_error~ : (String) -> Unit = _ => (),
+) -> Result[ToolHandle, String] {
+  let (tool_name, wm, http_bind) = match
+    validate_server_tool_spec(spec, base_path) {
+    Ok(v) => v
+    Err(msg) => return Err(msg)
   }
   if self.active_names.contains(tool_name) ||
     self.declared_form_names.contains(tool_name) {
@@ -594,6 +772,7 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
     destructive=spec.effect == Destructive,
   )
 
+  let expected_status = http_bind.success_status
   let execute = fn(
     raw_args : Json,
     on_done : (Result[Json, @spec.Fault]) -> Unit,
@@ -602,8 +781,8 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
       Ok(v) => v
       Err(errs) => {
         let f = @spec.Fault::validation(errs)
-        on_result(Err(f))
         on_done(Err(f))
+        on_result(Err(f))
         return
       }
     }
@@ -611,8 +790,8 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
       build_op_http_request(spec, decoded_input, base_path~) {
       Ok(built) => built
       Err(f) => {
-        on_result(Err(f))
         on_done(Err(f))
+        on_result(Err(f))
         return
       }
     }
@@ -623,68 +802,59 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
       idempotency_key(),
     )
     fetcher.fetch_json(verb, url, headers, body, fn(res) {
-      match res {
-        Err(net_msg) => {
-          let f = @spec.Fault::transient(
-            code="browser.network_error",
-            message=net_msg,
-          )
-          on_result(Err(f))
-          on_done(Err(f))
+      match
+        decode_server_response(spec.name, expected_status, spec.output, res) {
+        Ok(out_val) => {
+          // Always settle agent Promise BEFORE UI observer so observer throws cannot strand it.
+          on_done(Ok(spec.output.encode(out_val)))
+          on_result(Ok(out_val))
         }
-        Ok((status, body_opt)) =>
-          if status >= 200 && status < 300 {
-            let decode_target = if status == 204 {
-              Json::object(Map([]))
-            } else {
-              match body_opt {
-                Some(j) => j
-                None => {
-                  let f = @spec.Fault::internal(
-                    "expected JSON response body for HTTP \{status}",
-                    code="browser.invalid_response",
-                  )
-                  on_result(Err(f))
-                  on_done(Err(f))
-                  return
-                }
-              }
-            }
-            match spec.output.decode(decode_target) {
-              Ok(out_val) => {
-                on_result(Ok(out_val))
-                on_done(Ok(spec.output.encode(out_val)))
-              }
-              Err(_) => {
-                let f = @spec.Fault::internal(
-                  "server response did not match output schema for '\{spec.name}'",
-                  code="browser.output_decode",
-                )
-                on_result(Err(f))
-                on_done(Err(f))
-              }
-            }
-          } else {
-            let f = parse_fault_json(status, body_opt)
-            on_result(Err(f))
-            on_done(Err(f))
-          }
+        Err(fault) => {
+          on_done(Err(fault))
+          on_result(Err(fault))
+        }
       }
     })
   }
 
-  match self.host.register(descriptor, execute) {
+  let reg_id = self.next_reg_id
+  self.next_reg_id += 1
+  let disposed_flag : Ref[Bool] = { val: false, }
+  let on_async_error = fn(err_msg : String) {
+    if !disposed_flag.val {
+      disposed_flag.val = true
+      if self.active_names.get(tool_name) == Some(reg_id) {
+        self.active_names.remove(tool_name)
+      }
+      self.handles.remove(reg_id)
+      on_register_error(err_msg)
+      on_result(
+        Err(
+          @spec.Fault::forbidden(err_msg, code="webmcp.registration_rejected"),
+        ),
+      )
+    }
+  }
+
+  match self.host.register(descriptor, execute, on_async_error) {
     Err(err) => Err(err)
     Ok(host_dispose) => {
-      self.active_names.insert(tool_name)
+      if disposed_flag.val {
+        host_dispose()
+        return Err("WebMCP registration rejected")
+      }
+      self.active_names[tool_name] = reg_id
       let handle : ToolHandle = {
-        disposed: { val: false, },
+        disposed: disposed_flag,
         dispose_fn: fn() {
-          self.active_names.remove(tool_name)
+          if self.active_names.get(tool_name) == Some(reg_id) {
+            self.active_names.remove(tool_name)
+          }
+          self.handles.remove(reg_id)
           host_dispose()
         },
       }
-      self.handles.push(handle)
+      self.handles[reg_id] = handle
       Ok(handle)
     }
   }
@@ -703,18 +873,28 @@ pub fn[I, O] WebMcpRegistry::register_client_tool(
   read_only~ : Bool = true,
   idempotent~ : Bool = true,
   destructive~ : Bool = false,
+  on_register_error~ : (String) -> Unit = _ => (),
   run : (I) -> Result[O, @spec.Fault],
 ) -> Result[ToolHandle, String] {
+  if read_only && destructive {
+    return Err(
+      "WebMCP client tool '\{name}' cannot be both read_only and destructive",
+    )
+  }
   if !@core.is_wire_safe_tool_name(name) {
-    return Err("WebMCP client tool name '\{name}' is not wire-safe")
+    return Err(
+      "WebMCP client tool name '\{name}' is not wire-safe (1..64 [A-Za-z0-9_-])",
+    )
   }
   if input.contains_secret() || output.contains_secret() {
     return Err(
       "WebMCP client tool '\{name}' cannot carry secret (writeOnly) fields",
     )
   }
-  if !input.is_object() {
-    return Err("WebMCP client tool '\{name}' input schema must be an object")
+  if !input.is_object() || input.is_dynamic_map() {
+    return Err(
+      "WebMCP client tool '\{name}' input schema must be a fixed object",
+    )
   }
   if self.active_names.contains(name) || self.declared_form_names.contains(name) {
     return Err(
@@ -745,18 +925,38 @@ pub fn[I, O] WebMcpRegistry::register_client_tool(
         }
     }
   }
-  match self.host.register(descriptor, execute) {
+  let reg_id = self.next_reg_id
+  self.next_reg_id += 1
+  let disposed_flag : Ref[Bool] = { val: false, }
+  let on_async_error = fn(err_msg : String) {
+    if !disposed_flag.val {
+      disposed_flag.val = true
+      if self.active_names.get(name) == Some(reg_id) {
+        self.active_names.remove(name)
+      }
+      self.handles.remove(reg_id)
+      on_register_error(err_msg)
+    }
+  }
+  match self.host.register(descriptor, execute, on_async_error) {
     Err(err) => Err(err)
     Ok(host_dispose) => {
-      self.active_names.insert(name)
+      if disposed_flag.val {
+        host_dispose()
+        return Err("WebMCP registration rejected")
+      }
+      self.active_names[name] = reg_id
       let handle : ToolHandle = {
-        disposed: { val: false, },
+        disposed: disposed_flag,
         dispose_fn: fn() {
-          self.active_names.remove(name)
+          if self.active_names.get(name) == Some(reg_id) {
+            self.active_names.remove(name)
+          }
+          self.handles.remove(reg_id)
           host_dispose()
         },
       }
-      self.handles.push(handle)
+      self.handles[reg_id] = handle
       Ok(handle)
     }
   }

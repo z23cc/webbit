@@ -65,6 +65,7 @@ pub(all) enum FaultCategory {
   Transient
   Internal
 }
+pub fn FaultCategory::from_http_status(Int32) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct HttpBind {

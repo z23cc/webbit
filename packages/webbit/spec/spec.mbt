@@ -544,16 +544,18 @@ pub fn Fault::to_json(self : Fault) -> Json {
 }
 
 ///|
-fn fault_category_from_status(status : Int32) -> FaultCategory {
+/// Map an HTTP error status code to its canonical `FaultCategory` (shared by
+/// `Fault::from_json` and `browser::parse_fault_json`).
+pub fn FaultCategory::from_http_status(status : Int32) -> FaultCategory {
   match status {
-    400 | 422 => Validation
     401 => Unauthorized
     403 => Forbidden
     404 => NotFound
     405 => MethodNotAllowed
+    408 | 502 | 503 | 504 => Transient
     409 => Conflict
     429 => RateLimited
-    502 | 503 | 504 => Transient
+    s if s >= 400 && s < 500 => Validation
     _ => Internal
   }
 }
@@ -580,8 +582,11 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
     Some(String(s)) if s != "" => s
     _ => return None
   }
-  let status = fault_json_int32(m.get("status")).unwrap_or(fallback_status)
-  let category = fault_category_from_status(status)
+  let status = match fault_json_int32(m.get("status")) {
+    Some(s) if s >= 400 && s <= 599 => s
+    _ => fallback_status
+  }
+  let category = FaultCategory::from_http_status(status)
   let message = match m.get("message") {
     Some(String(s)) => s
     _ =>
@@ -599,7 +604,10 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
     Some(String(s)) => Some(s)
     _ => None
   }
-  let retry_after_ms = fault_json_int32(m.get("retry_after_ms"))
+  let retry_after_ms = match fault_json_int32(m.get("retry_after_ms")) {
+    Some(ms) if ms >= 0 => Some(ms)
+    _ => None
+  }
   let hint = match m.get("hint") {
     Some(String(s)) => Some(s)
     _ => None
