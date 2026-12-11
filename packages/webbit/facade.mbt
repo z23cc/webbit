@@ -60,3 +60,20 @@ pub using @core {
   type App,
   bind,
 }
+
+///|
+pub using @http {
+  trait BodySink,
+  type MemoryBodySink,
+  type Body,
+  type SseEvent,
+  sse_heartbeat,
+  type HttpRequest,
+  type HttpResponse,
+  type RawRoute,
+  type DiscoveryConfig,
+  render_llms_txt,
+  render_openapi_json,
+  type RouterConfig,
+  type Router,
+}

@@ -1,0 +1,121 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/http"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/core",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
+
+pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal) -> String
+
+pub fn[Env] render_openapi_json(@core.App[Env], DiscoveryConfig, principal? : @core.Principal) -> @json.Json
+
+pub fn sse_heartbeat() -> Bytes
+
+pub fn verb_to_string(@spec.HttpMethod) -> String
+
+pub fn[Env] verify_discovery_budget(@core.App[Env], DiscoveryConfig) -> Array[@core.VerifyIssue]
+
+// Errors
+
+// Types and methods
+pub(all) enum Body {
+  Empty
+  Text(String)
+  Bytes(Bytes)
+  Stream(async (&BodySink) -> Unit)
+}
+
+#derive(Eq, @debug.Debug)
+pub struct DiscoveryConfig {
+  title : String
+  version : String
+  description : String
+  llms_max_chars : Int32
+  server_url : String?
+}
+pub fn DiscoveryConfig::new(title? : String, version? : String, description? : String, llms_max_chars? : Int32, server_url? : String) -> Self
+
+pub struct HttpRequest {
+  verb : @spec.HttpMethod
+  path : String
+  query : Array[(String, String)]
+  headers : Array[(String, String)]
+  body : Bytes
+}
+pub fn HttpRequest::body_text(Self) -> String?
+pub fn HttpRequest::header(Self, String) -> String?
+pub fn HttpRequest::headers_all(Self, String) -> Array[String]
+pub fn HttpRequest::json(@spec.HttpMethod, String, @json.Json, query? : Array[(String, String)], headers? : Array[(String, String)]) -> Self
+pub fn HttpRequest::new(@spec.HttpMethod, String, query? : Array[(String, String)], headers? : Array[(String, String)], body? : Bytes) -> Self
+pub fn HttpRequest::to_auth_input(Self) -> @core.AuthInput
+
+pub struct HttpResponse {
+  status : Int32
+  headers : Array[(String, String)]
+  body : Body
+}
+pub fn HttpResponse::body_text(Self) -> String?
+pub fn HttpResponse::bytes(Int32, String, Bytes, headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::empty(Int32, headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::header(Self, String) -> String?
+pub fn HttpResponse::json(Int32, @json.Json, headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::new(Int32, Body, headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::problem(@spec.Fault, www_authenticate? : String) -> Self
+pub fn HttpResponse::sse(async (&BodySink) -> Unit, headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::text(Int32, String, String, headers? : Array[(String, String)]) -> Self
+
+pub struct MemoryBodySink {
+  chunks : Array[Bytes]
+  mut flushes : Int32
+}
+pub fn MemoryBodySink::new() -> Self
+pub fn MemoryBodySink::to_text(Self) -> String
+pub impl BodySink for MemoryBodySink
+
+pub struct RawRoute[Env] {
+  decl : @core.RawRouteDecl
+  handler : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse
+}
+pub fn[Env] RawRoute::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse) -> Self[Env]
+
+pub struct Router[Env] {
+  app : @core.App[Env]
+  // private fields
+}
+pub async fn[Env] Router::handle(Self[Env], Env, HttpRequest) -> HttpResponse
+pub fn[Env] Router::new(@core.App[Env], authenticator? : &@core.Authenticator, config? : RouterConfig[Env]) -> Self[Env]
+pub fn[Env] Router::raw_route(Self[Env], RawRoute[Env]) -> Unit
+pub fn[Env] Router::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
+
+pub struct RouterConfig[Env] {
+  trusted_origins : Array[String]
+  discovery : DiscoveryConfig
+  deps : @core.RuntimeDeps
+  mount_discovery : Bool
+  mcp_handler : (async (Env, @core.Principal?, HttpRequest) -> HttpResponse)?
+}
+pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_handler? : async (Env, @core.Principal?, HttpRequest) -> HttpResponse) -> Self[Env]
+
+#derive(Eq, @debug.Debug)
+pub struct SseEvent {
+  event : String?
+  id : String?
+  data : String
+  retry_ms : Int32?
+}
+pub fn SseEvent::encode(Self) -> Bytes
+pub fn SseEvent::new(String, event? : String, id? : String, retry_ms? : Int32) -> Self
+
+// Type aliases
+
+// Traits
+pub(open) trait BodySink {
+  async fn write(Self, Bytes) -> Unit
+  async fn flush(Self) -> Unit
+}

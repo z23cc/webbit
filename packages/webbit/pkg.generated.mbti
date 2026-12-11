@@ -2,7 +2,9 @@
 package "z23cc/webbit"
 
 import {
+  "moonbitlang/core/json",
   "z23cc/webbit/core",
+  "z23cc/webbit/http",
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }
@@ -28,6 +30,12 @@ pub fn[T] nullable(@schema.Schema[T], desc? : String) -> @schema.Schema[T?]
 
 pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise @schema.ReaderError, strict? : Bool, desc? : String) -> @schema.Schema[S]
 
+pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> String
+
+pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> @json.Json
+
+pub fn sse_heartbeat() -> Bytes
+
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> @schema.Schema[String]
 
 // Errors
@@ -47,7 +55,11 @@ pub using @core {type AuthVia}
 
 pub using @core {type BeginReplay}
 
+pub using @http {type Body}
+
 pub using @core {type CredentialMode}
+
+pub using @http {type DiscoveryConfig}
 
 pub using @spec {type Effect}
 
@@ -63,9 +75,15 @@ pub using @spec {type HttpBind}
 
 pub using @spec {type HttpMethod}
 
+pub using @http {type HttpRequest}
+
+pub using @http {type HttpResponse}
+
 pub using @core {type Identity}
 
 pub using @spec {type McpBind}
+
+pub using @http {type MemoryBodySink}
 
 pub using @core {type MemoryIdempotencyStore}
 
@@ -87,6 +105,8 @@ pub using @core {type PolicyError}
 
 pub using @core {type Principal}
 
+pub using @http {type RawRoute}
+
 pub using @core {type RawRouteDecl}
 
 pub using @schema {type ReaderError}
@@ -97,9 +117,15 @@ pub using @core {type ReplayScope}
 
 pub using @core {type RequestMeta}
 
+pub using @http {type Router}
+
+pub using @http {type RouterConfig}
+
 pub using @core {type RuntimeDeps}
 
 pub using @schema {type Schema}
+
+pub using @http {type SseEvent}
 
 pub using @core {type StoredReplay}
 
@@ -108,6 +134,8 @@ pub using @core {type TraceEvent}
 pub using @core {type VerifyIssue}
 
 pub using @core {trait Authenticator}
+
+pub using @http {trait BodySink}
 
 pub using @core {trait IdempotencyStore}
 

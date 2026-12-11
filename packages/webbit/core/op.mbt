@@ -7,6 +7,15 @@ pub struct VerifyIssue {
 }
 
 ///|
+pub fn VerifyIssue::new(
+  op_name~ : String,
+  code~ : String,
+  message~ : String,
+) -> VerifyIssue {
+  { op_name, code, message, }
+}
+
+///|
 /// Read-only public metadata view for discovery, OpenAPI, MCP, and `/llms.txt`.
 #derive(Debug, Eq)
 pub struct OpMeta {

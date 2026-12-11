@@ -56,6 +56,47 @@ pub fn[Env] App::register_raw_decl(
 }
 
 ///|
+/// Return read-only metadata for all registered operations in registration order.
+pub fn[Env] App::all_ops(self : App[Env]) -> Array[OpMeta] {
+  self.ops.map(op => op.meta)
+}
+
+///|
+/// Enforce `Access` against an optional verified `Principal`, returning a
+/// structured 401/403 `Fault` when access is denied.
+pub fn check_access(
+  access : @spec.Access,
+  principal : Principal?,
+  target_name : String,
+) -> @spec.Fault? {
+  match access {
+    Public => None
+    Authenticated(req_scopes) =>
+      match principal {
+        None =>
+          Some(
+            @spec.Fault::unauthorized(
+              "authentication required for '\{target_name}'",
+            ),
+          )
+        Some(p) => {
+          for req_scope in req_scopes {
+            if !p.scopes.contains(req_scope) {
+              return Some(
+                @spec.Fault::forbidden(
+                  "missing scope '\{req_scope}'",
+                  required_scope=req_scope,
+                ),
+              )
+            }
+          }
+          None
+        }
+      }
+  }
+}
+
+///|
 fn extract_path_params(path : String) -> Array[String] {
   let out : Array[String] = []
   let chars = path.to_array()

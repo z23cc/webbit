@@ -1,0 +1,121 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit_native/examples/issues/issues_api_spec"
+
+import {
+  "moonbitlang/core/debug",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn create_issue_input_schema() -> @schema.Schema[CreateIssueInput]
+
+pub fn create_issue_spec() -> @spec.OpSpec[CreateIssueInput, IssueView, IssueError]
+
+pub fn export_cancel_spec() -> @spec.OpSpec[ExportIdInput, ExportJobView, IssueError]
+
+pub fn export_id_input_schema() -> @schema.Schema[ExportIdInput]
+
+pub fn export_job_view_schema() -> @schema.Schema[ExportJobView]
+
+pub fn export_state_schema() -> @schema.Schema[ExportState]
+
+pub fn export_status_spec() -> @spec.OpSpec[ExportIdInput, ExportJobView, IssueError]
+
+pub fn export_submit_spec() -> @spec.OpSpec[Unit, ExportJobView, IssueError]
+
+pub fn issue_status_schema() -> @schema.Schema[IssueStatus]
+
+pub fn issue_view_schema() -> @schema.Schema[IssueView]
+
+pub fn list_issues_input_schema() -> @schema.Schema[ListIssuesInput]
+
+pub fn list_issues_output_schema() -> @schema.Schema[ListIssuesOutput]
+
+pub fn list_issues_spec() -> @spec.OpSpec[ListIssuesInput, ListIssuesOutput, IssueError]
+
+pub fn ping_output_schema() -> @schema.Schema[PingOutput]
+
+pub fn ping_spec() -> @spec.OpSpec[Unit, PingOutput, IssueError]
+
+pub fn rename_issue_input_schema() -> @schema.Schema[RenameIssueInput]
+
+pub fn rename_issue_spec() -> @spec.OpSpec[RenameIssueInput, IssueView, IssueError]
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror IssueError {
+  TitleTaken(title~ : String)
+  NotFound(id~ : String)
+  ExportNotFound(export_id~ : String)
+}
+pub impl @spec.IntoFault for IssueError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CreateIssueInput {
+  title : String
+  tags : Array[String]
+  audit_token : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExportIdInput {
+  export_id : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExportJobView {
+  export_id : String
+  state : ExportState
+  progress_pct : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ExportState {
+  Running
+  Completed
+  Cancelled
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IssueStatus {
+  Open
+  Closed
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct IssueView {
+  id : String
+  title : String
+  status : IssueStatus
+  tags : Array[String]
+  revision : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ListIssuesInput {
+  status : IssueStatus?
+  tags : Array[String]
+  limit : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ListIssuesOutput {
+  items : Array[IssueView]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PingOutput {
+  status : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RenameIssueInput {
+  id : String
+  title : String
+}
+
+// Type aliases
+
+// Traits

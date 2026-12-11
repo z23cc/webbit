@@ -1,0 +1,325 @@
+///|
+/// Configuration for built-in `/llms.txt` and `/openapi.json` discovery mounts.
+#derive(Debug, Eq)
+pub struct DiscoveryConfig {
+  title : String
+  version : String
+  description : String
+  llms_max_chars : Int32
+  server_url : String?
+}
+
+///|
+pub fn DiscoveryConfig::new(
+  title~ : String = "Webbit Service",
+  version~ : String = "0.1.0",
+  description~ : String = "Agent-first HTTP and MCP API",
+  llms_max_chars~ : Int32 = 16_000,
+  server_url? : String,
+) -> DiscoveryConfig {
+  { title, version, description, llms_max_chars, server_url, }
+}
+
+///|
+fn effect_label(effect : @spec.Effect) -> String {
+  match effect {
+    ReadOnly => "read-only"
+    Mutating => "mutating"
+    Destructive => "destructive"
+  }
+}
+
+///|
+/// Render a compact `/llms.txt` strictly filtered by caller visibility.
+pub fn[Env] render_llms_txt(
+  app : @core.App[Env],
+  config : DiscoveryConfig,
+  principal? : @core.Principal,
+) -> String {
+  let buf = StringBuilder()
+  buf.write_string("# \{config.title} (v\{config.version})\n\n")
+  buf.write_string("> \{config.description}\n\n")
+  buf.write_string("## Discovery Endpoints\n")
+  buf.write_string("- OpenAPI 3.1: `GET /openapi.json`\n")
+  buf.write_string("- MCP Streamable HTTP: `POST /mcp`\n\n")
+
+  let toolsets = app.list_toolsets(principal?)
+  if toolsets.length() == 0 {
+    buf.write_string(
+      "## Operations\n\nNo public operations available. Authenticate to discover scoped capabilities.\n",
+    )
+    return buf.to_string()
+  }
+
+  buf.write_string("## Operations\n")
+  for ts in toolsets {
+    let ops = app.discover(toolset=ts, principal?)
+    if ops.length() == 0 {
+      continue
+    }
+    buf.write_string("\n### \{ts}\n")
+    for op in ops {
+      let mut line = "- `\{op.name}`"
+      if op.http is Some(h) {
+        line = "\{line} [\{verb_to_string(h.verb)} \{h.path}]"
+      }
+      if op.mcp is Some(m) {
+        line = "\{line} [mcp:\{m.resolved_name(op.name)}]"
+      }
+      let idem = if op.idempotent { ", idempotent" } else { "" }
+      line = "\{line} (\{effect_label(op.effect)}\{idem}): \{op.summary}"
+      if op.fault_catalog.length() > 0 {
+        let codes = op.fault_catalog.map(f => f.code).join(", ")
+        line = "\{line} | faults: \{codes}"
+      }
+      buf.write_string("\{line}\n")
+    }
+  }
+  buf.to_string()
+}
+
+///|
+fn parse_template_params(path : String) -> Array[String] {
+  let out : Array[String] = []
+  let chars = path.to_array()
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '{' {
+      let buf = StringBuilder()
+      i += 1
+      while i < chars.length() && chars[i] != '}' {
+        buf.write_char(chars[i])
+        i += 1
+      }
+      let name = buf.to_string()
+      if name != "" {
+        out.push(name)
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+///|
+fn strip_path_params_from_body_schema(
+  input_schema : Json,
+  path_params : Set[String],
+) -> Json? {
+  guard input_schema is Object(m) else { return Some(input_schema) }
+  let out : Map[String, Json] = Map([])
+  let mut remaining_props = 0
+  for k, v in m {
+    if k == "properties" {
+      match v {
+        Object(props) => {
+          let filtered : Map[String, Json] = Map([])
+          for pk, pv in props {
+            if !path_params.contains(pk) {
+              filtered[pk] = pv
+              remaining_props += 1
+            }
+          }
+          out["properties"] = Json::object(filtered)
+        }
+        _ => out[k] = v
+      }
+    } else if k == "required" {
+      match v {
+        Array(reqs) => {
+          let filtered_reqs : Array[Json] = []
+          for r in reqs {
+            if r is String(name) && !path_params.contains(name) {
+              filtered_reqs.push(r)
+            }
+          }
+          if filtered_reqs.length() > 0 {
+            out["required"] = Json::array(filtered_reqs)
+          }
+        }
+        _ => out[k] = v
+      }
+    } else {
+      out[k] = v
+    }
+  }
+  if remaining_props == 0 {
+    None
+  } else {
+    Some(Json::object(out))
+  }
+}
+
+///|
+fn extract_query_parameters(
+  input_schema : Json,
+  path_params : Set[String],
+) -> Array[Json] {
+  let params : Array[Json] = []
+  guard input_schema is Object(m) else { return params }
+  let required_set : Set[String] = Set([])
+  if m.get("required") is Some(Array(reqs)) {
+    for r in reqs {
+      if r is String(name) {
+        required_set.insert(name)
+      }
+    }
+  }
+  guard m.get("properties") is Some(Object(props)) else { return params }
+  for pk, pv in props {
+    if path_params.contains(pk) {
+      continue
+    }
+    let p : Map[String, Json] = Map([])
+    p["name"] = Json::string(pk)
+    p["in"] = Json::string("query")
+    p["required"] = Json::boolean(required_set.contains(pk))
+    p["schema"] = pv
+    params.push(Json::object(p))
+  }
+  params
+}
+
+///|
+/// Render an OpenAPI 3.1.0 document strictly filtered by caller visibility.
+/// Excludes URL path parameters from `requestBody` and omits security schemes
+/// unless at least one visible operation requires authentication.
+pub fn[Env] render_openapi_json(
+  app : @core.App[Env],
+  config : DiscoveryConfig,
+  principal? : @core.Principal,
+) -> Json {
+  let doc : Map[String, Json] = Map([])
+  doc["openapi"] = Json::string("3.1.0")
+
+  let info : Map[String, Json] = Map([])
+  info["title"] = Json::string(config.title)
+  info["version"] = Json::string(config.version)
+  info["description"] = Json::string(config.description)
+  doc["info"] = Json::object(info)
+
+  if config.server_url is Some(url) {
+    let srv : Map[String, Json] = Map([])
+    srv["url"] = Json::string(url)
+    doc["servers"] = Json::array([Json::object(srv)])
+  }
+
+  let paths : Map[String, Map[String, Json]] = Map([])
+  let mut uses_bearer = false
+
+  for op in app.discover(principal?) {
+    guard op.http is Some(http) else { continue }
+    let path_param_names = parse_template_params(http.path)
+    let path_param_set : Set[String] = Set([])
+    let parameters : Array[Json] = []
+    for pname in path_param_names {
+      path_param_set.insert(pname)
+      let p : Map[String, Json] = Map([])
+      p["name"] = Json::string(pname)
+      p["in"] = Json::string("path")
+      p["required"] = Json::boolean(true)
+      let pschema = prop_schema(op.input_schema, pname).unwrap_or(
+        Json::object(Map([("type", Json::string("string"))])),
+      )
+      p["schema"] = pschema
+      parameters.push(Json::object(p))
+    }
+
+    let op_obj : Map[String, Json] = Map([])
+    op_obj["operationId"] = Json::string(op.name)
+    op_obj["summary"] = Json::string(op.summary)
+    op_obj["tags"] = Json::array([Json::string(op.toolset)])
+
+    match op.access {
+      Public => op_obj["security"] = Json::array([])
+      Authenticated(scopes) => {
+        uses_bearer = true
+        let sec : Map[String, Json] = Map([])
+        sec["bearerAuth"] = Json::array(scopes.map(s => Json::string(s)))
+        op_obj["security"] = Json::array([Json::object(sec)])
+      }
+    }
+
+    let verb_key = verb_to_string(http.verb).to_lower()
+    if http.verb == Post || http.verb == Put || http.verb == Patch {
+      if strip_path_params_from_body_schema(op.input_schema, path_param_set)
+        is Some(body_schema) {
+        let app_json : Map[String, Json] = Map([])
+        app_json["schema"] = body_schema
+        let content : Map[String, Json] = Map([])
+        content["application/json"] = Json::object(app_json)
+        let rb : Map[String, Json] = Map([])
+        rb["required"] = Json::boolean(true)
+        rb["content"] = Json::object(content)
+        op_obj["requestBody"] = Json::object(rb)
+      }
+    } else {
+      for qp in extract_query_parameters(op.input_schema, path_param_set) {
+        parameters.push(qp)
+      }
+    }
+
+    if parameters.length() > 0 {
+      op_obj["parameters"] = Json::array(parameters)
+    }
+
+    let ok_media : Map[String, Json] = Map([])
+    ok_media["schema"] = op.output_schema
+    let ok_content : Map[String, Json] = Map([])
+    ok_content["application/json"] = Json::object(ok_media)
+    let ok_resp : Map[String, Json] = Map([])
+    ok_resp["description"] = Json::string("Success")
+    ok_resp["content"] = Json::object(ok_content)
+    let responses : Map[String, Json] = Map([])
+    responses[http.success_status.to_string()] = Json::object(ok_resp)
+    op_obj["responses"] = Json::object(responses)
+
+    match paths.get(http.path) {
+      Some(item) => item[verb_key] = Json::object(op_obj)
+      None => {
+        let item : Map[String, Json] = Map([])
+        item[verb_key] = Json::object(op_obj)
+        paths[http.path] = item
+      }
+    }
+  }
+
+  let paths_json : Map[String, Json] = Map([])
+  for p, item in paths {
+    paths_json[p] = Json::object(item)
+  }
+  doc["paths"] = Json::object(paths_json)
+
+  if uses_bearer {
+    let bearer : Map[String, Json] = Map([])
+    bearer["type"] = Json::string("http")
+    bearer["scheme"] = Json::string("bearer")
+    let schemes : Map[String, Json] = Map([])
+    schemes["bearerAuth"] = Json::object(bearer)
+    let components : Map[String, Json] = Map([])
+    components["securitySchemes"] = Json::object(schemes)
+    doc["components"] = Json::object(components)
+  }
+
+  Json::object(doc)
+}
+
+///|
+/// Verify public `/llms.txt` fits within the configured token/character budget.
+pub fn[Env] verify_discovery_budget(
+  app : @core.App[Env],
+  config : DiscoveryConfig,
+) -> Array[@core.VerifyIssue] {
+  let txt = render_llms_txt(app, config)
+  if txt.length() > config.llms_max_chars {
+    [
+      @core.VerifyIssue::new(
+        op_name="/llms.txt",
+        code="verify.llms_budget_exceeded",
+        message="public /llms.txt length (\{txt.length()} chars) exceeds budget (\{config.llms_max_chars})",
+      ),
+    ]
+  } else {
+    []
+  }
+}

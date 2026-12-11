@@ -12,6 +12,8 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I,
 
 pub fn canonical_json_sha256(@json.Json) -> String
 
+pub fn check_access(@spec.Access, Principal?, String) -> @spec.Fault?
+
 pub fn sha256_hex(String) -> String
 
 // Errors
@@ -27,6 +29,7 @@ pub struct App[Env] {
   // private fields
 }
 pub fn[Env] App::add(Self[Env], Op[Env]) -> Unit
+pub fn[Env] App::all_ops(Self[Env]) -> Array[OpMeta]
 pub fn[Env] App::discover(Self[Env], toolset? : String, principal? : Principal, mcp_only? : Bool) -> Array[OpMeta]
 pub async fn[Env] App::invoke(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]
 pub async fn[Env] App::invoke_mcp_tool(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]?
@@ -195,6 +198,7 @@ pub struct VerifyIssue {
   code : String
   message : String
 }
+pub fn VerifyIssue::new(op_name~ : String, code~ : String, message~ : String) -> Self
 
 // Type aliases
 
