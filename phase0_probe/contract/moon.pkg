@@ -1,0 +1,4 @@
+import {
+  "z23cc/webbit/schema",
+  "z23cc/webbit/contract" @wcontract,
+}

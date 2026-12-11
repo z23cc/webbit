@@ -1,0 +1,41 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/phase0_probe/contract"
+
+import {
+  "moonbitlang/core/debug",
+  "z23cc/webbit/schema",
+}
+
+// Values
+pub fn issue_view_schema() -> @schema.Schema[IssueView]
+
+pub fn rename_issue_input_schema() -> @schema.Schema[RenameIssueInput]
+
+pub fn rename_issue_spec() -> @z23cc/webbit/contract.OpSpec[RenameIssueInput, IssueView, RenameIssueError]
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror RenameIssueError {
+  TitleTaken(title~ : String)
+  NotFound(id~ : String)
+}
+pub impl @z23cc/webbit/contract.IntoFault for RenameIssueError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct IssueView {
+  id : String
+  title : String
+  revision : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RenameIssueInput {
+  id : String
+  title : String
+  audit_token : String?
+}
+
+// Type aliases
+
+// Traits

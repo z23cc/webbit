@@ -1,0 +1,95 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/contract"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/schema",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Effect {
+  ReadOnly
+  Mutating
+  Destructive
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Fault {
+  code : String
+  category : FaultCategory
+  message : String
+  pointer : String?
+  retryable : Bool
+  retry_after_ms : Int32?
+  field_errors : Array[@schema.FieldError]
+  hint : String?
+  suggested_ops : Array[String]
+}
+pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::forbidden(String, required_scope? : String) -> Self
+pub fn Fault::http_status(Self) -> Int32
+pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::to_json(Self) -> @json.Json
+pub fn Fault::unauthorized(String) -> Self
+pub fn Fault::validation(Array[@schema.FieldError], hint? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FaultCategory {
+  Validation
+  Unauthorized
+  Forbidden
+  NotFound
+  Conflict
+  RateLimited
+  Transient
+  Internal
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HttpBind {
+  verb : HttpMethod
+  path : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HttpMethod {
+  Get
+  Post
+  Put
+  Patch
+  Delete
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct McpBind {
+  tool_name : String
+}
+
+pub struct OpSpec[I, O, E] {
+  name : String
+  toolset : String
+  summary : String
+  effect : Effect
+  idempotent : Bool
+  input : @schema.Schema[I]
+  output : @schema.Schema[O]
+  http : HttpBind?
+  mcp : McpBind?
+  input_samples : Array[I]
+  output_samples : Array[O]
+  error_samples : Array[E]
+}
+pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+
+// Type aliases
+
+// Traits
+pub(open) trait IntoFault {
+  fn fault(Self) -> Fault
+}
