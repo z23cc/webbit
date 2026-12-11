@@ -178,6 +178,12 @@ priv struct LossyFormInput {
 }
 
 ///|
+#derive(Eq)
+priv struct RequiredEmptyArrayInput {
+  tags : Array[String]
+}
+
+///|
 test "M7 verify: App::verify catches all WebMCP static rules including nullable and lossy form round-trip" {
   // 1. auto_submit on non-ReadOnly op
   let bad_autosubmit : @wb.OpSpec[
@@ -339,6 +345,38 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
   let codes5 = app5.verify(strict=true).map(i => i.code)
   assert_true(codes5.contains("verify.webmcp_unrepresentable_input"))
   assert_true(codes5.contains("verify.webmcp_form_roundtrip_mismatch"))
+
+  // 6. Required empty array (`tags: []`) MUST pass WebMCP form round-trip verification!
+  let req_arr_schema : @wb.Schema[RequiredEmptyArrayInput] = @wb.object(b => {
+    let tags = b.req(
+      "tags",
+      @wb.array(@wb.string(min_len=1)),
+      s => s.tags,
+      desc="Required tag list (may be empty)",
+    )
+    r => { tags: r.get(tags), }
+  })
+  let ok_empty_arr : @wb.OpSpec[
+    RequiredEmptyArrayInput,
+    @api.PingOutput,
+    @api.IssueError,
+  ] = @wb.OpSpec::new(
+    name="ok_empty_arr",
+    summary="Accepts required empty array",
+    effect=ReadOnly,
+    input=req_arr_schema,
+    output=@api.ping_output_schema(),
+    webmcp=@wb.WebMcpBind::default(),
+    input_samples=[{ tags: [], }, { tags: ["alpha", "beta"], }],
+    output_samples=[{ status: "ok", }],
+  )
+  let app6 : @wb.App[Unit] = @wb.App::new()
+  app6.add(
+    @wb.bind(ok_empty_arr, @wb.Policy::public_unit(), (_c, _i) => {
+      status: "ok",
+    }),
+  )
+  assert_eq(app6.verify(strict=true), [])
 }
 
 ///|

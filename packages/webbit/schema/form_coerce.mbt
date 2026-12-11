@@ -305,13 +305,17 @@ pub fn[T : Eq] Schema::roundtrips_via_form(
       continue
     }
     match v {
-      Array(items) =>
+      Array(items) => {
         for item in items {
           match format_json_scalar_for_form(item) {
             Ok(s) => pairs.push((k, s))
             Err(msg) => return Err("array field '\{k}': \{msg}")
           }
         }
+        // Mirror render_op_form's trailing blank array input so required empty
+        // arrays (`[]`) round-trip identically to real browser form submissions.
+        pairs.push((k, ""))
+      }
       other =>
         match format_json_scalar_for_form(other) {
           Ok(s) => pairs.push((k, s))

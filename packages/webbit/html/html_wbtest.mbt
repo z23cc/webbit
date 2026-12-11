@@ -253,7 +253,7 @@ test "render_op_form projects WebMCP attributes, excludes path params, aligns si
   // `labels` array renders submitted values plus a trailing blank input.
   assert_true(html.contains("value=\"bug\""))
   assert_true(html.contains("value=\"p1\""))
-  assert_true(html.contains("id=\"field-labels-2\" name=\"labels\" value=\"\""))
+  assert_true(html.contains("id=\"item-2-labels\" name=\"labels\" value=\"\""))
 }
 
 ///|
@@ -376,6 +376,89 @@ test "render_op_form enforces runtime fail-closed gates, array(secret) no-echo, 
   assert_true(ws_html.contains("id=\"field-my_5f_field\""))
   assert_true(ws_html.contains("for=\"field-my_5f_field\""))
   assert_false(ws_html.contains("id=\"field-my field\""))
+}
+
+///|
+priv struct CollidingNamesInput {
+  a : String
+  a_help : String
+  labels : Array[String]
+  labels_0 : String
+}
+
+///|
+test "render_op_form derived field/help/error/item IDs are disjoint even for colliding names like a + a-help and labels + labels-0" {
+  let schema : @schema.Schema[CollidingNamesInput] = @schema.object(b => {
+    let a = b.req(
+      "a",
+      @schema.string(min_len=1),
+      s => s.a,
+      desc="Primary field",
+    )
+    let a_help = b.req(
+      "a-help",
+      @schema.string(min_len=1),
+      s => s.a_help,
+      desc="Sibling field named a-help",
+    )
+    let labels = b.req(
+      "labels",
+      @schema.array(@schema.string(min_len=1)),
+      s => s.labels,
+      desc="Array field",
+    )
+    let labels_0 = b.req(
+      "labels-0",
+      @schema.string(min_len=1),
+      s => s.labels_0,
+      desc="Sibling field named labels-0",
+    )
+    r => {
+      a: r.get(a),
+      a_help: r.get(a_help),
+      labels: r.get(labels),
+      labels_0: r.get(labels_0),
+    }
+  })
+  let spec : @spec.OpSpec[CollidingNamesInput, SimpleOut, Unit] = @spec.OpSpec::new(
+    name="collide_ids",
+    summary="Disjoint ID regression",
+    effect=Mutating,
+    input=schema,
+    output=simple_out_schema(),
+  )
+  let fault = @spec.Fault::validation([
+    { pointer: "/a", code: "string.min_length", message: "bad a", },
+    { pointer: "/a-help", code: "string.min_length", message: "bad a-help", },
+  ])
+  let rendered = match render_op_form(spec, action="/collide", fault~) {
+    Ok(h) => h.render()
+    Err(f) => fail("unexpected render error: \{f.code}")
+  }
+  assert_true(rendered.contains("id=\"field-a\""))
+  assert_true(rendered.contains("id=\"help-a\""))
+  assert_true(rendered.contains("id=\"error-a\""))
+  assert_true(rendered.contains("id=\"field-a-help\""))
+  assert_true(rendered.contains("id=\"help-a-help\""))
+  assert_true(rendered.contains("id=\"error-a-help\""))
+  assert_true(rendered.contains("id=\"item-0-labels\""))
+  assert_true(rendered.contains("id=\"field-labels-0\""))
+  // Verify every `id="..."` attribute in the rendered HTML is strictly unique.
+  let seen_ids : Set[String] = Set([])
+  let mut first = true
+  for part in rendered.split(" id=\"") {
+    if first {
+      first = false
+      continue
+    }
+    let id_val = match part.split("\"").head() {
+      Some(v) => v.to_owned()
+      None => ""
+    }
+    assert_false(seen_ids.contains(id_val))
+    seen_ids.insert(id_val)
+  }
+  assert_true(seen_ids.length() >= 8)
 }
 
 ///|

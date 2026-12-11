@@ -494,9 +494,13 @@ pub fn[I, O, E] render_op_form(
     }
     // Recursive writeOnly check catches top-level, nullable, AND array-of-secret fields.
     let write_only = @schema.json_contains_write_only(prop_json)
-    let field_id = "\{safe_prefix}field-\{encode_html_id_token(prop_name)}"
-    let err_id = "\{field_id}-error"
-    let help_id = "\{field_id}-help"
+    let encoded_prop = encode_html_id_token(prop_name)
+    // Role prefixes (`field-`, `help-`, `error-`, `item-<idx>-`) precede the
+    // injective encoded property token so derived IDs are pairwise disjoint for
+    // every possible pair of property names (e.g. `a` vs `a-help`, `labels` vs `labels-0`).
+    let field_id = "\{safe_prefix}field-\{encoded_prop}"
+    let err_id = "\{safe_prefix}error-\{encoded_prop}"
+    let help_id = "\{safe_prefix}help-\{encoded_prop}"
     let f_errs = field_err_map.get(prop_name).unwrap_or([])
     let has_err = !f_errs.is_empty()
     let described_ids : Array[String] = []
@@ -551,7 +555,7 @@ pub fn[I, O, E] render_op_form(
       let render_item_input = fn(idx : Int32, val : String) -> Html {
         let attrs : Array[(String, String)] = [
           ("type", input_type),
-          ("id", "\{field_id}-\{idx}"),
+          ("id", "\{safe_prefix}item-\{idx}-\{encoded_prop}"),
           ("name", prop_name),
         ]
         if write_only {
