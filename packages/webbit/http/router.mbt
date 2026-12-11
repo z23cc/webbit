@@ -508,6 +508,31 @@ pub fn[Env] Router::resolve_op_name(
 }
 
 ///|
+priv enum PendingAuth {
+  AuthNone
+  AuthBearer(@core.Identity)
+  AuthCookie(@core.Identity)
+}
+
+///|
+fn resolve_standard_principal(
+  auth_state : PendingAuth,
+  req : HttpRequest,
+  trusted_origins : Array[String],
+) -> Result[@core.Principal?, @spec.Fault] {
+  match auth_state {
+    AuthNone => Ok(None)
+    AuthBearer(id) => Ok(Some(@core.Principal::from_bearer(id)))
+    AuthCookie(id) => {
+      if enforce_cookie_csrf(req, trusted_origins) is Some(fault) {
+        return Err(fault)
+      }
+      Ok(Some(@core.Principal::from_cookie_csrf_verified(id)))
+    }
+  }
+}
+
+///|
 async fn[Env] Router::dispatch(
   self : Router[Env],
   env : Env,
@@ -536,27 +561,27 @@ async fn[Env] Router::dispatch(
     }
   }
 
-  let mut cookie_authenticated = false
-  let principal : @core.Principal? = match self.authenticator {
-    None => None
+  let auth_state : PendingAuth = match self.authenticator {
+    None => AuthNone
     Some(auth) =>
       match auth.authenticate(req.to_auth_input()) {
-        Anonymous => None
+        Anonymous => AuthNone
         Invalid(pe) => return HttpResponse::problem(@spec.IntoFault::fault(pe))
-        Authenticated(id, via=Bearer) => Some(@core.Principal::from_bearer(id))
-        Authenticated(id, via=Cookie) => {
-          cookie_authenticated = true
-          if enforce_cookie_csrf(req, self.config.trusted_origins)
-            is Some(fault) {
-            return HttpResponse::problem(fault)
-          }
-          Some(@core.Principal::from_cookie_csrf_verified(id))
-        }
+        Authenticated(id, via=Bearer) => AuthBearer(id)
+        Authenticated(id, via=Cookie) => AuthCookie(id)
       }
   }
 
   let actual_segments = match split_and_decode_request_path(req.path) {
-    None =>
+    None => {
+      if resolve_standard_principal(
+          auth_state,
+          req,
+          self.config.trusted_origins,
+        )
+        is Err(fault) {
+        return HttpResponse::problem(fault)
+      }
       return HttpResponse::problem(
         @spec.Fault::not_found(
           code="route.not_found",
@@ -564,12 +589,28 @@ async fn[Env] Router::dispatch(
           hint="Inspect available routes via GET /llms.txt or GET /openapi.json.",
         ),
       )
-    Some(Err(fault)) => return HttpResponse::problem(fault)
+    }
+    Some(Err(fault)) => {
+      if resolve_standard_principal(
+          auth_state,
+          req,
+          self.config.trusted_origins,
+        )
+        is Err(csrf_fault) {
+        return HttpResponse::problem(csrf_fault)
+      }
+      return HttpResponse::problem(fault)
+    }
     Some(Ok(segs)) => segs
   }
 
   if self.config.mount_discovery && actual_segments == ["llms.txt"] {
     trace_target.val = "/llms.txt"
+    let principal = match
+      resolve_standard_principal(auth_state, req, self.config.trusted_origins) {
+      Ok(p) => p
+      Err(fault) => return HttpResponse::problem(fault)
+    }
     if req.verb == Options {
       return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
     }
@@ -593,6 +634,11 @@ async fn[Env] Router::dispatch(
 
   if self.config.mount_discovery && actual_segments == ["openapi.json"] {
     trace_target.val = "/openapi.json"
+    let principal = match
+      resolve_standard_principal(auth_state, req, self.config.trusted_origins) {
+      Ok(p) => p
+      Err(fault) => return HttpResponse::problem(fault)
+    }
     if req.verb == Options {
       return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
     }
@@ -608,7 +654,12 @@ async fn[Env] Router::dispatch(
   match matched {
     Some(MatchedOp(entry, path_params)) => {
       trace_target.val = entry.op.name
-      if cookie_authenticated && entry.op.effect != ReadOnly {
+      let principal = match
+        resolve_standard_principal(auth_state, req, self.config.trusted_origins) {
+        Ok(p) => p
+        Err(fault) => return HttpResponse::problem(fault)
+      }
+      if auth_state is AuthCookie(_) && entry.op.effect != ReadOnly {
         if enforce_cookie_csrf_headers(req, self.config.trusted_origins)
           is Some(fault) {
           return HttpResponse::problem(fault)
@@ -644,17 +695,105 @@ async fn[Env] Router::dispatch(
     }
     Some(MatchedRaw(entry, path_params)) => {
       trace_target.val = entry.route.decl.path
-      if @core.check_access(
-          entry.route.decl.access,
-          principal,
-          entry.route.decl.path,
-        )
-        is Some(fault) {
-        return HttpResponse::problem(fault)
+      match entry.route.kind {
+        Standard(handler) => {
+          let principal = match
+            resolve_standard_principal(
+              auth_state,
+              req,
+              self.config.trusted_origins,
+            ) {
+            Ok(p) => p
+            Err(fault) => return HttpResponse::problem(fault)
+          }
+          if @core.check_access(
+              entry.route.decl.access,
+              principal,
+              entry.route.decl.path,
+            )
+            is Some(fault) {
+            return HttpResponse::problem(fault)
+          }
+          handler(env, principal, req, path_params)
+        }
+        FormPost(verify_csrf, form_handler) => {
+          if enforce_form_post_origin(req, self.config.trusted_origins)
+            is Some(fault) {
+            return HttpResponse::problem(fault)
+          }
+          if auth_state is AuthNone &&
+            entry.route.decl.access is Authenticated(_) {
+            return HttpResponse::problem(
+              @spec.Fault::unauthorized(
+                "authentication required for '\{entry.route.decl.path}'",
+              ),
+            )
+          }
+          let cts = req.headers_all("content-type")
+          if cts.length() != 1 || !media_type_is_form_urlencoded(cts[0]) {
+            return HttpResponse::problem(
+              @spec.Fault::validation(
+                [
+                  {
+                    pointer: "",
+                    code: "http.unsupported_content_type",
+                    message: "form action requires a single Content-Type: application/x-www-form-urlencoded header",
+                  },
+                ],
+                code="http.unsupported_content_type",
+                message="Content-Type must be a single application/x-www-form-urlencoded header",
+              ),
+            )
+          }
+          let pairs = match decode_form_pairs(req.body) {
+            Ok(p) => p
+            Err(fault) => return HttpResponse::problem(fault)
+          }
+          let csrf_opt = match extract_single_form_field(pairs, "_csrf") {
+            Ok(v) => v
+            Err(fault) => return HttpResponse::problem(fault)
+          }
+          let identity_opt : @core.Identity? = match auth_state {
+            AuthNone => None
+            AuthBearer(id) => Some(id)
+            AuthCookie(id) => Some(id)
+          }
+          if enforce_form_post_csrf(
+              req,
+              self.config.trusted_origins,
+              csrf_opt,
+              tok => verify_csrf(identity_opt, tok),
+            )
+            is Some(fault) {
+            return HttpResponse::problem(fault)
+          }
+          let principal : @core.Principal? = match auth_state {
+            AuthNone => None
+            AuthBearer(id) => Some(@core.Principal::from_bearer(id))
+            AuthCookie(id) =>
+              Some(@core.Principal::from_cookie_csrf_verified(id))
+          }
+          if @core.check_access(
+              entry.route.decl.access,
+              principal,
+              entry.route.decl.path,
+            )
+            is Some(fault) {
+            return HttpResponse::problem(fault)
+          }
+          form_handler(env, principal, req, path_params, pairs)
+        }
       }
-      (entry.route.handler)(env, principal, req, path_params)
     }
     None => {
+      if resolve_standard_principal(
+          auth_state,
+          req,
+          self.config.trusted_origins,
+        )
+        is Err(fault) {
+        return HttpResponse::problem(fault)
+      }
       if allowed_methods.length() > 0 {
         if !allowed_methods.contains(Options) {
           allowed_methods.push(Options)

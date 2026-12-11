@@ -25,6 +25,7 @@ pub using @spec {
   type HttpMethod,
   type HttpBind,
   type McpBind,
+  type WebMcpBind,
   type FaultCategory,
   type Fault,
   trait IntoFault,
@@ -70,6 +71,12 @@ pub using @http {
   sse_heartbeat,
   type HttpRequest,
   type HttpResponse,
+  encode_form_pairs,
+  decode_form_pairs,
+  extract_single_form_field,
+  decode_form_input,
+  form_pairs_to_values,
+  enforce_form_post_csrf,
   type RawRoute,
   type DiscoveryConfig,
   render_llms_txt,
@@ -99,4 +106,19 @@ pub using @mcp {
   type InFlightRegistry,
   type StdioStep,
   type StdioSession,
+}
+
+///|
+pub using @html {
+  type Html,
+  escape_html,
+  is_safe_url,
+  text,
+  el,
+  fragment,
+  raw_trusted,
+  render_document,
+  render_op_form,
+  page_route,
+  form_action_route,
 }

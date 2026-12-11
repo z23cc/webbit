@@ -29,6 +29,7 @@ pub struct OpMeta {
   output_schema : Json
   http : @spec.HttpBind?
   mcp : @spec.McpBind?
+  webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
 }
 
@@ -110,6 +111,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     output_schema: spec.output.json_schema(),
     http: spec.http,
     mcp: spec.mcp,
+    webmcp: spec.webmcp,
     fault_catalog,
   }
   let self_check = fn(
@@ -120,11 +122,13 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     let push_issue = fn(code : String, message : String) {
       issues.push({ op_name: spec.name, code, message, })
     }
-    if (spec.http is Some(_) || spec.mcp is Some(_)) && !spec.input.is_object() {
+    if (spec.http is Some(_) || spec.mcp is Some(_) || spec.webmcp is Some(_)) &&
+      !spec.input.is_object() {
       push_issue(
-        "verify.non_object_input", "HTTP and MCP bound operations must declare an object root input schema",
+        "verify.non_object_input", "HTTP, MCP, and WebMCP bound operations must declare an object root input schema",
       )
     }
+    let path_params : Set[String] = Set([])
     if spec.http is Some(http) {
       if spec.effect != ReadOnly && http.verb.is_safe() {
         push_issue(
@@ -133,7 +137,6 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         )
       }
       if @spec.parse_route_path(http.path) is Ok(segments) {
-        let path_params : Set[String] = Set([])
         for seg in segments {
           if seg is Param(param) {
             path_params.insert(param)
@@ -159,6 +162,71 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             push_issue(
               "verify.unrepresentable_query_field",
               "field '\{bad_field}' on \{http.verb.as_str()} route cannot be represented as a URL query parameter",
+            )
+          }
+        }
+      }
+    }
+    if spec.webmcp is Some(wm) {
+      if wm.auto_submit && spec.effect != ReadOnly {
+        push_issue(
+          "verify.webmcp_unsafe_autosubmit", "WebMCP auto_submit=true is forbidden for non-ReadOnly operations",
+        )
+      }
+      if spec.input.contains_secret() || spec.output.contains_secret() {
+        push_issue(
+          "verify.webmcp_secret_schema", "WebMCP bound operations must not carry secret (writeOnly) input or output fields",
+        )
+      }
+      if spec.input.is_dynamic_map() {
+        push_issue(
+          "verify.webmcp_unrepresentable_input", "WebMCP dynamic map root input cannot be projected to declarative HTML forms",
+        )
+      }
+      for bad_field in spec.input.unrepresentable_query_properties(path_params) {
+        push_issue(
+          "verify.webmcp_unrepresentable_input",
+          "WebMCP field '\{bad_field}' cannot be represented in declarative HTML form controls",
+        )
+      }
+      if spec.input.json_schema() is Object(root_m) &&
+        root_m.get("properties") is Some(Object(props)) {
+        for fname, fschema in props {
+          if fname == "_csrf" {
+            push_issue(
+              "verify.webmcp_reserved_field", "field name '_csrf' is reserved for form CSRF protection",
+            )
+          }
+          if path_params.contains(fname) {
+            continue
+          }
+          let has_desc = match fschema {
+            Object(fm) =>
+              match fm.get("description") {
+                Some(String(d)) => d.trim().to_owned() != ""
+                _ =>
+                  match fm.get("anyOf") {
+                    Some(Array(branches)) => {
+                      let mut ok = false
+                      for branch in branches {
+                        if branch is Object(bm) &&
+                          bm.get("type") != Some(Json::string("null")) &&
+                          bm.get("description") is Some(String(d)) &&
+                          d.trim().to_owned() != "" {
+                          ok = true
+                        }
+                      }
+                      ok
+                    }
+                    _ => false
+                  }
+              }
+            _ => false
+          }
+          if !has_desc {
+            push_issue(
+              "verify.webmcp_missing_field_desc",
+              "WebMCP field '\{fname}' must declare a non-empty desc for toolparamdescription and form labels",
             )
           }
         }

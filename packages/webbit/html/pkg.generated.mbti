@@ -1,0 +1,41 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/html"
+
+import {
+  "z23cc/webbit/core",
+  "z23cc/webbit/http",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn el(String, attrs? : Array[(String, String)], children? : Array[Html]) -> Html
+
+pub fn escape_html(String) -> String
+
+pub fn[Env] form_action_route(String, reason~ : String, access~ : @spec.Access, verify_csrf~ : (@core.Identity?, String) -> Bool, handle~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String], Array[(String, String)]) -> @http.HttpResponse) -> @http.RawRoute[Env]
+
+pub fn fragment(Array[Html]) -> Html
+
+pub fn is_safe_url(String) -> Bool
+
+pub fn[Env] page_route(String, reason~ : String, access~ : @spec.Access, render~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String]) -> Html) -> @http.RawRoute[Env]
+
+pub fn raw_trusted(String) -> Html
+
+pub fn render_document(title~ : String, Html, head_extra? : Array[Html], lang? : String) -> Html
+
+pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[Html, @spec.Fault]
+
+pub fn text(String) -> Html
+
+// Errors
+
+// Types and methods
+pub struct Html {
+  // private fields
+}
+pub fn Html::render(Self) -> String
+
+// Type aliases
+
+// Traits

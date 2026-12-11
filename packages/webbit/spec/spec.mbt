@@ -258,6 +258,39 @@ pub fn McpBind::resolved_name(self : McpBind, op_name : String) -> String {
 }
 
 ///|
+/// Read-only Browser WebMCP binding descriptor (explicit opt-in).
+/// `auto_submit` is forbidden unless `OpSpec.effect == ReadOnly` (enforced both
+/// by `App::verify` and at `webbit/html` / `webbit/browser` runtime).
+#derive(Debug, Eq)
+pub struct WebMcpBind {
+  tool_name : String?
+  title : String?
+  auto_submit : Bool
+}
+
+///|
+pub fn WebMcpBind::default(
+  title? : String,
+  auto_submit~ : Bool = false,
+) -> WebMcpBind {
+  { tool_name: None, title, auto_submit, }
+}
+
+///|
+pub fn WebMcpBind::named(
+  tool_name : String,
+  title? : String,
+  auto_submit~ : Bool = false,
+) -> WebMcpBind {
+  { tool_name: Some(tool_name), title, auto_submit, }
+}
+
+///|
+pub fn WebMcpBind::resolved_name(self : WebMcpBind, op_name : String) -> String {
+  self.tool_name.unwrap_or(op_name)
+}
+
+///|
 #derive(Debug, Eq)
 pub(all) enum FaultCategory {
   Validation
@@ -528,6 +561,7 @@ pub struct OpSpec[I, O, E] {
   output : @schema.Schema[O]
   http : HttpBind?
   mcp : McpBind?
+  webmcp : WebMcpBind?
   input_samples : Array[I]
   output_samples : Array[O]
   error_samples : Array[E]
@@ -544,6 +578,7 @@ pub fn[I, O, E] OpSpec::new(
   output~ : @schema.Schema[O],
   http? : HttpBind,
   mcp? : McpBind,
+  webmcp? : WebMcpBind,
   input_samples~ : Array[I] = [],
   output_samples~ : Array[O] = [],
   error_samples~ : Array[E] = [],
@@ -558,6 +593,7 @@ pub fn[I, O, E] OpSpec::new(
     output,
     http,
     mcp,
+    webmcp,
     input_samples,
     output_samples,
     error_samples,

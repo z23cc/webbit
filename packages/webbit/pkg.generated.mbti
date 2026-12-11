@@ -4,6 +4,7 @@ package "z23cc/webbit"
 import {
   "moonbitlang/core/json",
   "z23cc/webbit/core",
+  "z23cc/webbit/html",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
   "z23cc/webbit/schema",
@@ -17,19 +18,41 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I,
 
 pub fn boolean(desc? : String) -> @schema.Schema[Bool]
 
+pub fn decode_form_input(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, @spec.Fault]
+
+pub fn decode_form_pairs(Bytes) -> Result[Array[(String, String)], @spec.Fault]
+
 pub fn default_supported_versions() -> Array[String]
 
 pub fn double(min? : Double, max? : Double, desc? : String) -> @schema.Schema[Double]
 
+pub fn el(String, attrs? : Array[(String, String)], children? : Array[@html.Html]) -> @html.Html
+
 pub fn empty_object(desc? : String) -> @schema.Schema[Unit]
+
+pub fn encode_form_pairs(Array[(String, String)]) -> String
 
 pub fn encode_stdio_frame(@json.Json) -> Bytes
 
+pub fn enforce_form_post_csrf(@http.HttpRequest, Array[String], String?, (String) -> Bool) -> @spec.Fault?
+
 pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> @schema.Schema[T]
+
+pub fn escape_html(String) -> String
+
+pub fn extract_single_form_field(Array[(String, String)], String) -> Result[String?, @spec.Fault]
+
+pub fn[Env] form_action_route(String, reason~ : String, access~ : @spec.Access, verify_csrf~ : (@core.Identity?, String) -> Bool, handle~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String], Array[(String, String)]) -> @http.HttpResponse) -> @http.RawRoute[Env]
+
+pub fn form_pairs_to_values(Array[(String, String)], reserved_keys? : Array[String]) -> Map[String, Array[String]]
+
+pub fn fragment(Array[@html.Html]) -> @html.Html
 
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> @schema.Schema[Int32]
 
 pub fn is_loopback_origin(String) -> Bool
+
+pub fn is_safe_url(String) -> Bool
 
 pub fn[T] map(@schema.Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> @schema.Schema[Map[String, T]]
 
@@ -37,15 +60,25 @@ pub fn[T] nullable(@schema.Schema[T], desc? : String) -> @schema.Schema[T?]
 
 pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise @schema.ReaderError, strict? : Bool, desc? : String) -> @schema.Schema[S]
 
+pub fn[Env] page_route(String, reason~ : String, access~ : @spec.Access, render~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String]) -> @html.Html) -> @http.RawRoute[Env]
+
 pub fn peek_stdio_line(String) -> @mcp.StdioPeek
 
+pub fn raw_trusted(String) -> @html.Html
+
+pub fn render_document(title~ : String, @html.Html, head_extra? : Array[@html.Html], lang? : String) -> @html.Html
+
 pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
+
+pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[@html.Html, @spec.Fault]
 
 pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> @json.Json
 
 pub fn sse_heartbeat() -> Bytes
 
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> @schema.Schema[String]
+
+pub fn text(String) -> @html.Html
 
 // Errors
 
@@ -83,6 +116,8 @@ pub using @spec {type FaultCategory}
 pub using @schema {type FieldError}
 
 pub using @schema {type FieldKey}
+
+pub using @html {type Html}
 
 pub using @spec {type HttpBind}
 
@@ -171,6 +206,8 @@ pub using @core {type StoredReplay}
 pub using @core {type TraceEvent}
 
 pub using @core {type VerifyIssue}
+
+pub using @spec {type WebMcpBind}
 
 pub using @core {trait Authenticator}
 

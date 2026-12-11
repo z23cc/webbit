@@ -9,6 +9,18 @@ import {
 }
 
 // Values
+pub fn decode_form_input(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, @spec.Fault]
+
+pub fn decode_form_pairs(Bytes) -> Result[Array[(String, String)], @spec.Fault]
+
+pub fn encode_form_pairs(Array[(String, String)]) -> String
+
+pub fn enforce_form_post_csrf(HttpRequest, Array[String], String?, (String) -> Bool) -> @spec.Fault?
+
+pub fn extract_single_form_field(Array[(String, String)], String) -> Result[String?, @spec.Fault]
+
+pub fn form_pairs_to_values(Array[(String, String)], reserved_keys? : Array[String]) -> Map[String, Array[String]]
+
 pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
 
 pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
@@ -49,6 +61,7 @@ pub struct HttpRequest {
   body : Bytes
 }
 pub fn HttpRequest::body_text(Self) -> String?
+pub fn HttpRequest::form(@spec.HttpMethod, String, Array[(String, String)], query? : Array[(String, String)], headers? : Array[(String, String)]) -> Self
 pub fn HttpRequest::header(Self, String) -> String?
 pub fn HttpRequest::headers_all(Self, String) -> Array[String]
 pub fn HttpRequest::json(@spec.HttpMethod, String, @json.Json, query? : Array[(String, String)], headers? : Array[(String, String)]) -> Self
@@ -64,9 +77,11 @@ pub fn HttpResponse::body_text(Self) -> String?
 pub fn HttpResponse::bytes(Int32, String, Bytes, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::empty(Int32, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::header(Self, String) -> String?
+pub fn HttpResponse::html(Int32, String, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::json(Int32, @json.Json, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::new(Int32, Body, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::problem(@spec.Fault, www_authenticate? : String, extra_headers? : Array[(String, String)]) -> Self
+pub fn HttpResponse::redirect_see_other(String, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::sse(async (&BodySink) -> Unit, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::text(Int32, String, String, headers? : Array[(String, String)]) -> Self
 
@@ -85,8 +100,9 @@ pub impl BodySink for MemoryBodySink
 
 pub struct RawRoute[Env] {
   decl : @core.RawRouteDecl
-  handler : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse
+  // private fields
 }
+pub fn[Env] RawRoute::form_post(String, reason~ : String, access~ : @spec.Access, verify_csrf~ : (@core.Identity?, String) -> Bool, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String], Array[(String, String)]) -> HttpResponse) -> Self[Env]
 pub fn[Env] RawRoute::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access, handler~ : async (Env, @core.Principal?, HttpRequest, Map[String, String]) -> HttpResponse) -> Self[Env]
 
 pub struct Router[Env] {

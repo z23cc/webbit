@@ -184,6 +184,7 @@ pub fn[Env] App::verify(
   let issues : Array[VerifyIssue] = []
   let seen_names : Set[String] = Set([])
   let seen_mcp_names : Set[String] = Set([])
+  let seen_webmcp_names : Set[String] = Set([])
   let seen_http_routes : Array[
     (@spec.HttpMethod, String, Array[@spec.RouteSegment]),
   ] = []
@@ -242,6 +243,22 @@ pub fn[Env] App::verify(
           op_name: m.name,
           code: "verify.duplicate_mcp_tool_name",
           message: "duplicate MCP tool name '\{tool_name}'",
+        })
+      }
+    }
+    if m.webmcp is Some(wm) {
+      let tool_name = wm.resolved_name(m.name)
+      if !is_wire_safe_tool_name(tool_name) || tool_name.length() > 64 {
+        issues.push({
+          op_name: m.name,
+          code: "verify.invalid_webmcp_tool_name",
+          message: "WebMCP tool name '\{tool_name}' must match [A-Za-z0-9_-]{1,64}",
+        })
+      } else if !seen_webmcp_names.insert_and_check(tool_name) {
+        issues.push({
+          op_name: m.name,
+          code: "verify.duplicate_webmcp_tool_name",
+          message: "duplicate WebMCP tool name '\{tool_name}'",
         })
       }
     }
@@ -362,6 +379,43 @@ pub async fn[Env] App::invoke(
   self.invoke_deferred(op_name, env, principal, () => Ok(raw_json), deps~, load_req=() => {
     Ok(req)
   })
+}
+
+///|
+/// Invoke a registered operation by `OpSpec[I, O, E]` with strongly typed `I`/`O`,
+/// running the full `Access`, `Policy::grant`, `Schema`, `IdempotencyStore`, and
+/// `TraceSink` pipeline in-process (for SSR pages, form actions, and tests).
+pub async fn[Env, I, O, E] App::call(
+  self : App[Env],
+  spec : @spec.OpSpec[I, O, E],
+  env : Env,
+  input : I,
+  principal? : Principal,
+  deps~ : RuntimeDeps = RuntimeDeps::default(),
+  req~ : RequestMeta = RequestMeta::default(),
+) -> Result[O, @spec.Fault] {
+  match
+    self.invoke(
+      spec.name,
+      env,
+      principal,
+      spec.input.encode(input),
+      deps~,
+      req~,
+    ) {
+    Err(fault) => Err(fault)
+    Ok(out_json) =>
+      match spec.output.decode(out_json) {
+        Ok(val) => Ok(val)
+        Err(_) =>
+          Err(
+            @spec.Fault::internal(
+              "operation '\{spec.name}' output failed schema decode",
+              code="internal.output_decode",
+            ),
+          )
+      }
+  }
 }
 
 ///|

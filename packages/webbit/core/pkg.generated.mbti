@@ -30,6 +30,7 @@ pub struct App[Env] {
 }
 pub fn[Env] App::add(Self[Env], Op[Env]) -> Unit
 pub fn[Env] App::all_ops(Self[Env]) -> Array[OpMeta]
+pub async fn[Env, I, O, E] App::call(Self[Env], @spec.OpSpec[I, O, E], Env, I, principal? : Principal, deps? : RuntimeDeps, req? : RequestMeta) -> Result[O, @spec.Fault]
 pub fn[Env] App::discover(Self[Env], toolset? : String, principal? : Principal, mcp_only? : Bool) -> Array[OpMeta]
 pub async fn[Env] App::invoke(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]
 pub async fn[Env] App::invoke_deferred(Self[Env], String, Env, Principal?, () -> Result[@json.Json, @spec.Fault], deps? : RuntimeDeps, load_req? : () -> Result[RequestMeta, @spec.Fault]) -> Result[@json.Json, @spec.Fault]
@@ -114,6 +115,7 @@ pub struct OpMeta {
   output_schema : @json.Json
   http : @spec.HttpBind?
   mcp : @spec.McpBind?
+  webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
 }
 

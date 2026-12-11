@@ -105,11 +105,12 @@ pub struct OpSpec[I, O, E] {
   output : @schema.Schema[O]
   http : HttpBind?
   mcp : McpBind?
+  webmcp : WebMcpBind?
   input_samples : Array[I]
   output_samples : Array[O]
   error_samples : Array[E]
 }
-pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum RouteOverlap {
@@ -124,6 +125,16 @@ pub(all) enum RouteSegment {
   Static(String)
   Param(String)
 }
+
+#derive(Eq, @debug.Debug)
+pub struct WebMcpBind {
+  tool_name : String?
+  title : String?
+  auto_submit : Bool
+}
+pub fn WebMcpBind::default(title? : String, auto_submit? : Bool) -> Self
+pub fn WebMcpBind::named(String, title? : String, auto_submit? : Bool) -> Self
+pub fn WebMcpBind::resolved_name(Self, String) -> String
 
 // Type aliases
 

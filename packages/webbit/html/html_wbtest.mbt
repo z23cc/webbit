@@ -1,0 +1,279 @@
+///|
+priv struct CreateItemInput {
+  id : String
+  title : String
+  priority : String
+  urgent : Bool?
+  labels : Array[String]
+}
+
+///|
+priv struct SecretLoginInput {
+  username : String
+  password : String
+}
+
+///|
+priv struct SimpleOut {
+  ok : Bool
+}
+
+///|
+fn create_item_schema() -> @schema.Schema[CreateItemInput] {
+  @schema.object(b => {
+    let id = b.req("id", @schema.string(min_len=1), s => s.id, desc="Item ID")
+    let title = b.req(
+      "title",
+      @schema.string(min_len=3, max_len=80),
+      s => s.title,
+      desc="Human-readable item title",
+    )
+    let priority = b.req_default(
+      "priority",
+      @schema.enum_str([("low", "low"), ("medium", "medium"), ("high", "high")]),
+      "medium",
+      s => s.priority,
+      desc="Priority tier",
+    )
+    let urgent = b.opt(
+      "urgent",
+      @schema.boolean(),
+      s => s.urgent,
+      desc="Whether item is urgent",
+    )
+    let labels = b.req_default(
+      "labels",
+      @schema.array(@schema.string(min_len=1)),
+      [],
+      s => s.labels,
+      desc="Classification labels",
+    )
+    r => {
+      id: r.get(id),
+      title: r.get(title),
+      priority: r.get(priority),
+      urgent: r.get(urgent),
+      labels: r.get(labels),
+    }
+  })
+}
+
+///|
+fn simple_out_schema() -> @schema.Schema[SimpleOut] {
+  @schema.object(b => {
+    let ok = b.req("ok", @schema.boolean(), s => s.ok, desc="Success flag")
+    r => { ok: r.get(ok), }
+  })
+}
+
+///|
+fn secret_login_schema() -> @schema.Schema[SecretLoginInput] {
+  @schema.object(b => {
+    let username = b.req(
+      "username",
+      @schema.string(min_len=1),
+      s => s.username,
+      desc="Login name",
+    )
+    let password = b.req(
+      "password",
+      @schema.string(min_len=8),
+      s => s.password,
+      desc="Account password",
+      secret=true,
+    )
+    r => { username: r.get(username), password: r.get(password), }
+  })
+}
+
+///|
+test "html builder escapes text, blocks javascript URLs, and strips inline event handlers" {
+  let bad_link = el(
+    "a",
+    attrs=[
+      ("href", "javascript:alert('xss')"),
+      ("onclick", "steal()"),
+      ("title", "a\"b'c&<d>"),
+    ],
+    children=[text("<script>alert(1)</script>")],
+  ).render()
+  assert_true(bad_link.contains("href=\"#\""))
+  assert_false(bad_link.contains("javascript:"))
+  assert_false(bad_link.contains("onclick"))
+  assert_true(bad_link.contains("title=\"a&quot;b&#39;c&amp;&lt;d&gt;\""))
+  assert_true(bad_link.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+
+  assert_false(is_safe_url("data:text/html,<script>alert(1)</script>"))
+  assert_false(is_safe_url("//evil.example.com/phish"))
+  assert_false(is_safe_url("/\\evil.example.com"))
+  assert_false(is_safe_url(" javascript:alert(1)"))
+  assert_true(is_safe_url("/issues/new"))
+  assert_true(is_safe_url("https://example.com/issues"))
+  assert_true(is_safe_url("#details"))
+}
+
+///|
+test "render_op_form projects WebMCP attributes, excludes path params, aligns single Fault.pointer, and uses select for enum/boolean" {
+  let spec : @spec.OpSpec[CreateItemInput, SimpleOut, Unit] = @spec.OpSpec::new(
+    name="items.rename",
+    summary="Update item fields",
+    effect=Mutating,
+    idempotent=true,
+    input=create_item_schema(),
+    output=simple_out_schema(),
+    http=@spec.HttpBind::new(Patch, "/items/{id}"),
+    webmcp=@spec.WebMcpBind::named("items_rename", title="Rename an item"),
+  )
+  let values : Map[String, Array[String]] = Map([
+    ("title", ["Taken Title"]),
+    ("priority", ["high"]),
+    ("urgent", ["true"]),
+    ("labels", ["bug", "p1"]),
+  ])
+  let fault = @spec.Fault::conflict(
+    code="items.title_taken",
+    message="title already exists",
+    pointer="/title",
+    hint="Choose another unique title.",
+  )
+  let html = match
+    render_op_form(
+      spec,
+      action="/items/item-1/edit",
+      values~,
+      fault~,
+      csrf_token="tok-123",
+      submit_label="Save",
+    ) {
+    Ok(h) => h.render()
+    Err(f) => fail("unexpected render_op_form error: \{f.code}: \{f.message}")
+  }
+  assert_true(html.contains("toolname=\"items_rename\""))
+  assert_true(html.contains("tooldescription=\"Rename an item\""))
+  assert_false(html.contains("toolautosubmit"))
+  assert_true(html.contains("name=\"_csrf\" value=\"tok-123\""))
+  // Path param `id` must NOT be rendered as an editable input.
+  assert_false(html.contains("name=\"id\""))
+  // `title` has description -> toolparamdescription AND inline error from Fault.pointer="/title".
+  assert_true(
+    html.contains("toolparamdescription=\"Human-readable item title\""),
+  )
+  assert_true(html.contains("aria-invalid=\"true\""))
+  assert_true(html.contains("title already exists"))
+  assert_true(html.contains("Choose another unique title."))
+  // `priority` and `urgent` both render as <select> with preserved selection.
+  assert_true(html.contains("<select id=\"field-priority\" name=\"priority\""))
+  assert_true(html.contains("<option value=\"high\" selected>high</option>"))
+  assert_true(html.contains("<select id=\"field-urgent\" name=\"urgent\""))
+  assert_true(html.contains("<option value=\"true\" selected>true</option>"))
+  // `labels` array renders submitted values plus a trailing blank input.
+  assert_true(html.contains("value=\"bug\""))
+  assert_true(html.contains("value=\"p1\""))
+  assert_true(html.contains("id=\"field-labels-2\" name=\"labels\" value=\"\""))
+}
+
+///|
+test "render_op_form enforces runtime fail-closed gates and writeOnly password no-echo" {
+  // 1. auto_submit on non-ReadOnly op rejected at runtime
+  let unsafe_autosubmit : @spec.OpSpec[CreateItemInput, SimpleOut, Unit] = @spec.OpSpec::new(
+    name="items.bad_auto",
+    summary="Bad auto submit",
+    effect=Mutating,
+    input=create_item_schema(),
+    output=simple_out_schema(),
+    webmcp=@spec.WebMcpBind::default(auto_submit=true),
+  )
+  match render_op_form(unsafe_autosubmit, action="/items/bad") {
+    Err(f) => assert_eq(f.code, "webmcp.unsafe_autosubmit")
+    Ok(_) => fail("expected unsafe_autosubmit rejection")
+  }
+
+  // 2. WebMCP on secret-bearing schema rejected at runtime
+  let secret_webmcp : @spec.OpSpec[SecretLoginInput, SimpleOut, Unit] = @spec.OpSpec::new(
+    name="auth.login_webmcp",
+    summary="Login",
+    effect=Mutating,
+    input=secret_login_schema(),
+    output=simple_out_schema(),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  match render_op_form(secret_webmcp, action="/login") {
+    Err(f) => assert_eq(f.code, "webmcp.secret_forbidden")
+    Ok(_) => fail("expected webmcp.secret_forbidden rejection")
+  }
+
+  // 3. Non-WebMCP SSR login form renders type="password" and NEVER echoes password values
+  let plain_login : @spec.OpSpec[SecretLoginInput, SimpleOut, Unit] = @spec.OpSpec::new(
+    name="auth.login",
+    summary="Login",
+    effect=Mutating,
+    input=secret_login_schema(),
+    output=simple_out_schema(),
+  )
+  let login_html = match
+    render_op_form(
+      plain_login,
+      action="/login",
+      values=Map([("username", ["alice"]), ("password", ["my-secret-pw"])]),
+      csrf_token="csrf-1",
+    ) {
+    Ok(h) => h.render()
+    Err(f) => fail("plain login form should render: \{f.code}")
+  }
+  assert_true(login_html.contains("type=\"password\""))
+  assert_true(login_html.contains("autocomplete=\"off\""))
+  assert_true(login_html.contains("value=\"alice\""))
+  assert_false(login_html.contains("my-secret-pw"))
+
+  // 4. GET form forbids csrf_token and forbids non-ReadOnly ops, and action forbids javascript:
+  match render_op_form(plain_login, action="/login", verb=Get) {
+    Err(f) => assert_eq(f.code, "form.unsafe_get")
+    Ok(_) => fail("expected GET non-ReadOnly rejection")
+  }
+  match render_op_form(plain_login, action="javascript:alert(1)") {
+    Err(f) => assert_eq(f.code, "form.unsafe_action")
+    Ok(_) => fail("expected unsafe action rejection")
+  }
+}
+
+///|
+test "decode_form_pairs and decode_form_input handle empty optional fields, arrays, and _csrf stripping" {
+  let encoded = @http.encode_form_pairs([
+    ("_csrf", "tok-abc"),
+    ("title", "Hello World + 100%"),
+    ("priority", ""),
+    ("urgent", ""),
+    ("labels", "bug"),
+    ("labels", ""),
+    ("labels", "ui"),
+  ])
+  let pairs = match @http.decode_form_pairs(@utf8.encode(encoded)) {
+    Ok(p) => p
+    Err(f) => fail("unexpected decode_form_pairs error: \{f.message}")
+  }
+  assert_eq(
+    @http.extract_single_form_field(pairs, "_csrf"),
+    Ok(Some("tok-abc")),
+  )
+
+  let schema = create_item_schema()
+  let json_input = match
+    @http.decode_form_input(
+      pairs,
+      schema.json_schema(),
+      path_params=Map([("id", "issue-42")]),
+    ) {
+    Ok(j) => j
+    Err(f) => fail("unexpected decode_form_input error: \{f.message}")
+  }
+  match schema.decode(json_input) {
+    Ok(v) => {
+      assert_eq(v.id, "issue-42")
+      assert_eq(v.title, "Hello World + 100%")
+      assert_eq(v.priority, "medium")
+      assert_eq(v.urgent, None)
+      assert_eq(v.labels, ["bug", "ui"])
+    }
+    Err(es) => fail("unexpected schema decode errors: \{es.length()}")
+  }
+}

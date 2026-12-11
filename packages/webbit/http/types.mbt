@@ -289,6 +289,48 @@ pub fn HttpResponse::json(
 }
 
 ///|
+/// Create an HTML response with `Content-Type: text/html; charset=utf-8`.
+pub fn HttpResponse::html(
+  status : Int32,
+  html : String,
+  headers~ : Array[(String, String)] = [],
+) -> HttpResponse {
+  HttpResponse::text(status, "text/html; charset=utf-8", html, headers~)
+}
+
+///|
+fn sanitize_redirect_location(location : String) -> String {
+  if location.length() == 0 {
+    return "/"
+  }
+  for ch in location {
+    let code = ch.to_int()
+    if code < 0x20 || code == 0x7f {
+      return "/"
+    }
+  }
+  location
+}
+
+///|
+/// Create a `303 See Other` PRG (Post/Redirect/Get) response. Rejects control
+/// characters in `location` by falling back to `"/"` to prevent header splitting.
+pub fn HttpResponse::redirect_see_other(
+  location : String,
+  headers~ : Array[(String, String)] = [],
+) -> HttpResponse {
+  let out : Array[(String, String)] = [
+    ("location", sanitize_redirect_location(location)),
+  ]
+  for h in headers {
+    if h.0.to_lower() != "location" {
+      out.push(h)
+    }
+  }
+  { status: 303, headers: out, body: Empty, }
+}
+
+///|
 /// Encode a structured `Fault` as RFC 9457 `application/problem+json` with
 /// `WWW-Authenticate` on 401 and `Retry-After` when `retry_after_ms` is present.
 pub fn HttpResponse::problem(
