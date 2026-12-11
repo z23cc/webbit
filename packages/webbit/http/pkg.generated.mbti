@@ -70,6 +70,11 @@ pub fn HttpResponse::problem(@spec.Fault, www_authenticate? : String, extra_head
 pub fn HttpResponse::sse(async (&BodySink) -> Unit, headers? : Array[(String, String)]) -> Self
 pub fn HttpResponse::text(Int32, String, String, headers? : Array[(String, String)]) -> Self
 
+pub(all) enum McpAuthOutcome {
+  Allowed(@core.Principal?)
+  Rejected(HttpResponse)
+}
+
 pub struct MemoryBodySink {
   chunks : Array[Bytes]
   mut flushes : Int32
@@ -98,9 +103,9 @@ pub struct RouterConfig[Env] {
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
-  mcp_handler : (async (Env, @core.Principal?, HttpRequest) -> HttpResponse)?
+  mcp_handler : (async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse)?
 }
-pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_handler? : async (Env, @core.Principal?, HttpRequest) -> HttpResponse) -> Self[Env]
+pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_handler? : async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse) -> Self[Env]
 
 #derive(Eq, @debug.Debug)
 pub struct SseEvent {

@@ -1,9 +1,10 @@
 ///|
-/// Tool listing strategy for MCP `tools/list`.
-/// - `Direct`: list every caller-visible MCP-bound operation directly.
-/// - `Progressive(threshold~)`: when visible MCP tools exceed `threshold`,
-///   expose only the 3 progressive meta-tools (`webbit_list_toolsets`,
-///   `webbit_describe_op`, `webbit_call_op`), all scoped strictly to `mcp_index`.
+/// Tool listing and invocation strategy for MCP `tools/list` and `tools/call`.
+/// - `Direct`: expose every caller-visible MCP-bound operation directly.
+/// - `Progressive(threshold~)`: when caller-visible MCP tools exceed `threshold`,
+///   both `tools/list` AND top-level `tools/call` expose ONLY the 3 progressive
+///   meta-tools (`webbit_list_toolsets`, `webbit_describe_op`, `webbit_call_op`),
+///   scoped strictly to `mcp_index`.
 #derive(Debug, Eq)
 pub(all) enum ExposureMode {
   Direct
@@ -34,6 +35,9 @@ pub fn default_supported_versions() -> Array[String] {
 
 ///|
 /// Configuration for `McpServer[Env]`.
+/// When mounted on `Router` via `mcp.http_handler()`, HTTP requests automatically
+/// inherit `RouterConfig.deps` as the single source of truth for idempotency and
+/// tracing; `deps` on `McpConfig` is used for standalone / STDIO sessions.
 pub struct McpConfig {
   server_info : ServerInfo
   exposure : ExposureMode
@@ -42,6 +46,7 @@ pub struct McpConfig {
   supported_versions : Array[String]
   deps : @core.RuntimeDeps
   max_stdio_frame_bytes : Int32
+  max_stdio_in_flight : Int32
 }
 
 ///|
@@ -53,20 +58,28 @@ pub fn McpConfig::new(
   supported_versions~ : Array[String] = default_supported_versions(),
   deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
   max_stdio_frame_bytes~ : Int32 = 1_048_576,
+  max_stdio_in_flight~ : Int32 = 64,
 ) -> McpConfig {
+  let effective_versions = if supported_versions.length() == 0 {
+    default_supported_versions()
+  } else {
+    supported_versions
+  }
   {
     server_info,
     exposure,
     allowed_origins,
     allow_loopback_origins,
-    supported_versions,
+    supported_versions: effective_versions,
     deps,
     max_stdio_frame_bytes,
+    max_stdio_in_flight,
   }
 }
 
 ///|
-/// Validated non-null JSON-RPC 2.0 request identifier (string or exact integer).
+/// Validated non-null JSON-RPC 2.0 request identifier (string or exact signed
+/// 64-bit integer parsed directly from JSON decimal repr without Double loss).
 #derive(Debug, Eq, Hash)
 pub(all) enum JsonRpcId {
   Str(String)
@@ -82,7 +95,8 @@ pub fn JsonRpcId::to_json(self : JsonRpcId) -> Json {
 }
 
 ///|
-/// Result of dispatching a single JSON-RPC 2.0 message through `McpServer`.
+/// Result of dispatching a single JSON-RPC 2.0 message (or 2025-03-26 batch)
+/// through `McpServer`.
 #derive(Debug, Eq)
 pub(all) enum McpDispatchOutcome {
   Response(Json)
@@ -104,4 +118,52 @@ pub fn[Env] McpServer::new(
   config~ : McpConfig = McpConfig::new(),
 ) -> McpServer[Env] {
   { app, config, }
+}
+
+///|
+/// Verify MCP server configuration invariants alongside `App::verify`.
+pub fn[Env] McpServer::verify(
+  self : McpServer[Env],
+) -> Array[@core.VerifyIssue] {
+  let issues : Array[@core.VerifyIssue] = []
+  if self.config.exposure is Progressive(threshold~) && threshold < 0 {
+    issues.push(
+      @core.VerifyIssue::new(
+        op_name="mcp.config",
+        code="verify.invalid_mcp_threshold",
+        message="Progressive threshold must be >= 0",
+      ),
+    )
+  }
+  if self.config.max_stdio_frame_bytes <= 0 {
+    issues.push(
+      @core.VerifyIssue::new(
+        op_name="mcp.config",
+        code="verify.invalid_mcp_stdio_limit",
+        message="max_stdio_frame_bytes must be > 0",
+      ),
+    )
+  }
+  if self.config.max_stdio_in_flight <= 0 {
+    issues.push(
+      @core.VerifyIssue::new(
+        op_name="mcp.config",
+        code="verify.invalid_mcp_stdio_limit",
+        message="max_stdio_in_flight must be > 0",
+      ),
+    )
+  }
+  for origin in self.config.allowed_origins {
+    let lower = origin.to_lower()
+    if !lower.has_prefix("http://") && !lower.has_prefix("https://") {
+      issues.push(
+        @core.VerifyIssue::new(
+          op_name="mcp.config",
+          code="verify.invalid_mcp_origin",
+          message="allowed_origins entry '\{origin}' must include http:// or https:// scheme",
+        ),
+      )
+    }
+  }
+  issues
 }

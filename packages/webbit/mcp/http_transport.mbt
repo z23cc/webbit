@@ -134,16 +134,24 @@ fn mcp_problem(
 }
 
 ///|
-/// Handle a stateless Streamable HTTP MCP request (`POST /mcp`).
-/// Enforces unconditional `Origin` allowlist validation across ALL credential
-/// modes (403 on untrusted/duplicate `Origin`), `GET /mcp -> 405 Allow: POST, OPTIONS`,
-/// `MCP-Protocol-Version` validation, single JSON `Content-Type`, notification
-/// `202 Accepted`, and JSON-RPC 2.0 dispatch.
+/// Handle a stateless Streamable HTTP MCP request (`/mcp`).
+/// Gate ordering (per MCP 2025-11-25):
+/// 1. Unconditional `Origin` allowlist gate -> `403 mcp.origin_forbidden` BEFORE auth or verb.
+/// 2. Supplied `MCP-Protocol-Version` header validation -> `400` across ALL verbs.
+/// 3. Verb gate (`OPTIONS -> 204`, non-`POST -> 405 Allow: POST, OPTIONS`), JSON `Content-Type` (`415`), `Idempotency-Key` (`400`).
+/// 4. Lazy `resolve_auth()` (Bearer / Cookie + CSRF) -> `401`/`403` on failure.
+/// 5. Stateless JSON-RPC 2.0 dispatch sharing `deps` from `RouterConfig`.
+/// Note: in this stateless HTTP profile, `notifications/cancelled` returns `202`
+/// without cross-request in-flight task tracking; use STDIO `InFlightRegistry`
+/// or stateful sessions for cooperative cancellation.
 pub async fn[Env] McpServer::handle_http(
   self : McpServer[Env],
   env : Env,
-  principal : @core.Principal?,
   req : @http.HttpRequest,
+  deps? : @core.RuntimeDeps,
+  resolve_auth~ : async () -> @http.McpAuthOutcome = () => {
+    @http.McpAuthOutcome::Allowed(None)
+  },
 ) -> @http.HttpResponse {
   let origins = req.headers_all("origin")
   if origins.length() > 1 {
@@ -159,6 +167,33 @@ pub async fn[Env] McpServer::handle_http(
       "Origin '\{origins[0]}' is not allowed to access /mcp",
       "Configure McpConfig::new(allowed_origins=[...]) or call from a trusted origin.",
     )
+  }
+
+  let version_headers = req.headers_all("mcp-protocol-version")
+  let mut effective_version : String = if self.config.supported_versions.length() >
+    0 {
+    self.config.supported_versions[0]
+  } else {
+    "2025-11-25"
+  }
+  if version_headers.length() > 1 {
+    return mcp_problem(
+      400, "mcp.unsupported_protocol_version", "multiple MCP-Protocol-Version headers are not allowed",
+      "Send a single supported MCP-Protocol-Version header.",
+    )
+  }
+  if version_headers.length() == 1 {
+    let ver = version_headers[0].trim().to_owned()
+    if !self.config.supported_versions.contains(ver) {
+      let supported = self.config.supported_versions.join(", ")
+      return mcp_problem(
+        400,
+        "mcp.unsupported_protocol_version",
+        "unsupported MCP-Protocol-Version '\{ver}'",
+        "Use one of the supported protocol versions: \{supported}.",
+      )
+    }
+    effective_version = ver
   }
 
   if req.verb == Options {
@@ -177,26 +212,6 @@ pub async fn[Env] McpServer::handle_http(
         ("vary", "Origin, Authorization, Cookie"),
       ],
     )
-  }
-
-  let version_headers = req.headers_all("mcp-protocol-version")
-  if version_headers.length() > 1 {
-    return mcp_problem(
-      400, "mcp.unsupported_protocol_version", "multiple MCP-Protocol-Version headers are not allowed",
-      "Send a single supported MCP-Protocol-Version header.",
-    )
-  }
-  if version_headers.length() == 1 {
-    let ver = version_headers[0].trim().to_owned()
-    if !self.config.supported_versions.contains(ver) {
-      let supported = self.config.supported_versions.join(", ")
-      return mcp_problem(
-        400,
-        "mcp.unsupported_protocol_version",
-        "unsupported MCP-Protocol-Version '\{ver}'",
-        "Use one of the supported protocol versions: \{supported}.",
-      )
-    }
   }
 
   let content_types = req.headers_all("content-type")
@@ -225,7 +240,12 @@ pub async fn[Env] McpServer::handle_http(
     Some(trimmed)
   }
 
-  let raw_body = try @utf8.decode(req.body) catch {
+  let principal = match resolve_auth() {
+    Allowed(p) => p
+    Rejected(resp) => return resp
+  }
+
+  let raw_body = try @utf8.decode(req.body, ignore_bom=true) catch {
     _ =>
       return @http.HttpResponse::json(
         400,
@@ -233,6 +253,7 @@ pub async fn[Env] McpServer::handle_http(
           None,
           -32700,
           "Parse error: request body is not valid UTF-8",
+          protocol_version=effective_version,
         ),
         headers=mcp_http_headers(),
       )
@@ -240,7 +261,16 @@ pub async fn[Env] McpServer::handle_http(
     s => s
   }
 
-  match self.dispatch_raw(env, principal, raw_body, header_replay_key?) {
+  let effective_deps = deps.unwrap_or(self.config.deps)
+  match
+    self.dispatch_raw(
+      env,
+      principal,
+      raw_body,
+      header_replay_key?,
+      deps=effective_deps,
+      protocol_version=effective_version,
+    ) {
     Accepted | CancelRequested(_) =>
       @http.HttpResponse::empty(202, headers=mcp_http_headers())
     HttpBadRequest(err_json) =>
@@ -252,8 +282,16 @@ pub async fn[Env] McpServer::handle_http(
 
 ///|
 /// Produce a closure ready to pass to `RouterConfig::new(mcp_handler=...)`.
+/// Threads `RouterConfig.deps` and lazy auth directly into `handle_http`.
 pub fn[Env] McpServer::http_handler(
   self : McpServer[Env],
-) -> async (Env, @core.Principal?, @http.HttpRequest) -> @http.HttpResponse {
-  async fn(env, principal, req) { self.handle_http(env, principal, req) }
+) -> async (
+  Env,
+  @core.RuntimeDeps,
+  async () -> @http.McpAuthOutcome,
+  @http.HttpRequest,
+) -> @http.HttpResponse {
+  async fn(env, router_deps, resolve_auth, req) {
+    self.handle_http(env, req, deps=router_deps, resolve_auth~)
+  }
 }

@@ -136,6 +136,14 @@ priv enum MatchedTarget[Env] {
 }
 
 ///|
+/// Outcome of lazy HTTP authentication performed by `Router` after `/mcp`
+/// completes its unconditional `Origin`, `MCP-Protocol-Version`, and verb gates.
+pub(all) enum McpAuthOutcome {
+  Allowed(@core.Principal?)
+  Rejected(HttpResponse)
+}
+
+///|
 /// Configuration for `Router[Env]` including single ownership of `RuntimeDeps`,
 /// trusted browser origins for Cookie CSRF, discovery mounts, and optional `/mcp`.
 pub struct RouterConfig[Env] {
@@ -143,7 +151,12 @@ pub struct RouterConfig[Env] {
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
-  mcp_handler : (async (Env, @core.Principal?, HttpRequest) -> HttpResponse)?
+  mcp_handler : (async (
+    Env,
+    @core.RuntimeDeps,
+    async () -> McpAuthOutcome,
+    HttpRequest,
+  ) -> HttpResponse)?
 }
 
 ///|
@@ -152,7 +165,12 @@ pub fn[Env] RouterConfig::new(
   discovery~ : DiscoveryConfig = DiscoveryConfig::new(),
   deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
   mount_discovery~ : Bool = true,
-  mcp_handler? : async (Env, @core.Principal?, HttpRequest) -> HttpResponse,
+  mcp_handler? : async (
+    Env,
+    @core.RuntimeDeps,
+    async () -> McpAuthOutcome,
+    HttpRequest,
+  ) -> HttpResponse,
 ) -> RouterConfig[Env] {
   { trusted_origins, discovery, deps, mount_discovery, mcp_handler, }
 }
@@ -369,12 +387,59 @@ pub async fn[Env] Router::handle(
 }
 
 ///|
+async fn[Env] Router::authenticate_for_mcp(
+  self : Router[Env],
+  req : HttpRequest,
+) -> McpAuthOutcome {
+  match self.authenticator {
+    None => Allowed(None)
+    Some(auth) =>
+      match auth.authenticate(req.to_auth_input()) {
+        Anonymous => Allowed(None)
+        Invalid(pe) =>
+          Rejected(HttpResponse::problem(@spec.IntoFault::fault(pe)))
+        Authenticated(id, via=Bearer) =>
+          Allowed(Some(@core.Principal::from_bearer(id)))
+        Authenticated(id, via=Cookie) => {
+          if enforce_cookie_csrf(req, self.config.trusted_origins)
+            is Some(fault) {
+            return Rejected(HttpResponse::problem(fault))
+          }
+          Allowed(Some(@core.Principal::from_cookie_csrf_verified(id)))
+        }
+      }
+  }
+}
+
+///|
 async fn[Env] Router::dispatch(
   self : Router[Env],
   env : Env,
   req : HttpRequest,
   trace_target : Ref[String],
 ) -> HttpResponse {
+  let mcp_mounted = self.config.mcp_handler is Some(_)
+  if split_and_decode_request_path(req.path) is Some(Ok(["mcp"])) {
+    trace_target.val = "/mcp"
+    match self.config.mcp_handler {
+      Some(handler) =>
+        return handler(
+          env,
+          self.config.deps,
+          () => self.authenticate_for_mcp(req),
+          req,
+        )
+      None =>
+        return HttpResponse::problem(
+          @spec.Fault::not_found(
+            code="mcp.not_mounted",
+            message="MCP handler is not mounted on this router",
+            hint="Mount webbit/mcp via RouterConfig::new(mcp_handler=...).",
+          ),
+        )
+    }
+  }
+
   let mut cookie_authenticated = false
   let principal : @core.Principal? = match self.authenticator {
     None => None
@@ -405,23 +470,6 @@ async fn[Env] Router::dispatch(
       )
     Some(Err(fault)) => return HttpResponse::problem(fault)
     Some(Ok(segs)) => segs
-  }
-
-  let mcp_mounted = self.config.mcp_handler is Some(_)
-
-  if actual_segments == ["mcp"] {
-    trace_target.val = "/mcp"
-    match self.config.mcp_handler {
-      Some(handler) => return handler(env, principal, req)
-      None =>
-        return HttpResponse::problem(
-          @spec.Fault::not_found(
-            code="mcp.not_mounted",
-            message="MCP handler is not mounted on this router",
-            hint="Mount webbit/mcp via RouterConfig::new(mcp_handler=...).",
-          ),
-        )
-    }
   }
 
   if self.config.mount_discovery && actual_segments == ["llms.txt"] {

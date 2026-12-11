@@ -54,6 +54,8 @@ pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) 
 // Type aliases
 pub using @spec {type Access}
 
+pub using @mcp {type AdmissionResult}
+
 pub using @core {type App}
 
 pub using @core {type AuthInput}
@@ -94,7 +96,11 @@ pub using @core {type Identity}
 
 pub using @mcp {type InFlightRegistry}
 
+pub using @mcp {type InFlightTicket}
+
 pub using @mcp {type JsonRpcId}
+
+pub using @http {type McpAuthOutcome}
 
 pub using @spec {type McpBind}
 

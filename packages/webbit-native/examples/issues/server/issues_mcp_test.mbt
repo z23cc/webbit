@@ -1,11 +1,12 @@
 ///|
 fn build_issues_mcp_stack(
-  deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
+  router_deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
+  mcp_deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
   exposure~ : @wb.ExposureMode = Direct,
   allowed_origins~ : Array[String] = ["https://app.example.com"],
   allow_loopback_origins~ : Bool = true,
 ) -> (@wb.Router[IssueService], @wb.McpServer[IssueService]) {
-  let base_router = build_issues_router(deps~)
+  let base_router = build_issues_router(deps=router_deps)
   let app = base_router.app
   let mcp = @wb.McpServer::new(
     app,
@@ -14,7 +15,7 @@ fn build_issues_mcp_stack(
       exposure~,
       allowed_origins~,
       allow_loopback_origins~,
-      deps~,
+      deps=mcp_deps,
     ),
   )
   let router = @wb.Router::new(
@@ -27,7 +28,7 @@ fn build_issues_mcp_stack(
         version="1.0.0",
         description="Agent-first issue tracker",
       ),
-      deps~,
+      deps=router_deps,
       mcp_handler=mcp.http_handler(),
     ),
   )
@@ -45,16 +46,36 @@ fn parse_json_body(resp : @wb.HttpResponse) -> Json {
 }
 
 ///|
-async test "MCP Streamable HTTP: version negotiation, Origin 403 across credential modes, 202/405/415/batch, protocol vs tool errors, and /llms.txt" {
-  let (router, _) = build_issues_mcp_stack()
+fn init_params(version : String) -> Json {
+  Json::object(
+    Map([
+      ("protocolVersion", Json::string(version)),
+      ("capabilities", Json::object(Map([]))),
+      (
+        "clientInfo",
+        Json::object(
+          Map([
+            ("name", Json::string("webbit-test-client")),
+            ("version", Json::string("1.0.0")),
+          ]),
+        ),
+      ),
+    ]),
+  )
+}
+
+///|
+async test "MCP Streamable HTTP: pre-auth Origin 403, pre-verb version 400, 2025-03-26 vs 2025-11-25 envelopes/batches, strict params, 64-bit IDs, and /llms.txt" {
+  let (router, mcp) = build_issues_mcp_stack()
   assert_eq(router.verify(strict=true), [])
+  assert_eq(mcp.verify(), [])
   let svc = IssueService::new()
 
   let llms = router.handle(svc, @wb.HttpRequest::new(Get, "/llms.txt"))
   assert_eq(llms.status, 200)
   assert_true(llms.body_text().unwrap().contains("POST /mcp"))
 
-  let evil_bearer = router.handle(
+  let evil_invalid_bearer = router.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -67,13 +88,35 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
         ]),
       ),
       headers=[
-        ("authorization", "Bearer editor-tok"),
+        ("authorization", "Bearer WRONG"),
         ("origin", "https://evil.example.com"),
       ],
     ),
   )
-  assert_eq(evil_bearer.status, 403)
-  assert_true(evil_bearer.body_text().unwrap().contains("mcp.origin_forbidden"))
+  assert_eq(evil_invalid_bearer.status, 403)
+  assert_true(
+    evil_invalid_bearer.body_text().unwrap().contains("mcp.origin_forbidden"),
+  )
+
+  let evil_invalid_cookie = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(1.0)),
+          ("method", Json::string("ping")),
+        ]),
+      ),
+      headers=[("cookie", "sid=BAD"), ("origin", "https://evil.example.com")],
+    ),
+  )
+  assert_eq(evil_invalid_cookie.status, 403)
+  assert_true(
+    evil_invalid_cookie.body_text().unwrap().contains("mcp.origin_forbidden"),
+  )
 
   let evil_get = router.handle(
     svc,
@@ -82,6 +125,28 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
     ]),
   )
   assert_eq(evil_get.status, 403)
+
+  let bad_ver_get = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/mcp", headers=[
+      ("mcp-protocol-version", "2024-01-01"),
+    ]),
+  )
+  assert_eq(bad_ver_get.status, 400)
+  assert_true(
+    bad_ver_get
+    .body_text()
+    .unwrap()
+    .contains("mcp.unsupported_protocol_version"),
+  )
+
+  let bad_ver_opt = router.handle(
+    svc,
+    @wb.HttpRequest::new(Options, "/mcp", headers=[
+      ("mcp-protocol-version", "2024-01-01"),
+    ]),
+  )
+  assert_eq(bad_ver_opt.status, 400)
 
   let get_405 = router.handle(svc, @wb.HttpRequest::new(Get, "/mcp"))
   assert_eq(get_405.status, 405)
@@ -103,7 +168,21 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
   )
   assert_eq(bad_ct.status, 415)
 
-  let bad_ver = router.handle(
+  let parse_err = router.handle(
+    svc,
+    @wb.HttpRequest::new(
+      Post,
+      "/mcp",
+      headers=[("content-type", "application/json")],
+      body=b"{not-json",
+    ),
+  )
+  assert_eq(parse_err.status, 400)
+  let parse_text = parse_err.body_text().unwrap()
+  assert_true(parse_text.contains("-32700"))
+  assert_true(!parse_text.contains("\"id\""))
+
+  let bad_resp_both = router.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -112,18 +191,62 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
         Map([
           ("jsonrpc", Json::string("2.0")),
           ("id", Json::number(1.0)),
-          ("method", Json::string("ping")),
+          ("result", Json::object(Map([]))),
+          (
+            "error",
+            Json::object(
+              Map([
+                ("code", Json::number(-32000.0)),
+                ("message", Json::string("both")),
+              ]),
+            ),
+          ),
         ]),
       ),
-      headers=[("mcp-protocol-version", "2024-01-01")],
     ),
   )
-  assert_eq(bad_ver.status, 400)
-  assert_true(
-    bad_ver.body_text().unwrap().contains("mcp.unsupported_protocol_version"),
-  )
+  assert_eq(bad_resp_both.status, 400)
 
-  let init_2025 = router.handle(
+  let bad_resp_err = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(1.0)),
+          ("error", Json::boolean(false)),
+        ]),
+      ),
+    ),
+  )
+  assert_eq(bad_resp_err.status, 400)
+
+  let valid_idless_err = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          (
+            "error",
+            Json::object(
+              Map([
+                ("code", Json::number(-32000.0)),
+                ("message", Json::string("client err")),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  assert_eq(valid_idless_err.status, 202)
+
+  let init_incomplete = router.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -135,8 +258,26 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
           ("method", Json::string("initialize")),
           (
             "params",
-            Json::object(Map([("protocolVersion", Json::string("2025-06-18"))])),
+            Json::object(Map([("protocolVersion", Json::string("2025-11-25"))])),
           ),
+        ]),
+      ),
+    ),
+  )
+  assert_eq(init_incomplete.status, 200)
+  assert_true(init_incomplete.body_text().unwrap().contains("-32602"))
+
+  let init_2025 = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(1.0)),
+          ("method", Json::string("initialize")),
+          ("params", init_params(" 2025-06-18 ")),
         ]),
       ),
       headers=[("origin", "http://localhost:3000")],
@@ -155,16 +296,43 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
           ("jsonrpc", Json::string("2.0")),
           ("id", Json::number(2.0)),
           ("method", Json::string("initialize")),
-          (
-            "params",
-            Json::object(Map([("protocolVersion", Json::string("2099-01-01"))])),
-          ),
+          ("params", init_params("2099-01-01")),
         ]),
       ),
     ),
   )
   assert_eq(init_fallback.status, 200)
   assert_true(init_fallback.body_text().unwrap().contains("\"2025-11-25\""))
+
+  let ping_bad_params = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(3.0)),
+          ("method", Json::string("ping")),
+          ("params", Json::boolean(true)),
+        ]),
+      ),
+    ),
+  )
+  assert_eq(ping_bad_params.status, 200)
+  assert_true(ping_bad_params.body_text().unwrap().contains("-32602"))
+
+  let ping_big_id = router.handle(
+    svc,
+    @wb.HttpRequest::new(
+      Post,
+      "/mcp",
+      headers=[("content-type", "application/json")],
+      body=b"{\"jsonrpc\":\"2.0\",\"id\":9007199254740992,\"method\":\"ping\"}",
+    ),
+  )
+  assert_eq(ping_big_id.status, 200)
+  assert_true(ping_big_id.body_text().unwrap().contains("9007199254740992"))
 
   let notif = router.handle(
     svc,
@@ -183,7 +351,7 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
   assert_eq(notif.status, 202)
   assert_eq(notif.body_text(), Some(""))
 
-  let batch = router.handle(
+  let batch_nov = router.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -197,10 +365,63 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
           ]),
         ),
       ]),
+      headers=[("mcp-protocol-version", "2025-11-25")],
     ),
   )
-  assert_eq(batch.status, 400)
-  assert_true(batch.body_text().unwrap().contains("-32600"))
+  assert_eq(batch_nov.status, 400)
+  let batch_nov_text = batch_nov.body_text().unwrap()
+  assert_true(batch_nov_text.contains("-32600"))
+  assert_true(!batch_nov_text.contains("\"id\""))
+
+  let batch_mar = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::array([
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::number(7.0)),
+            ("method", Json::string("ping")),
+          ]),
+        ),
+      ]),
+      headers=[("mcp-protocol-version", "2025-03-26")],
+    ),
+  )
+  assert_eq(batch_mar.status, 200)
+  assert_true(batch_mar.body_text().unwrap().contains("\"id\":7"))
+
+  let bad_meta_unknown = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::string("m1")),
+          ("method", Json::string("tools/call")),
+          (
+            "params",
+            Json::object(
+              Map([
+                ("name", Json::string("does_not_exist")),
+                ("arguments", Json::object(Map([]))),
+                ("_meta", Json::boolean(true)),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+      headers=[("authorization", "Bearer editor-tok")],
+    ),
+  )
+  assert_eq(bad_meta_unknown.status, 200)
+  let bad_meta_text = bad_meta_unknown.body_text().unwrap()
+  assert_true(bad_meta_text.contains("-32602"))
+  assert_true(!bad_meta_text.contains("\"isError\""))
 
   let unknown_tool = router.handle(
     svc,
@@ -279,17 +500,17 @@ async test "MCP Streamable HTTP: version negotiation, Origin 403 across credenti
 }
 
 ///|
-async test "Three-transport parity: HTTP -> MCP Streamable HTTP -> MCP STDIO replay executes mutation exactly once" {
+async test "Three-transport parity: RouterConfig single RuntimeDeps threads to MCP HTTP and replays identically with STDIO" {
   let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let trace = @wb.MemoryTraceSink::new()
   let deps = @wb.RuntimeDeps::new(
     idempotency=store as &@wb.IdempotencyStore,
     trace=trace as &@wb.TraceSink,
   )
-  let (router, mcp) = build_issues_mcp_stack(deps~)
+  let (router_only_deps, _) = build_issues_mcp_stack(router_deps=deps)
   let svc = IssueService::new()
 
-  let http_resp = router.handle(
+  let http_resp = router_only_deps.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -310,7 +531,7 @@ async test "Three-transport parity: HTTP -> MCP Streamable HTTP -> MCP STDIO rep
   assert_eq(svc.mutations, 1)
   let created_http = parse_json_body(http_resp)
 
-  let mcp_http_resp = router.handle(
+  let mcp_http_resp = router_only_deps.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -365,8 +586,9 @@ async test "Three-transport parity: HTTP -> MCP Streamable HTTP -> MCP STDIO rep
     _ => abort("expected JSON-RPC response object")
   }
 
+  let (_, mcp_stdio) = build_issues_mcp_stack(router_deps=deps, mcp_deps=deps)
   let stdio = @wb.StdioSession::new(
-    mcp,
+    mcp_stdio,
     identity=@wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
       "issues:read", "issues:write",
     ]),
@@ -456,7 +678,7 @@ async test "Three-transport parity: HTTP -> MCP Streamable HTTP -> MCP STDIO rep
     _ => abort("expected Write frame for digest mismatch")
   }
 
-  let reader_forbidden = router.handle(
+  let reader_forbidden = router_only_deps.handle(
     svc,
     @wb.HttpRequest::json(
       Post,
@@ -499,11 +721,11 @@ async test "Three-transport parity: HTTP -> MCP Streamable HTTP -> MCP STDIO rep
 }
 
 ///|
-async test "MCP progressive discovery hides HTTP-only (mcp: None) ops and enforces mcp_index isolation on webbit_call_op" {
+async test "MCP progressive discovery aligns tools/list with tools/call and isolates mcp: None ops" {
   let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
   let (router, _) = build_issues_mcp_stack(
-    deps~,
+    router_deps=deps,
     exposure=Progressive(threshold=2),
   )
 
@@ -544,6 +766,31 @@ async test "MCP progressive discovery hides HTTP-only (mcp: None) ops and enforc
   assert_true(!anon_text.contains("issues_create"))
   assert_true(!anon_text.contains("http_only_admin"))
 
+  let anon_meta_blocked = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(11.0)),
+          ("method", Json::string("tools/call")),
+          (
+            "params",
+            Json::object(
+              Map([
+                ("name", Json::string("webbit_list_toolsets")),
+                ("arguments", Json::object(Map([]))),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  assert_true(anon_meta_blocked.body_text().unwrap().contains("-32602"))
+
   let editor_list = router.handle(
     svc,
     @wb.HttpRequest::json(
@@ -565,6 +812,38 @@ async test "MCP progressive discovery hides HTTP-only (mcp: None) ops and enforc
   assert_true(editor_text.contains("webbit_call_op"))
   assert_true(!editor_text.contains("issues_create"))
   assert_true(!editor_text.contains("http_only_admin"))
+
+  let direct_blocked_in_progressive = router.handle(
+    svc,
+    @wb.HttpRequest::json(
+      Post,
+      "/mcp",
+      Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          ("id", Json::number(12.0)),
+          ("method", Json::string("tools/call")),
+          (
+            "params",
+            Json::object(
+              Map([
+                ("name", Json::string("issues_create")),
+                (
+                  "arguments",
+                  Json::object(Map([("title", Json::string("Direct bypass"))])),
+                ),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+      headers=[("authorization", "Bearer editor-tok")],
+    ),
+  )
+  assert_true(
+    direct_blocked_in_progressive.body_text().unwrap().contains("-32602"),
+  )
+  assert_eq(svc.mutations, 0)
 
   let list_ts = router.handle(
     svc,
@@ -670,10 +949,10 @@ async test "MCP progressive discovery hides HTTP-only (mcp: None) ops and enforc
 }
 
 ///|
-async test "STDIO concurrent runner handles ping without blocking and cancels slow call via notifications/cancelled releasing replay lease" {
+async test "STDIO concurrent runner enforces bounded admission, March batch negotiation, ping responsiveness, and notifications/cancelled" {
   let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
-  let (_, mcp) = build_issues_mcp_stack(deps~)
+  let (_, mcp) = build_issues_mcp_stack(router_deps=deps, mcp_deps=deps)
   let stdio = @wb.StdioSession::new(
     mcp,
     identity=@wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
@@ -681,8 +960,32 @@ async test "STDIO concurrent runner handles ping without blocking and cancels sl
     ]),
   )
   let svc = IssueService::new()
-  svc.slow_ms = 250
 
+  let mar_init = Json::object(
+    Map([
+      ("jsonrpc", Json::string("2.0")),
+      ("id", Json::number(1.0)),
+      ("method", Json::string("initialize")),
+      ("params", init_params("2025-03-26")),
+    ]),
+  ).stringify()
+  assert_true(stdio.handle_line(svc, mar_init) is Write(_))
+  assert_eq(stdio.protocol_version(), "2025-03-26")
+  let mar_batch = Json::array([
+    Json::object(
+      Map([
+        ("jsonrpc", Json::string("2.0")),
+        ("id", Json::number(2.0)),
+        ("method", Json::string("ping")),
+      ]),
+    ),
+  ]).stringify()
+  match stdio.handle_line(svc, mar_batch) {
+    Write(frame) => assert_true(@utf8.decode_lossy(frame).contains("\"id\":2"))
+    _ => abort("expected March batch Write frame on STDIO")
+  }
+
+  svc.slow_ms = 250
   let slow_line = Json::object(
     Map([
       ("jsonrpc", Json::string("2.0")),
@@ -723,17 +1026,31 @@ async test "STDIO concurrent runner handles ping without blocking and cancels sl
     ]),
   ).stringify()
 
-  let registry = @wb.InFlightRegistry::new()
+  let registry = @wb.InFlightRegistry::new(max_in_flight=1)
   let written : Array[String] = []
   @async.with_task_group(group => {
+    let parsed_slow = match @wb.peek_stdio_line(slow_line) {
+      CancellableRequest(Int(10L), j) => j
+      _ => abort("expected CancellableRequest(10)")
+    }
+    let ticket_box : Ref[@wb.InFlightTicket?] = { val: None, }
     let slow_task = group.spawn(allow_failure=true, () => {
-      defer registry.complete(Int(10L))
-      if stdio.handle_line(svc, slow_line) is Write(frame) {
+      defer (if ticket_box.val is Some(t) { registry.complete(t) })
+      if stdio.handle_json(svc, parsed_slow) is Write(frame) {
         written.push(@utf8.decode_lossy(frame))
       }
     })
-    assert_eq(@wb.peek_stdio_line(slow_line), CancellableRequest(Int(10L)))
-    registry.register(Int(10L), () => slow_task.cancel())
+    match registry.try_admit(Int(10L), () => slow_task.cancel()) {
+      Admitted(t) => ticket_box.val = Some(t)
+      _ => abort("expected slow task admission")
+    }
+    let busy = registry.try_admit(Int(12L), () => ())
+    assert_eq(busy, AtCapacity(limit=1))
+    assert_true(
+      @utf8.decode_lossy(stdio.rejection_frame(Int(12L), busy).unwrap()).contains(
+        "-32001",
+      ),
+    )
 
     @async.sleep(15)
     match stdio.handle_line(svc, ping_line) {

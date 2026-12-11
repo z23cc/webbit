@@ -74,6 +74,7 @@ pub using @http {
   type DiscoveryConfig,
   render_llms_txt,
   render_openapi_json,
+  type McpAuthOutcome,
   type RouterConfig,
   type Router,
 }
@@ -93,6 +94,8 @@ pub using @mcp {
   encode_stdio_frame,
   type StdioPeek,
   peek_stdio_line,
+  type InFlightTicket,
+  type AdmissionResult,
   type InFlightRegistry,
   type StdioStep,
   type StdioSession,
