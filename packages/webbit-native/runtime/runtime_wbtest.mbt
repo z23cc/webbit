@@ -897,3 +897,67 @@ async test "serve_stdio_io: inline overload rejection under stdout backpressure 
     assert_eq(env.calls, 1)
   })
 }
+
+///|
+async test "serve_stdio_io: saturating inline output queue under stalled stdout fails fast with StdioOutputBackpressure and cancels running workers" {
+  let (_, mcp) = build_runtime_test_stack(max_stdio_in_flight=2)
+  let env = RtEnv::new()
+  let session = @wb.StdioSession::new(
+    mcp,
+    identity=@wb.Identity::new(subject="stdio-sat", tenant="acme", scopes=[]),
+  )
+
+  let (in_read, in_write) = @pipe.pipe()
+  let (out_read, out_write) = @pipe.pipe()
+  let (err_read, err_write) = @pipe.pipe()
+  let mut got_backpressure = false
+
+  @async.with_task_group(group => {
+    let srv_task = group.spawn(() => {
+      defer {
+        in_read.close()
+        out_write.close()
+        err_write.close()
+      }
+      serve_stdio_io(
+        session,
+        env,
+        in_read as &@aio.Reader,
+        out_write as &@aio.Writer,
+        stderr=err_write as &@aio.Writer,
+      ) catch {
+        StdioOutputBackpressure(queue_cap~) => {
+          assert_eq(queue_cap, 12)
+          got_backpressure = true
+        }
+        err => raise err
+      }
+    })
+
+    // 1. id=1 blocks stdout writer on an 80 KiB write; id=2 sleeps 500ms.
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"big\"],\"pad_len\":80000}}}\n",
+    )
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"delayed\"],\"delay_ms\":500}}}\n",
+    )
+    @async.sleep(30)
+
+    // 2. Burst 15 overload pings (> queue_cap=12) while stdout is stalled.
+    for i = 100; i < 115; i = i + 1 {
+      in_write.write("{\"jsonrpc\":\"2.0\",\"id\":\{i},\"method\":\"ping\"}\n")
+    }
+    in_write.close()
+
+    // Session must fail fast with StdioOutputBackpressure and cancel id=2 BEFORE it finishes.
+    assert_true(
+      @async.with_timeout_opt(300, () => env.cancel_ch.get()) is Some(_),
+    )
+    assert_true(@async.with_timeout_opt(300, () => srv_task.wait()) is Some(_))
+    out_read.close()
+    err_read.close()
+  })
+
+  assert_true(got_backpressure)
+  assert_eq(env.calls, 1)
+}

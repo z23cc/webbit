@@ -157,16 +157,33 @@ pub async fn[Env] serve_stdio_io(
     kind=Blocking(queue_cap),
   )
 
-  let enqueue_frame : async (Bytes, (() -> Unit)?) -> Unit = (
+  let enqueue_worker_frame : async (Bytes, (() -> Unit)?) -> Unit = (
     frame,
     on_complete,
   ) => write_queue.put(Some({ bytes: frame, on_complete, }))
+
+  // The sole stdin reader loop must never block waiting on a stalled stdout pipe;
+  // saturating the bounded output buffer fails the stalled session fast and cancels
+  // all in-flight workers cleanly instead of dropping cancellation responsiveness.
+  let enqueue_inline_frame : async (Bytes, (() -> Unit)?) -> Unit = (
+    frame,
+    on_complete,
+  ) => {
+    let accepted = write_queue.try_put(Some({ bytes: frame, on_complete, }))
+    if !accepted {
+      log_stderr(
+        stderr,
+        "stdout output queue saturated (\{queue_cap} frames); aborting stalled STDIO session",
+      )
+      raise RuntimeError::StdioOutputBackpressure(queue_cap~)
+    }
+  }
 
   let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
         log_stderr(stderr, "rejected oversized STDIO frame (> \{max_bytes} B)")
-        enqueue_frame(
+        enqueue_inline_frame(
           encode_stdio_error_frame(
             None,
             -32600,
@@ -177,7 +194,7 @@ pub async fn[Env] serve_stdio_io(
       }
       InvalidUtf8 => {
         log_stderr(stderr, "rejected invalid UTF-8 STDIO frame")
-        enqueue_frame(
+        enqueue_inline_frame(
           encode_stdio_error_frame(
             None,
             -32700,
@@ -250,7 +267,7 @@ pub async fn[Env] serve_stdio_io(
                         // writer_task completes physical delivery.
                         committed.val = true
                         handed_off.val = true
-                        enqueue_frame(
+                        enqueue_worker_frame(
                           frame,
                           Some(() => registry.complete(ticket)),
                         )
@@ -270,7 +287,7 @@ pub async fn[Env] serve_stdio_io(
               }
               other =>
                 if session.rejection_frame(req_id, other) is Some(frame) {
-                  enqueue_frame(frame, None)
+                  enqueue_inline_frame(frame, None)
                 }
             }
           Other(Some(parsed_json)) =>
@@ -284,11 +301,11 @@ pub async fn[Env] serve_stdio_io(
                     defer (if !handed_off { registry.complete(ticket) })
                     match session.handle_json(env, parsed_json) {
                       Write(frame) => {
-                        handed_off = true
-                        enqueue_frame(
+                        enqueue_inline_frame(
                           frame,
                           Some(() => registry.complete(ticket)),
                         )
+                        handed_off = true
                       }
                       NoOutput => ()
                       Cancel(cid) => {
@@ -298,12 +315,12 @@ pub async fn[Env] serve_stdio_io(
                   }
                   other =>
                     if session.rejection_frame(req_id, other) is Some(frame) {
-                      enqueue_frame(frame, None)
+                      enqueue_inline_frame(frame, None)
                     }
                 }
               None =>
                 match session.handle_json(env, parsed_json) {
-                  Write(frame) => enqueue_frame(frame, None)
+                  Write(frame) => enqueue_inline_frame(frame, None)
                   NoOutput => ()
                   Cancel(cid) => {
                     let _ = registry.cancel(cid)
@@ -312,7 +329,7 @@ pub async fn[Env] serve_stdio_io(
             }
           Other(None) =>
             match session.handle_line(env, line) {
-              Write(frame) => enqueue_frame(frame, None)
+              Write(frame) => enqueue_inline_frame(frame, None)
               NoOutput => ()
               Cancel(cid) => {
                 let _ = registry.cancel(cid)

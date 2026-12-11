@@ -24,6 +24,7 @@ pub async fn[Env] serve_stdio_io(@mcp.StdioSession[Env], Env, &@io.Reader, &@io.
 pub suberror RuntimeError {
   StartupVerifyFailed(Array[@core.VerifyIssue])
   SseStreamClosed
+  StdioOutputBackpressure(queue_cap~ : Int32)
 }
 
 // Types and methods

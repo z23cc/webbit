@@ -4,6 +4,7 @@
 pub suberror RuntimeError {
   StartupVerifyFailed(Array[@wb.VerifyIssue])
   SseStreamClosed
+  StdioOutputBackpressure(queue_cap~ : Int32)
 }
 
 ///|
