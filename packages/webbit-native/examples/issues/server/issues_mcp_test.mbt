@@ -604,13 +604,9 @@ async test "MCP Streamable HTTP: pre-auth Origin 403, pre-verb version 400, 2025
 }
 
 ///|
-async test "Three-transport parity: RouterConfig single RuntimeDeps threads to MCP HTTP and replays identically with STDIO" {
+async test "RouterConfig-only RuntimeDeps threads to mounted /mcp without duplicating McpConfig deps" {
   let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
-  let trace = @wb.MemoryTraceSink::new()
-  let deps = @wb.RuntimeDeps::new(
-    idempotency=store as &@wb.IdempotencyStore,
-    trace=trace as &@wb.TraceSink,
-  )
+  let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
   let (router_only_deps, _) = build_issues_mcp_stack(router_deps=deps)
   let svc = IssueService::new()
 
@@ -621,13 +617,13 @@ async test "Three-transport parity: RouterConfig single RuntimeDeps threads to M
       "/issues",
       Json::object(
         Map([
-          ("title", Json::string("Cross-transport write")),
+          ("title", Json::string("Single-deps write")),
           ("tags", Json::array([Json::string("mcp")])),
         ]),
       ),
       headers=[
         ("authorization", "Bearer editor-tok"),
-        ("idempotency-key", "cross-tx-1"),
+        ("idempotency-key", "single-deps-1"),
       ],
     ),
   )
@@ -654,7 +650,7 @@ async test "Three-transport parity: RouterConfig single RuntimeDeps threads to M
                   "arguments",
                   Json::object(
                     Map([
-                      ("title", Json::string("Cross-transport write")),
+                      ("title", Json::string("Single-deps write")),
                       ("tags", Json::array([Json::string("mcp")])),
                     ]),
                   ),
@@ -662,7 +658,7 @@ async test "Three-transport parity: RouterConfig single RuntimeDeps threads to M
                 (
                   "_meta",
                   Json::object(
-                    Map([("idempotencyKey", Json::string("cross-tx-1"))]),
+                    Map([("idempotencyKey", Json::string("single-deps-1"))]),
                   ),
                 ),
               ]),
@@ -689,139 +685,6 @@ async test "Three-transport parity: RouterConfig single RuntimeDeps threads to M
       }
     _ => abort("expected JSON-RPC response object")
   }
-
-  let (_, mcp_stdio) = build_issues_mcp_stack(router_deps=deps, mcp_deps=deps)
-  let stdio = @wb.StdioSession::new(
-    mcp_stdio,
-    identity=@wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
-      "issues:read", "issues:write",
-    ]),
-  )
-  let stdio_line = Json::object(
-    Map([
-      ("jsonrpc", Json::string("2.0")),
-      ("id", Json::number(3.0)),
-      ("method", Json::string("tools/call")),
-      (
-        "params",
-        Json::object(
-          Map([
-            ("name", Json::string("issues_create")),
-            (
-              "arguments",
-              Json::object(
-                Map([
-                  ("title", Json::string("Cross-transport write")),
-                  ("tags", Json::array([Json::string("mcp")])),
-                ]),
-              ),
-            ),
-            (
-              "_meta",
-              Json::object(
-                Map([("idempotencyKey", Json::string("cross-tx-1"))]),
-              ),
-            ),
-          ]),
-        ),
-      ),
-    ]),
-  ).stringify()
-  match stdio.handle_line(svc, stdio_line) {
-    Write(frame) => {
-      assert_eq(svc.mutations, 1)
-      let decoded = @json.parse(@utf8.decode_lossy(frame))
-      match decoded {
-        Object(root) =>
-          match root.get("result") {
-            Some(Object(res)) => {
-              assert_eq(res.get("isError"), Some(Json::boolean(false)))
-              assert_eq(res.get("structuredContent"), Some(created_http))
-            }
-            _ => abort("expected STDIO result object")
-          }
-        _ => abort("expected JSON-RPC object")
-      }
-    }
-    _ => abort("expected Write frame from STDIO")
-  }
-
-  let mismatch_line = Json::object(
-    Map([
-      ("jsonrpc", Json::string("2.0")),
-      ("id", Json::number(4.0)),
-      ("method", Json::string("tools/call")),
-      (
-        "params",
-        Json::object(
-          Map([
-            ("name", Json::string("issues_create")),
-            (
-              "arguments",
-              Json::object(
-                Map([("title", Json::string("Different title same key"))]),
-              ),
-            ),
-            (
-              "_meta",
-              Json::object(
-                Map([("idempotencyKey", Json::string("cross-tx-1"))]),
-              ),
-            ),
-          ]),
-        ),
-      ),
-    ]),
-  ).stringify()
-  match stdio.handle_line(svc, mismatch_line) {
-    Write(frame) => {
-      let wire = @utf8.decode_lossy(frame)
-      assert_true(wire.contains("\"isError\":true"))
-      assert_true(wire.contains("idempotency.digest_mismatch"))
-    }
-    _ => abort("expected Write frame for digest mismatch")
-  }
-
-  let reader_forbidden = router_only_deps.handle(
-    svc,
-    @wb.HttpRequest::json(
-      Post,
-      "/mcp",
-      Json::object(
-        Map([
-          ("jsonrpc", Json::string("2.0")),
-          ("id", Json::number(5.0)),
-          ("method", Json::string("tools/call")),
-          (
-            "params",
-            Json::object(
-              Map([
-                ("name", Json::string("issues_create")),
-                (
-                  "arguments",
-                  Json::object(
-                    Map([("title", Json::string("Cross-transport write"))]),
-                  ),
-                ),
-                (
-                  "_meta",
-                  Json::object(
-                    Map([("idempotencyKey", Json::string("cross-tx-1"))]),
-                  ),
-                ),
-              ]),
-            ),
-          ),
-        ]),
-      ),
-      headers=[("authorization", "Bearer reader-tok")],
-    ),
-  )
-  assert_eq(reader_forbidden.status, 200)
-  let forb_text = reader_forbidden.body_text().unwrap()
-  assert_true(forb_text.contains("\"isError\":true"))
-  assert_true(forb_text.contains("auth.forbidden"))
-  assert_true(forb_text.contains("issues:write"))
 }
 
 ///|

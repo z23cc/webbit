@@ -93,7 +93,7 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
 
   let before = get_mutations(env)
   let trace_idx_1 = harness.trace.events.length()
-  let http_out = match
+  let http_out : O? = match
     harness.http_call(spec, env, input, headers=http_headers, replay_key~) {
     Ok(status, v) => {
       if status != http_bind.success_status {
@@ -103,12 +103,17 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
           ),
         )
       }
-      v
+      Some(v)
     }
-    EmptyOk(status) =>
-      return Err(
-        TransportError("HTTP call returned empty body with status \{status}"),
-      )
+    EmptyOk(status) => {
+      if status != http_bind.success_status ||
+        (status != 204 && http_bind.verb != Head) {
+        return Err(
+          TransportError("HTTP call returned empty body with status \{status}"),
+        )
+      }
+      None
+    }
     HttpFault(st, fv, _) =>
       return Err(TransportError("HTTP call fault (\{st}): \{fv.code}"))
     RawError(st, body) =>
@@ -143,7 +148,7 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
         ),
       )
   }
-  if mcp_http_out != http_out {
+  if http_out is Some(v) && mcp_http_out != v {
     return Err(
       OutputMismatch("MCP HTTP replay output differed from HTTP output"),
     )
@@ -165,6 +170,7 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
     )
   }
 
+  let expected_out = http_out.unwrap_or(mcp_http_out)
   let trace_idx_3 = harness.trace.events.length()
   let stdio_out = match
     harness.mcp_stdio_call(
@@ -182,9 +188,9 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
         ),
       )
   }
-  if stdio_out != http_out {
+  if stdio_out != expected_out {
     return Err(
-      OutputMismatch("MCP STDIO replay output differed from HTTP output"),
+      OutputMismatch("MCP STDIO replay output differed from expected output"),
     )
   }
   if check_leg_trace(
@@ -201,14 +207,16 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
   if after_stdio != before + 1 {
     return Err(MutationCountMismatch(expected=before + 1, actual=after_stdio))
   }
-  Ok(http_out)
+  Ok(expected_out)
 }
 
 ///|
 /// Verify structured fault / revocation / self-healing parity across HTTP,
 /// Streamable HTTP MCP, and STDIO MCP:
-/// - All three transports return a structured `FaultView` with `code == expected_code`
-///   and identical `retryable` flag.
+/// - `harness.verify(strict=true)` passes (`VerifyFailed` otherwise).
+/// - All three transports return completely equal `FaultView` values (code,
+///   status, retryable, retry_after_ms, hint, pointer, field_errors, suggested_ops)
+///   with `code == expected_code` and HTTP wire status matching `fault.status`.
 /// - `get_mutations(env)` remains completely unchanged across all three calls.
 pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   harness : TestHarness[Env],
@@ -221,11 +229,15 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   replay_key? : String,
   get_mutations~ : (Env) -> Int32,
 ) -> Result[FaultView, ConformanceFailure] {
+  let verify_issues = harness.verify(strict=true)
+  if verify_issues.length() > 0 {
+    return Err(VerifyFailed(verify_issues))
+  }
   let before = get_mutations(env)
 
-  let http_fv = match
+  let (http_status, http_fv) = match
     harness.http_call(spec, env, input, headers=http_headers, replay_key?) {
-    HttpFault(_, fv, _) => fv
+    HttpFault(st, fv, _) => (st, fv)
     Ok(st, _) =>
       return Err(
         FaultMismatch(
@@ -246,6 +258,13 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
     DecodeError(st, msg) =>
       return Err(TransportError("HTTP decode failed (\{st}): \{msg}"))
   }
+  if http_status != http_fv.status {
+    return Err(
+      FaultMismatch(
+        "HTTP wire status \{http_status} != problem status \{http_fv.status}",
+      ),
+    )
+  }
   if http_fv.code != expected_code {
     return Err(
       FaultMismatch(
@@ -257,7 +276,16 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   let mcp_http_fv = match
     harness.mcp_http_call(spec, env, input, headers=http_headers, replay_key?) {
     ToolFault(fv, _) => fv
-    HttpError(_, Some(fv), _) => fv
+    HttpError(st, Some(fv), _) => {
+      if st != fv.status {
+        return Err(
+          FaultMismatch(
+            "MCP HTTP wire status \{st} != problem status \{fv.status}",
+          ),
+        )
+      }
+      fv
+    }
     other =>
       return Err(
         FaultMismatch(
@@ -265,11 +293,10 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
         ),
       )
   }
-  if mcp_http_fv.code != expected_code ||
-    mcp_http_fv.retryable != http_fv.retryable {
+  if mcp_http_fv != http_fv {
     return Err(
       FaultMismatch(
-        "MCP HTTP fault (\{mcp_http_fv.code}, retryable=\{mcp_http_fv.retryable}) != HTTP (\{http_fv.code}, retryable=\{http_fv.retryable})",
+        "MCP HTTP FaultView differed from HTTP FaultView (code='\{mcp_http_fv.code}' vs '\{http_fv.code}', status=\{mcp_http_fv.status} vs \{http_fv.status})",
       ),
     )
   }
@@ -290,10 +317,10 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
         ),
       )
   }
-  if stdio_fv.code != expected_code || stdio_fv.retryable != http_fv.retryable {
+  if stdio_fv != http_fv {
     return Err(
       FaultMismatch(
-        "MCP STDIO fault (\{stdio_fv.code}, retryable=\{stdio_fv.retryable}) != HTTP (\{http_fv.code}, retryable=\{http_fv.retryable})",
+        "MCP STDIO FaultView differed from HTTP FaultView (code='\{stdio_fv.code}' vs '\{http_fv.code}', status=\{stdio_fv.status} vs \{http_fv.status})",
       ),
     )
   }
@@ -337,6 +364,7 @@ fn assert_origin_forbidden(
 fn assert_ping_ok(
   resp : @http.HttpResponse,
   label : String,
+  expected_id : @mcp.JsonRpcId,
 ) -> ConformanceFailure? {
   let body = resp.body_text().unwrap_or("")
   if resp.status != 200 {
@@ -346,30 +374,20 @@ fn assert_ping_ok(
       ),
     )
   }
-  let parsed = try @json.parse(body) catch {
-    _ =>
-      return Some(
-        SecurityViolation("\{label} positive control body is not valid JSON"),
-      )
-  } noraise {
-    v => v
-  }
-  match parsed {
-    Object(m) if m.get("jsonrpc") == Some(Json::string("2.0")) &&
-      m.get("result") is Some(Object(_)) => None
-    _ =>
-      Some(
-        SecurityViolation(
-          "\{label} positive control did not return a valid JSON-RPC ping result",
-        ),
-      )
+  match validate_rpc_result_object(body, expected_id, label) {
+    Ok(_) => None
+    Err(msg) =>
+      Some(SecurityViolation("\{label} positive control invalid: \{msg}"))
   }
 }
 
 ///|
 /// Verify unconditional `Origin` enforcement (`403` + `code == "mcp.origin_forbidden"`)
 /// on `/mcp` across `POST` (valid + invalid credentials) and `GET`, plus positive
-/// controls confirming non-Origin (and optional `allowed_origin`) pings return `200`.
+/// controls confirming non-Origin (and `allowed_origin`) pings return `200`.
+/// When `auth_headers` carries a `Cookie` header, CSRF requires a trusted Origin
+/// so the no-Origin positive control runs anonymously and `allowed_origin` is required
+/// to verify the authenticated Cookie+CSRF path.
 pub async fn[Env] check_mcp_origin_enforced(
   harness : TestHarness[Env],
   env : Env,
@@ -377,10 +395,11 @@ pub async fn[Env] check_mcp_origin_enforced(
   auth_headers~ : Array[(String, String)] = [],
   allowed_origin? : String,
 ) -> ConformanceFailure? {
+  let ping_id : @mcp.JsonRpcId = Int(1L)
   let ping = Json::object(
     Map([
       ("jsonrpc", Json::string("2.0")),
-      ("id", Json::number(1.0)),
+      ("id", ping_id.to_json()),
       ("method", Json::string("ping")),
     ]),
   )
@@ -410,17 +429,48 @@ pub async fn[Env] check_mcp_origin_enforced(
     return Some(f)
   }
 
-  let clean_auth_headers = strip_header(auth_headers, "origin")
-  let no_origin_ok = harness.mcp_http(env, ping, headers=clean_auth_headers)
-  if assert_ping_ok(no_origin_ok, "POST /mcp without Origin") is Some(f) {
-    return Some(f)
-  }
-
-  if allowed_origin is Some(good_origin) {
-    let allowed_headers = replace_header(auth_headers, "origin", good_origin)
-    let allowed_ok = harness.mcp_http(env, ping, headers=allowed_headers)
-    if assert_ping_ok(allowed_ok, "POST /mcp with allowed Origin") is Some(f) {
+  if has_header(auth_headers, "cookie") {
+    let no_origin_anon = harness.mcp_http(env, ping)
+    if assert_ping_ok(
+        no_origin_anon, "POST /mcp without Origin (anon)", ping_id,
+      )
+      is Some(f) {
       return Some(f)
+    }
+    match allowed_origin {
+      Some(good_origin) => {
+        let allowed_headers = replace_header(
+          auth_headers, "origin", good_origin,
+        )
+        let allowed_ok = harness.mcp_http(env, ping, headers=allowed_headers)
+        if assert_ping_ok(
+            allowed_ok, "POST /mcp with allowed Origin + Cookie", ping_id,
+          )
+          is Some(f) {
+          return Some(f)
+        }
+      }
+      None =>
+        return Some(
+          SecurityViolation(
+            "cookie-authenticated check_mcp_origin_enforced requires allowed_origin for positive control",
+          ),
+        )
+    }
+  } else {
+    let clean_auth_headers = strip_header(auth_headers, "origin")
+    let no_origin_ok = harness.mcp_http(env, ping, headers=clean_auth_headers)
+    if assert_ping_ok(no_origin_ok, "POST /mcp without Origin", ping_id)
+      is Some(f) {
+      return Some(f)
+    }
+    if allowed_origin is Some(good_origin) {
+      let allowed_headers = replace_header(auth_headers, "origin", good_origin)
+      let allowed_ok = harness.mcp_http(env, ping, headers=allowed_headers)
+      if assert_ping_ok(allowed_ok, "POST /mcp with allowed Origin", ping_id)
+        is Some(f) {
+        return Some(f)
+      }
     }
   }
   None
@@ -495,13 +545,17 @@ pub async fn[Env] check_discovery_privacy(
   hidden_name~ : String,
   public_name? : String,
 ) -> ConformanceFailure? {
-  let hidden_meta = find_op_meta(harness.app, hidden_name)
-  let hidden_mcp_name = match hidden_meta {
-    Some(m) =>
-      match m.mcp {
-        Some(mb) => mb.resolved_name(m.name)
-        None => hidden_name
-      }
+  let hidden_meta = match find_op_meta(harness.app, hidden_name) {
+    Some(m) => m
+    None =>
+      return Some(
+        PrivacyLeak(
+          "hidden_name '\{hidden_name}' is not a registered operation",
+        ),
+      )
+  }
+  let hidden_mcp_name = match hidden_meta.mcp {
+    Some(mb) => mb.resolved_name(hidden_meta.name)
     None => hidden_name
   }
 
@@ -511,7 +565,17 @@ pub async fn[Env] check_discovery_privacy(
       TransportError("anonymous GET /llms.txt returned \{llms.status}"),
     )
   }
-  let llms_names = extract_llms_op_names(llms.body_text().unwrap_or(""))
+  let llms_text = llms.body_text().unwrap_or("")
+  if !llms_text.has_prefix("# ") ||
+    !llms_text.contains("## Discovery Endpoints\n") ||
+    !llms_text.contains("## Operations\n") {
+    return Some(
+      TransportError(
+        "anonymous GET /llms.txt did not return a valid Webbit /llms.txt document",
+      ),
+    )
+  }
+  let llms_names = extract_llms_op_names(llms_text)
   if llms_names.contains(hidden_name) {
     return Some(PrivacyLeak("anonymous /llms.txt leaked '\{hidden_name}'"))
   }
@@ -531,12 +595,13 @@ pub async fn[Env] check_discovery_privacy(
     return Some(PrivacyLeak("anonymous /openapi.json leaked '\{hidden_name}'"))
   }
 
+  let list_id : @mcp.JsonRpcId = Int(1L)
   let tools_resp = harness.mcp_http(
     env,
     Json::object(
       Map([
         ("jsonrpc", Json::string("2.0")),
-        ("id", Json::number(1.0)),
+        ("id", list_id.to_json()),
         ("method", Json::string("tools/list")),
       ]),
     ),
@@ -547,7 +612,7 @@ pub async fn[Env] check_discovery_privacy(
     )
   }
   let mcp_names_arr = match
-    extract_tools_list_names(tools_resp.body_text().unwrap_or("")) {
+    extract_tools_list_names(tools_resp.body_text().unwrap_or(""), list_id) {
     Ok(names) => names
     Err(msg) => return Some(TransportError(msg))
   }
@@ -557,12 +622,13 @@ pub async fn[Env] check_discovery_privacy(
   }
 
   if mcp_names.contains("webbit_describe_op") {
+    let desc_id : @mcp.JsonRpcId = Int(2L)
     let desc_resp = harness.mcp_http(
       env,
       Json::object(
         Map([
           ("jsonrpc", Json::string("2.0")),
-          ("id", Json::number(2.0)),
+          ("id", desc_id.to_json()),
           ("method", Json::string("tools/call")),
           (
             "params",
@@ -583,16 +649,23 @@ pub async fn[Env] check_discovery_privacy(
         ),
       )
     }
-    let desc_text = desc_resp.body_text().unwrap_or("")
-    let parsed_desc = try @json.parse(desc_text) catch {
-      _ =>
-        return Some(TransportError("webbit_describe_op body is not valid JSON"))
-    } noraise {
-      v => v
+    let desc_res = match
+      validate_rpc_result_object(
+        desc_resp.body_text().unwrap_or(""),
+        desc_id,
+        "webbit_describe_op",
+      ) {
+      Ok(r) => r
+      Err(msg) => return Some(TransportError(msg))
     }
-    if parsed_desc is Object(root) &&
-      root.get("result") is Some(Object(res)) &&
-      res.get("structuredContent") is Some(Object(sc)) &&
+    match desc_res.get("isError") {
+      None | Some(False) => ()
+      _ =>
+        return Some(
+          TransportError("anonymous webbit_describe_op returned isError"),
+        )
+    }
+    if desc_res.get("structuredContent") is Some(Object(sc)) &&
       sc.get("operations") is Some(Array(ops)) {
       for op_j in ops {
         if op_j is Object(om) {
@@ -601,6 +674,18 @@ pub async fn[Env] check_discovery_privacy(
           }
           if om.get("tool_name") is Some(String(tn)) {
             mcp_names.insert(tn)
+          }
+          if om.get("fault_catalog") is Some(Array(faults)) {
+            for f_j in faults {
+              if f_j is Object(fm) &&
+                fm.get("suggested_ops") is Some(Array(sops)) {
+                for s_j in sops {
+                  if s_j is String(sn) {
+                    mcp_names.insert(sn)
+                  }
+                }
+              }
+            }
           }
         }
       }

@@ -158,7 +158,7 @@ test "decode_mcp_rpc_response enforces JSON-RPC correlation and handles non-obje
 }
 
 ///|
-test "FaultView round-trips RFC 9457 Fault::to_json losslessly" {
+test "FaultView::from_json round-trips RFC 9457 Fault::to_json and fails closed on malformed fields" {
   let fault = @spec.Fault::conflict(
     code="title_taken",
     message="title already exists",
@@ -169,4 +169,103 @@ test "FaultView round-trips RFC 9457 Fault::to_json losslessly" {
   )
   let fv = FaultView::from_json(fault.to_json()).unwrap()
   assert_eq(fv, FaultView::from_fault(fault))
+
+  let missing_retryable = Json::object(
+    Map([("code", Json::string("x")), ("status", Json::number(400.0))]),
+  )
+  assert_eq(FaultView::from_json(missing_retryable), None)
+
+  let bad_suggested = Json::object(
+    Map([
+      ("code", Json::string("x")),
+      ("status", Json::number(400.0)),
+      ("retryable", Json::boolean(false)),
+      ("suggested_ops", Json::array([Json::number(1.0)])),
+    ]),
+  )
+  assert_eq(FaultView::from_json(bad_suggested), None)
+
+  let bad_field_errs = Json::object(
+    Map([
+      ("code", Json::string("x")),
+      ("status", Json::number(422.0)),
+      ("retryable", Json::boolean(false)),
+      (
+        "field_errors",
+        Json::array([Json::object(Map([("pointer", Json::string("/a"))]))]),
+      ),
+    ]),
+  )
+  assert_eq(FaultView::from_json(bad_field_errs), None)
+
+  let bad_status = Json::object(
+    Map([
+      ("code", Json::string("x")),
+      ("status", Json::number(400.5)),
+      ("retryable", Json::boolean(false)),
+    ]),
+  )
+  assert_eq(FaultView::from_json(bad_status), None)
+}
+
+///|
+test "decode_mcp_rpc_response rejects non-bool isError and mismatched _meta.webbit_fault vs text" {
+  let str_schema = @schema.string()
+  let string_is_error = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\\\"hi\\\"\"}],\"structuredContent\":{\"value\":\"hi\"},\"isError\":\"true\"}}"
+  assert_true(
+    decode_mcp_rpc_response(string_is_error, Int(1L), str_schema)
+    is DecodeError(_),
+  )
+
+  let missing_meta = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"code\\\":\\\"x\\\",\\\"status\\\":400,\\\"retryable\\\":false}\"}],\"isError\":true}}"
+  assert_true(
+    decode_mcp_rpc_response(missing_meta, Int(1L), str_schema) is DecodeError(_),
+  )
+
+  let mismatched_fault = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"code\\\":\\\"a\\\",\\\"status\\\":400,\\\"retryable\\\":false}\"}],\"isError\":true,\"_meta\":{\"webbit_fault\":{\"code\":\"b\",\"status\":400,\"retryable\":false}}}}"
+  assert_true(
+    decode_mcp_rpc_response(mismatched_fault, Int(1L), str_schema)
+    is DecodeError(_),
+  )
+
+  let both_result_and_error = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]},\"error\":{\"code\":-32600,\"message\":\"bad\"}}"
+  assert_true(
+    extract_tools_list_names(both_result_and_error, Int(1L)) is Err(_),
+  )
+  let wrong_list_id = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"
+  assert_true(extract_tools_list_names(wrong_list_id, Int(1L)) is Err(_))
+}
+
+///|
+#derive(Debug, Eq)
+struct DefaultEmptyTagsQuery {
+  tags : Array[String]
+  limit : Int32
+}
+
+///|
+test "build_http_request allows invalid GET input when omitted empty array preserves validation errors" {
+  let spec : @spec.OpSpec[DefaultEmptyTagsQuery, Unit, @core.PolicyError] = @spec.OpSpec::new(
+    name="list_filtered",
+    toolset="items",
+    summary="List items",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@schema.object(b => {
+      let tags = b.req_default("tags", @schema.array(@schema.string()), [], s => {
+        s.tags
+      })
+      let limit = b.req_default("limit", @schema.int(min=1, max=50), 20, s => {
+        s.limit
+      })
+      r => { tags: r.get(tags), limit: r.get(limit), }
+    }),
+    output=@schema.empty_object(),
+    http=@spec.HttpBind::new(Get, "/filtered"),
+  )
+  let req = match build_http_request(spec, { tags: [], limit: 0, }) {
+    Ok(r) => r
+    Err(e) => abort(e)
+  }
+  assert_eq(req.query, [("limit", "0")])
 }

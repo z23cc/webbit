@@ -28,48 +28,81 @@ pub fn FaultView::from_fault(f : @spec.Fault) -> FaultView {
 }
 
 ///|
+fn json_exact_int32(v : Json) -> Int32? {
+  match v {
+    Number(n, ..) =>
+      if n.trunc() == n && n >= -2147483648.0 && n <= 2147483647.0 {
+        Some(n.to_int())
+      } else {
+        None
+      }
+    _ => None
+  }
+}
+
+///|
 pub fn FaultView::from_json(raw : Json) -> FaultView? {
   guard raw is Object(m) else { return None }
   guard m.get("code") is Some(String(code)) else { return None }
   let status = match m.get("status") {
-    Some(Number(n, ..)) => n.to_int()
-    _ => return None
+    Some(v) =>
+      match json_exact_int32(v) {
+        Some(st) if st >= 100 && st <= 599 => st
+        _ => return None
+      }
+    None => return None
   }
   let retryable = match m.get("retryable") {
     Some(True) => true
     Some(False) => false
-    _ => false
+    _ => return None
   }
   let retry_after_ms = match m.get("retry_after_ms") {
-    Some(Number(n, ..)) => Some(n.to_int())
-    _ => None
+    None => None
+    Some(v) =>
+      match json_exact_int32(v) {
+        Some(ms) => Some(ms)
+        None => return None
+      }
   }
   let hint = match m.get("hint") {
+    None => None
     Some(String(s)) => Some(s)
-    _ => None
+    Some(_) => return None
   }
   let pointer = match m.get("pointer") {
+    None => None
     Some(String(s)) => Some(s)
-    _ => None
+    Some(_) => return None
   }
   let field_errors : Array[@schema.FieldError] = []
-  if m.get("field_errors") is Some(Array(items)) {
-    for item in items {
-      if item is Object(fm) &&
-        fm.get("pointer") is Some(String(p)) &&
-        fm.get("code") is Some(String(c)) &&
-        fm.get("message") is Some(String(msg)) {
-        field_errors.push({ pointer: p, code: c, message: msg, })
+  match m.get("field_errors") {
+    None => ()
+    Some(Array(items)) =>
+      for item in items {
+        if item is Object(fm) &&
+          fm.get("pointer") is Some(String(p)) &&
+          fm.get("code") is Some(String(c)) &&
+          fm.get("message") is Some(String(msg)) {
+          field_errors.push({ pointer: p, code: c, message: msg, })
+        } else {
+          return None
+        }
       }
-    }
+    Some(_) => return None
   }
   let suggested_ops : Array[String] = []
-  if m.get("suggested_ops") is Some(Array(ops)) {
-    for op in ops {
-      if op is String(s) {
-        suggested_ops.push(s)
+  match m.get("suggested_ops") {
+    None => ()
+    Some(Array(ops)) =>
+      for op in ops {
+        if op is String(s) {
+          suggested_ops.push(s)
+        } else {
+          return None
+        }
       }
-    }
+    Some(_) => return None
   }
   Some({
     code,
@@ -379,6 +412,16 @@ fn replace_header(
 }
 
 ///|
+fn has_header(headers : Array[(String, String)], lower_name : String) -> Bool {
+  for pair in headers {
+    if pair.0.to_lower() == lower_name {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn strip_header(
   headers : Array[(String, String)],
   lower_name : String,
@@ -523,18 +566,29 @@ pub fn[I, O, E] build_http_request(
       }
     }
     if omitted_keys.length() > 0 {
-      match spec.input.decode(Json::object(reconstructed)) {
-        Ok(decoded_omitted) =>
+      match
+        (
+          spec.input.decode(Json::object(reconstructed)),
+          spec.input.decode(encoded),
+        ) {
+        (Ok(decoded_omitted), Ok(_)) =>
           if spec.input.encode(decoded_omitted) != encoded {
             let names = omitted_keys.join(", ")
             return Err(
               "query parameters [\{names}] on '\{spec.name}' cannot be represented losslessly in URL query strings",
             )
           }
-        Err(_) => {
+        (Err(errs_omitted), Err(errs_encoded)) =>
+          if errs_omitted != errs_encoded {
+            let names = omitted_keys.join(", ")
+            return Err(
+              "query parameters [\{names}] on '\{spec.name}' alter validation errors when omitted from URL query strings",
+            )
+          }
+        _ => {
           let names = omitted_keys.join(", ")
           return Err(
-            "query parameters [\{names}] on '\{spec.name}' cannot be omitted without failing validation",
+            "query parameters [\{names}] on '\{spec.name}' cannot be omitted without altering validation outcome",
           )
         }
       }
@@ -585,6 +639,17 @@ pub async fn[Env, I, O, E] TestHarness::http_call(
   let req = match build_http_request(spec, input, headers~, replay_key?) {
     Ok(r) => r
     Err(msg) => return BuildError(msg)
+  }
+  match self.router.resolve_op_name(req.verb, req.path) {
+    Some(resolved) if resolved == spec.name => ()
+    Some(other) =>
+      return BuildError(
+        "HTTP path '\{req.path}' for '\{spec.name}' is shadowed by operation '\{other}'",
+      )
+    None =>
+      return BuildError(
+        "HTTP path '\{req.path}' for '\{spec.name}' does not route to '\{spec.name}' (shadowed by a reserved mount, RawRoute, or unregistered)",
+      )
   }
   let resp = self.router.handle(env, req)
   let body_str = resp.body_text().unwrap_or("")
@@ -728,19 +793,34 @@ fn[O] decode_mcp_rpc_response(
     _ => return DecodeError("MCP tool result missing non-empty content array")
   }
 
-  if res.get("isError") == Some(Json::boolean(true)) {
-    let raw_fault : Json = if res.get("_meta") is Some(Object(mm)) &&
-      mm.get("webbit_fault") is Some(f) {
-      f
-    } else {
-      try @json.parse(text_payload) catch {
-        _ => Json::object(res)
-      } noraise {
-        v => v
-      }
+  let is_error = match res.get("isError") {
+    None => false
+    Some(True) => true
+    Some(False) => false
+    Some(_) => return DecodeError("MCP tool result isError must be a boolean")
+  }
+  if is_error {
+    let meta_fault = match res.get("_meta") {
+      Some(Object(mm)) =>
+        match mm.get("webbit_fault") {
+          Some(f) => f
+          None =>
+            return DecodeError("MCP isError result missing _meta.webbit_fault")
+        }
+      _ => return DecodeError("MCP isError result missing _meta object")
     }
-    return match FaultView::from_json(raw_fault) {
-      Some(fv) => ToolFault(fv, raw_fault)
+    let text_fault = try @json.parse(text_payload) catch {
+      _ => return DecodeError("MCP isError content[0].text is not valid JSON")
+    } noraise {
+      v => v
+    }
+    if text_fault != meta_fault {
+      return DecodeError(
+        "MCP isError content[0].text did not match _meta.webbit_fault",
+      )
+    }
+    return match FaultView::from_json(meta_fault) {
+      Some(fv) => ToolFault(fv, meta_fault)
       None => DecodeError("MCP isError result did not carry a valid Fault JSON")
     }
   }
@@ -766,20 +846,43 @@ fn[O] decode_mcp_rpc_response(
 }
 
 ///|
-fn extract_tools_list_names(raw_json : String) -> Result[Array[String], String] {
+fn validate_rpc_result_object(
+  raw_json : String,
+  expected_id : @mcp.JsonRpcId,
+  label : String,
+) -> Result[Map[String, Json], String] {
   let parsed = try @json.parse(raw_json) catch {
-    _ => return Err("tools/list response is not valid JSON")
+    _ => return Err("\{label} response is not valid JSON")
   } noraise {
     v => v
   }
   guard parsed is Object(root) else {
-    return Err("tools/list response is not a JSON object")
+    return Err("\{label} response is not a JSON object")
   }
   if root.get("jsonrpc") != Some(Json::string("2.0")) {
-    return Err("tools/list response missing jsonrpc:'2.0'")
+    return Err("\{label} response missing jsonrpc:'2.0'")
+  }
+  if root.get("id") != Some(expected_id.to_json()) {
+    return Err("\{label} response id did not match sent request id")
+  }
+  if root.contains("error") {
+    return Err("\{label} response unexpectedly contains an error member")
   }
   guard root.get("result") is Some(Object(res)) else {
-    return Err("tools/list response missing result object")
+    return Err("\{label} response missing result object")
+  }
+  Ok(res)
+}
+
+///|
+fn extract_tools_list_names(
+  raw_json : String,
+  expected_id : @mcp.JsonRpcId,
+) -> Result[Array[String], String] {
+  let res = match
+    validate_rpc_result_object(raw_json, expected_id, "tools/list") {
+    Ok(r) => r
+    Err(msg) => return Err(msg)
   }
   guard res.get("tools") is Some(Array(tools)) else {
     return Err("tools/list result missing tools array")
@@ -899,7 +1002,7 @@ pub async fn[Env, I, O, E] TestHarness::mcp_http_call(
         list_text,
       )
     }
-    match extract_tools_list_names(list_text) {
+    match extract_tools_list_names(list_text, Str("tk-list")) {
       Ok(names) => use_progressive = names.contains("webbit_call_op")
       Err(msg) => return DecodeError(msg)
     }
@@ -955,7 +1058,7 @@ pub async fn[Env, I, O, E] TestHarness::mcp_stdio_call(
     )
     match session.handle_json(env, list_req) {
       Write(frame) =>
-        match extract_tools_list_names(@utf8.decode_lossy(frame)) {
+        match extract_tools_list_names(@utf8.decode_lossy(frame), Int(0L)) {
           Ok(names) => use_progressive = names.contains("webbit_call_op")
           Err(msg) => return DecodeError(msg)
         }

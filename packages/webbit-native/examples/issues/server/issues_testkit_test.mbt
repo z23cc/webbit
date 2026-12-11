@@ -1,5 +1,20 @@
 ///|
-async test "testkit: three-transport replay, revocation, error self-healing, VirtualClock TTL, SSE drain_body_into, and security/privacy suites" {
+fn describe_conformance_failure(f : @tk.ConformanceFailure) -> String {
+  match f {
+    VerifyFailed(issues) => "VerifyFailed(\{issues.length()} issues)"
+    TransportError(msg) => "TransportError(\{msg})"
+    OutputMismatch(msg) => "OutputMismatch(\{msg})"
+    FaultMismatch(msg) => "FaultMismatch(\{msg})"
+    TraceMismatch(msg) => "TraceMismatch(\{msg})"
+    MutationCountMismatch(expected~, actual~) =>
+      "MutationCountMismatch(expected=\{expected}, actual=\{actual})"
+    SecurityViolation(msg) => "SecurityViolation(\{msg})"
+    PrivacyLeak(msg) => "PrivacyLeak(\{msg})"
+  }
+}
+
+///|
+async test "testkit: three-transport replay, same-subject revocation, error self-healing, VirtualClock TTL, SSE drain_body_into, and security/privacy suites" {
   let harness = @tk.TestHarness::new(
     build_issues_app(),
     authenticator=DemoAuth::{ } as &@wb.Authenticator,
@@ -28,6 +43,25 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
     None,
   )
   assert_eq(
+    @tk.check_mcp_origin_enforced(
+      harness,
+      svc,
+      auth_headers=[
+        ("cookie", "sid=editor-cookie"),
+        ("x-csrf-token", "csrf-tok-1"),
+      ],
+      allowed_origin="https://app.example.com",
+    ),
+    None,
+  )
+  assert_true(
+    @tk.check_mcp_origin_enforced(harness, svc, auth_headers=[
+      ("cookie", "sid=editor-cookie"),
+      ("x-csrf-token", "csrf-tok-1"),
+    ])
+    is Some(SecurityViolation(_)),
+  )
+  assert_eq(
     @tk.check_discovery_privacy(
       harness,
       svc,
@@ -45,13 +79,19 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
     )
     is Some(PrivacyLeak(_)),
   )
+  assert_true(
+    @tk.check_discovery_privacy(harness, svc, hidden_name="nonexistent_op")
+    is Some(PrivacyLeak(_)),
+  )
 
   let editor_id = @wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
     "issues:read", "issues:write",
   ])
-  let reader_id = @wb.Identity::new(subject="agent-bob", tenant="acme", scopes=[
-    "issues:read",
-  ])
+  let revoked_alice_id = @wb.Identity::new(
+    subject="agent-alice",
+    tenant="acme",
+    scopes=["issues:read"],
+  )
   let editor_principal = @wb.Principal::from_bearer(editor_id)
   let created = match
     @tk.check_three_transport_replay_parity(
@@ -65,7 +105,8 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
       get_mutations=s => s.mutations,
     ) {
     Ok(v) => v
-    Err(_) => abort("three-transport parity failed")
+    Err(f) =>
+      abort("three-transport parity failed: \{describe_conformance_failure(f)}")
   }
   assert_eq(created.title, "Testkit parity issue")
   assert_eq(svc.mutations, 1)
@@ -76,14 +117,40 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
       @api.create_issue_spec(),
       svc,
       { title: "Testkit parity issue", tags: ["testkit"], audit_token: None, },
-      http_headers=[("authorization", "Bearer reader-tok")],
-      stdio_identity=reader_id,
+      http_headers=[("authorization", "Bearer editor-revoked-tok")],
+      stdio_identity=revoked_alice_id,
       expected_code="auth.forbidden",
       replay_key="tk-parity-1",
       get_mutations=s => s.mutations,
     ) {
     Ok(fv) => assert_eq(fv.status, 403)
-    Err(_) => abort("expected three-transport revocation parity")
+    Err(f) =>
+      abort(
+        "expected same-subject revocation parity: \{describe_conformance_failure(f)}",
+      )
+  }
+
+  match
+    @tk.check_three_transport_fault_parity(
+      harness,
+      @api.create_issue_spec(),
+      svc,
+      {
+        title: "Different title same key",
+        tags: ["testkit"],
+        audit_token: None,
+      },
+      http_headers=[("authorization", "Bearer editor-tok")],
+      stdio_identity=editor_id,
+      expected_code="idempotency.digest_mismatch",
+      replay_key="tk-parity-1",
+      get_mutations=s => s.mutations,
+    ) {
+    Ok(fv) => assert_eq(fv.status, 409)
+    Err(f) =>
+      abort(
+        "expected digest mismatch parity: \{describe_conformance_failure(f)}",
+      )
   }
 
   match
@@ -101,7 +168,31 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
       assert_eq(fv.status, 422)
       assert_true(fv.field_errors.any(fe => fe.pointer == "/title"))
     }
-    Err(_) => abort("expected three-transport validation error parity")
+    Err(f) =>
+      abort(
+        "expected POST validation error parity: \{describe_conformance_failure(f)}",
+      )
+  }
+
+  match
+    @tk.check_three_transport_fault_parity(
+      harness,
+      @api.list_issues_spec(),
+      svc,
+      { status: None, tags: [], limit: 0, },
+      http_headers=[("authorization", "Bearer editor-tok")],
+      stdio_identity=editor_id,
+      expected_code="input.invalid",
+      get_mutations=s => s.mutations,
+    ) {
+    Ok(fv) => {
+      assert_eq(fv.status, 422)
+      assert_true(fv.field_errors.any(fe => fe.pointer == "/limit"))
+    }
+    Err(f) =>
+      abort(
+        "expected GET query validation error parity: \{describe_conformance_failure(f)}",
+      )
   }
 
   match
@@ -119,8 +210,12 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
       assert_eq(fv.status, 409)
       assert_eq(fv.pointer, Some("/title"))
       assert_true(fv.hint is Some(_))
+      assert_eq(fv.suggested_ops, ["issues_list"])
     }
-    Err(_) => abort("expected three-transport domain conflict parity")
+    Err(f) =>
+      abort(
+        "expected domain conflict parity: \{describe_conformance_failure(f)}",
+      )
   }
 
   harness.clock.advance(150L)
@@ -176,7 +271,13 @@ async test "testkit: three-transport replay, revocation, error self-healing, Vir
 }
 
 ///|
-async test "testkit: Progressive exposure parity, non-object output decoding, explicit HEAD EmptyOk, and VerifyFailed guard" {
+#derive(Debug, Eq)
+struct IdOnlyIn {
+  id : String
+}
+
+///|
+async test "testkit: Progressive parity, non-object & 204 DELETE parity, shadowed route BuildError, and VerifyFailed guards" {
   let prog_harness = @tk.TestHarness::new(
     build_issues_app(),
     authenticator=DemoAuth::{ } as &@wb.Authenticator,
@@ -213,11 +314,17 @@ async test "testkit: Progressive exposure parity, non-object output decoding, ex
       assert_eq(v.title, "Progressive replay")
       assert_eq(svc.mutations, 1)
     }
-    Err(_) =>
-      abort("expected Progressive three-transport replay parity to pass")
+    Err(f) =>
+      abort(
+        "expected Progressive replay parity: \{describe_conformance_failure(f)}",
+      )
   }
 
-  let scalar_app : @wb.App[Ref[Int32]] = @wb.App::new()
+  let extra_app : @wb.App[Ref[Int32]] = @wb.App::new()
+  let id_schema : @wb.Schema[IdOnlyIn] = @wb.object(b => {
+    let id = b.req("id", @wb.string(min_len=1), s => s.id)
+    r => { id: r.get(id), }
+  })
   let echo_arr_spec : @wb.OpSpec[Unit, Array[String], @wb.PolicyError] = @wb.OpSpec::new(
     name="echo_arr",
     toolset="demo",
@@ -230,6 +337,43 @@ async test "testkit: Progressive exposure parity, non-object output decoding, ex
     output_samples=[["a", "b"]],
     http=@wb.HttpBind::new(Post, "/echo-arr", success_status=201),
     mcp=@wb.McpBind::default(),
+  )
+  let delete_204_spec : @wb.OpSpec[IdOnlyIn, Unit, @wb.PolicyError] = @wb.OpSpec::new(
+    name="delete_204",
+    toolset="demo",
+    summary="Deletes a resource with HTTP 204 No Content",
+    effect=Destructive,
+    idempotent=true,
+    input=id_schema,
+    output=@wb.empty_object(),
+    input_samples=[{ id: "r1", }],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Delete, "/res/{id}", success_status=204),
+    mcp=@wb.McpBind::default(),
+  )
+  let by_id_spec : @wb.OpSpec[IdOnlyIn, String, @wb.PolicyError] = @wb.OpSpec::new(
+    name="get_by_id",
+    toolset="demo",
+    summary="Dynamic path route",
+    effect=ReadOnly,
+    idempotent=true,
+    input=id_schema,
+    output=@wb.string(),
+    input_samples=[{ id: "item-1", }],
+    output_samples=["item-1"],
+    http=@wb.HttpBind::new(Get, "/items/{id}"),
+  )
+  let static_echo_spec : @wb.OpSpec[Unit, String, @wb.PolicyError] = @wb.OpSpec::new(
+    name="get_items_echo",
+    toolset="demo",
+    summary="More specific static sibling route",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=@wb.string(),
+    input_samples=[()],
+    output_samples=["static"],
+    http=@wb.HttpBind::new(Get, "/items/echo"),
   )
   let head_spec : @wb.OpSpec[Unit, Unit, @wb.PolicyError] = @wb.OpSpec::new(
     name="probe_head",
@@ -247,26 +391,46 @@ async test "testkit: Progressive exposure parity, non-object output decoding, ex
     scopes=["issues:write"],
     grant=(c, _) => c,
   )
-  scalar_app.add(
+  extra_app.add(
     @wb.bind(echo_arr_spec, auth_policy, (counter, _) => {
       counter.val += 1
       ["a", "b"]
     }),
   )
-  scalar_app.add(@wb.bind(head_spec, @wb.Policy::public_unit(), (_, _) => ()))
+  extra_app.add(
+    @wb.bind(delete_204_spec, auth_policy, (counter, _) => counter.val += 1),
+  )
+  extra_app.add(
+    @wb.bind(by_id_spec, @wb.Policy::public_unit(), (_, inp) => inp.id),
+  )
+  extra_app.add(
+    @wb.bind(static_echo_spec, @wb.Policy::public_unit(), (_, _) => "static"),
+  )
+  extra_app.add(@wb.bind(head_spec, @wb.Policy::public_unit(), (_, _) => ()))
 
-  let scalar_harness = @tk.TestHarness::new(
-    scalar_app,
+  let extra_harness = @tk.TestHarness::new(
+    extra_app,
     authenticator=DemoAuth::{ } as &@wb.Authenticator,
   )
   let counter : Ref[Int32] = { val: 0, }
-  match scalar_harness.http_call(head_spec, counter, ()) {
+  match extra_harness.http_call(head_spec, counter, ()) {
     EmptyOk(200) => ()
     _ => abort("expected EmptyOk(200) for explicit HEAD op")
   }
+  match extra_harness.http_call(by_id_spec, counter, { id: "echo", }) {
+    BuildError(_) => ()
+    _ =>
+      abort(
+        "expected BuildError when path param hits a more-specific static route",
+      )
+  }
+  match extra_harness.http_call(by_id_spec, counter, { id: "item-1", }) {
+    Ok(200, "item-1") => ()
+    _ => abort("expected non-shadowed dynamic route call to succeed")
+  }
   match
     @tk.check_three_transport_replay_parity(
-      scalar_harness,
+      extra_harness,
       echo_arr_spec,
       counter,
       (),
@@ -279,13 +443,33 @@ async test "testkit: Progressive exposure parity, non-object output decoding, ex
       assert_eq(arr, ["a", "b"])
       assert_eq(counter.val, 1)
     }
-    Err(_) => abort("expected non-object array output parity to pass")
+    Err(f) =>
+      abort(
+        "expected non-object array output parity: \{describe_conformance_failure(f)}",
+      )
   }
-
-  scalar_app.add(@wb.bind(head_spec, @wb.Policy::public_unit(), (_, _) => ()))
   match
     @tk.check_three_transport_replay_parity(
-      scalar_harness,
+      extra_harness,
+      delete_204_spec,
+      counter,
+      { id: "r1", },
+      http_headers=[("authorization", "Bearer editor-tok")],
+      stdio_identity=editor_id,
+      replay_key="del-204-rk-1",
+      get_mutations=c => c.val,
+    ) {
+    Ok(_) => assert_eq(counter.val, 2)
+    Err(f) =>
+      abort(
+        "expected 204 DELETE replay parity: \{describe_conformance_failure(f)}",
+      )
+  }
+
+  extra_app.add(@wb.bind(head_spec, @wb.Policy::public_unit(), (_, _) => ()))
+  match
+    @tk.check_three_transport_replay_parity(
+      extra_harness,
       echo_arr_spec,
       counter,
       (),
@@ -295,6 +479,22 @@ async test "testkit: Progressive exposure parity, non-object output decoding, ex
       get_mutations=c => c.val,
     ) {
     Err(VerifyFailed(issues)) => assert_true(issues.length() > 0)
-    _ => abort("expected VerifyFailed when app fails strict verify")
+    _ => abort("expected VerifyFailed on replay parity when app fails verify")
+  }
+  match
+    @tk.check_three_transport_fault_parity(
+      extra_harness,
+      echo_arr_spec,
+      counter,
+      (),
+      http_headers=[("authorization", "Bearer reader-tok")],
+      stdio_identity=@wb.Identity::new(subject="agent-bob", tenant="acme", scopes=[
+        "issues:read",
+      ]),
+      expected_code="auth.forbidden",
+      get_mutations=c => c.val,
+    ) {
+    Err(VerifyFailed(issues)) => assert_true(issues.length() > 0)
+    _ => abort("expected VerifyFailed on fault parity when app fails verify")
   }
 }

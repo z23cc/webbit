@@ -96,6 +96,7 @@ pub struct Router[Env] {
 pub async fn[Env] Router::handle(Self[Env], Env, HttpRequest) -> HttpResponse
 pub fn[Env] Router::new(@core.App[Env], authenticator? : &@core.Authenticator, config? : RouterConfig[Env]) -> Self[Env]
 pub fn[Env] Router::raw_route(Self[Env], RawRoute[Env]) -> Unit
+pub fn[Env] Router::resolve_op_name(Self[Env], @spec.HttpMethod, String) -> String?
 pub fn[Env] Router::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
 
 pub struct RouterConfig[Env] {

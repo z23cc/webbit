@@ -412,6 +412,91 @@ async fn[Env] Router::authenticate_for_mcp(
 }
 
 ///|
+fn[Env] Router::match_route(
+  self : Router[Env],
+  verb : @spec.HttpMethod,
+  actual_segments : Array[String],
+) -> (MatchedTarget[Env]?, Array[@spec.HttpMethod]) {
+  let allowed_methods : Array[@spec.HttpMethod] = []
+  let add_allowed = fn(m : @spec.HttpMethod) {
+    if !allowed_methods.contains(m) {
+      allowed_methods.push(m)
+    }
+  }
+
+  let mut best_match : (MatchedTarget[Env], Int32, Bool)? = None
+  let consider = fn(
+    candidate : MatchedTarget[Env],
+    score : Int32,
+    is_explicit : Bool,
+  ) {
+    match best_match {
+      Some((_, prev_score, prev_explicit)) =>
+        if score > prev_score ||
+          (score == prev_score && is_explicit && !prev_explicit) {
+          best_match = Some((candidate, score, is_explicit))
+        }
+      None => best_match = Some((candidate, score, is_explicit))
+    }
+  }
+
+  for entry in self.compile_live_ops() {
+    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+      add_allowed(entry.bind.verb)
+      if entry.bind.verb == Get {
+        add_allowed(Head)
+      }
+      if entry.bind.verb == verb {
+        consider(MatchedOp(entry, params), score, true)
+      } else if verb == Head && entry.bind.verb == Get {
+        consider(MatchedOp(entry, params), score, false)
+      }
+    }
+  }
+
+  for entry in self.raw_routes {
+    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+      add_allowed(entry.route.decl.verb)
+      if entry.route.decl.verb == verb {
+        consider(MatchedRaw(entry, params), score, true)
+      }
+    }
+  }
+
+  match best_match {
+    Some((target, _, _)) => (Some(target), allowed_methods)
+    None => (None, allowed_methods)
+  }
+}
+
+///|
+/// Resolve which registered `Op` (by name) handles `(verb, path)` after
+/// reserved mount precedence (`/mcp`, `/llms.txt`, `/openapi.json`) and
+/// unified `Op`/`RawRoute` specificity matching. Returns `None` if the path
+/// is reserved, malformed, unmatched, or routed to a `RawRoute`.
+pub fn[Env] Router::resolve_op_name(
+  self : Router[Env],
+  verb : @spec.HttpMethod,
+  path : String,
+) -> String? {
+  let actual_segments = match split_and_decode_request_path(path) {
+    Some(Ok(segs)) => segs
+    _ => return None
+  }
+  if actual_segments == ["mcp"] {
+    return None
+  }
+  if self.config.mount_discovery &&
+    (actual_segments == ["llms.txt"] || actual_segments == ["openapi.json"]) {
+    return None
+  }
+  match self.match_route(verb, actual_segments).0 {
+    Some(MatchedOp(entry, _)) => Some(entry.op.name)
+    _ => None
+  }
+}
+
+///|
 async fn[Env] Router::dispatch(
   self : Router[Env],
   env : Env,
@@ -508,54 +593,9 @@ async fn[Env] Router::dispatch(
     return HttpResponse::json(200, doc, headers~)
   }
 
-  let allowed_methods : Array[@spec.HttpMethod] = []
-  let add_allowed = fn(m : @spec.HttpMethod) {
-    if !allowed_methods.contains(m) {
-      allowed_methods.push(m)
-    }
-  }
-
-  let mut best_match : (MatchedTarget[Env], Int32, Bool)? = None
-  let consider = fn(
-    candidate : MatchedTarget[Env],
-    score : Int32,
-    is_explicit : Bool,
-  ) {
-    match best_match {
-      Some((_, prev_score, prev_explicit)) =>
-        if score > prev_score ||
-          (score == prev_score && is_explicit && !prev_explicit) {
-          best_match = Some((candidate, score, is_explicit))
-        }
-      None => best_match = Some((candidate, score, is_explicit))
-    }
-  }
-
-  for entry in self.compile_live_ops() {
-    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
-      add_allowed(entry.bind.verb)
-      if entry.bind.verb == Get {
-        add_allowed(Head)
-      }
-      if entry.bind.verb == req.verb {
-        consider(MatchedOp(entry, params), score, true)
-      } else if req.verb == Head && entry.bind.verb == Get {
-        consider(MatchedOp(entry, params), score, false)
-      }
-    }
-  }
-
-  for entry in self.raw_routes {
-    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
-      add_allowed(entry.route.decl.verb)
-      if entry.route.decl.verb == req.verb {
-        consider(MatchedRaw(entry, params), score, true)
-      }
-    }
-  }
-
-  match best_match {
-    Some((MatchedOp(entry, path_params), _, _)) => {
+  let (matched, allowed_methods) = self.match_route(req.verb, actual_segments)
+  match matched {
+    Some(MatchedOp(entry, path_params)) => {
       trace_target.val = entry.op.name
       if cookie_authenticated && entry.op.effect != ReadOnly {
         if enforce_cookie_csrf_headers(req, self.config.trusted_origins)
@@ -586,7 +626,7 @@ async fn[Env] Router::dispatch(
         Err(fault) => HttpResponse::problem(fault)
       }
     }
-    Some((MatchedRaw(entry, path_params), _, _)) => {
+    Some(MatchedRaw(entry, path_params)) => {
       trace_target.val = entry.route.decl.path
       if @core.check_access(
           entry.route.decl.access,
@@ -600,7 +640,9 @@ async fn[Env] Router::dispatch(
     }
     None => {
       if allowed_methods.length() > 0 {
-        add_allowed(Options)
+        if !allowed_methods.contains(Options) {
+          allowed_methods.push(Options)
+        }
         if req.verb == Options {
           let allow_val = allowed_methods.map(verb_to_string).join(", ")
           return HttpResponse::empty(204, headers=[("allow", allow_val)])

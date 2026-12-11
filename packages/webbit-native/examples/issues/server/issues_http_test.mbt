@@ -49,6 +49,14 @@ impl @wb.Authenticator for DemoAuth with fn authenticate(_self, input) {
         via=Bearer,
       )
     }
+    if auth_val == "Bearer editor-revoked-tok" {
+      return Authenticated(
+        @wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
+          "issues:read",
+        ]),
+        via=Bearer,
+      )
+    }
     if auth_val == "Bearer reader-tok" {
       return Authenticated(
         @wb.Identity::new(subject="agent-bob", tenant="acme", scopes=[
