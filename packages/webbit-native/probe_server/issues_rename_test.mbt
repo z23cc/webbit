@@ -317,7 +317,7 @@ async test "concurrent overlapping replay executes exactly once and returns 409 
   let app = build_app()
   let repo = FakeRepo::new()
   repo.slow_ms = 50
-  let store = @wb.MemoryIdempotencyStore::new()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let trace = @wb.MemoryTraceSink::new()
   let deps = @wb.RuntimeDeps::new(
     idempotency=store as &@wb.IdempotencyStore,
@@ -407,7 +407,7 @@ async test "async cancellation bypasses E and PolicyError and releases in-flight
   let app = build_app()
   let repo = FakeRepo::new()
   repo.slow_ms = 200
-  let store = @wb.MemoryIdempotencyStore::new()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
   let req = @wb.RequestMeta::new(replay_key="rk-cancel")
 
@@ -644,6 +644,46 @@ async test "external IdempotencyStore constructs ReplayLease, expires via clock,
     is Ok(_),
   )
   assert_eq(repo2.mutations, 2)
+
+  let mut running_now : Int64 = 1000L
+  let run_store : &@wb.IdempotencyStore = @wb.MemoryIdempotencyStore::new(now_ms=() =>
+      running_now)
+    as &@wb.IdempotencyStore
+  let run_scope = @wb.ReplayScope::new(
+    tenant="acme",
+    subject="alice",
+    op_name="issues_rename",
+    key="abandoned-1",
+  )
+  let old_lease = match run_store.begin(run_scope, "dig-1", 50) {
+    Claimed(l) => l
+    _ => abort("expected initial claim")
+  }
+  assert_true(run_store.begin(run_scope, "dig-1", 50) is InFlight)
+  running_now = 1060L
+  let new_lease = match run_store.begin(run_scope, "dig-1", 50) {
+    Claimed(l) => l
+    _ => abort("expected expired Running lease to be reclaimed")
+  }
+  run_store.complete(
+    old_lease,
+    @wb.StoredReplay::new(
+      digest_sha256="dig-1",
+      output=Json::string("stale-output"),
+    ),
+  )
+  assert_true(run_store.begin(run_scope, "dig-1", 50) is InFlight)
+  run_store.complete(
+    new_lease,
+    @wb.StoredReplay::new(
+      digest_sha256="dig-1",
+      output=Json::string("fresh-output"),
+    ),
+  )
+  match run_store.begin(run_scope, "dig-1", 50) {
+    Replay(stored) => assert_eq(stored.output, Json::string("fresh-output"))
+    _ => abort("expected fresh replay output")
+  }
 
   let pub_mut_spec : @wb.OpSpec[Unit, Unit, @wb.PolicyError] = @wb.OpSpec::new(
     name="public_mutate",

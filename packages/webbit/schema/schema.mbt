@@ -104,6 +104,96 @@ pub fn[T] Schema::has_scalar_property(self : Schema[T], name : String) -> Bool {
 }
 
 ///|
+/// Return true if a JSON Schema property (unwrapping `nullable`) can be bound
+/// losslessly from URL query parameters (scalar or array of scalar).
+pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
+  let unwrapped = unwrap_nullable_schema(prop_json)
+  guard unwrapped is Object(m) else { return false }
+  match m.get("type") {
+    Some(String("string"))
+    | Some(String("integer"))
+    | Some(String("number"))
+    | Some(String("boolean")) => true
+    Some(String("array")) =>
+      match m.get("items") {
+        Some(item_json) =>
+          match unwrap_nullable_schema(item_json) {
+            Object(im) =>
+              match im.get("type") {
+                Some(String("string"))
+                | Some(String("integer"))
+                | Some(String("number"))
+                | Some(String("boolean")) => true
+                _ => false
+              }
+            _ => false
+          }
+        None => false
+      }
+    _ => false
+  }
+}
+
+///|
+/// List top-level object property names (excluding `excluded`, e.g. path params)
+/// that cannot be represented as HTTP query parameters.
+pub fn[T] Schema::unrepresentable_query_properties(
+  self : Schema[T],
+  excluded : Set[String],
+) -> Array[String] {
+  let bad : Array[String] = []
+  guard self.json_schema_value is Object(m) else { return bad }
+  guard m.get("properties") is Some(Object(props)) else { return bad }
+  for k, v in props {
+    if excluded.contains(k) {
+      continue
+    }
+    if !is_query_bindable_schema(v) {
+      bad.push(k)
+    }
+  }
+  bad
+}
+
+///|
+fn strip_schema_defaults(schema : Json) -> Json {
+  match schema {
+    Object(m) => {
+      let out : Map[String, Json] = Map([])
+      for k, v in m {
+        if k == "default" {
+          continue
+        }
+        if k == "properties" {
+          match v {
+            Object(props) => {
+              let clean_props : Map[String, Json] = Map([])
+              for pk, pv in props {
+                clean_props[pk] = strip_schema_defaults(pv)
+              }
+              out[k] = Json::object(clean_props)
+            }
+            _ => out[k] = v
+          }
+        } else if k == "items" || k == "additionalProperties" {
+          out[k] = strip_schema_defaults(v)
+        } else if k == "anyOf" || k == "oneOf" || k == "allOf" {
+          match v {
+            Array(items) =>
+              out[k] = Json::array(items.map(strip_schema_defaults))
+            _ => out[k] = v
+          }
+        } else {
+          out[k] = v
+        }
+      }
+      Json::object(out)
+    }
+    _ => schema
+  }
+}
+
+///|
 fn merge_schema_meta(
   base : Json,
   desc : String?,
@@ -145,7 +235,7 @@ pub fn[T] Schema::secret(self : Schema[T]) -> Schema[T] {
   {
     ..self,
     json_schema_value: merge_schema_meta(
-      self.json_schema_value,
+      strip_schema_defaults(self.json_schema_value),
       None,
       true,
       None,

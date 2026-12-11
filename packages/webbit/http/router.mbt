@@ -131,7 +131,7 @@ priv struct CompiledRawRoute[Env] {
 
 ///|
 priv enum MatchedTarget[Env] {
-  MatchedOp(CompiledOpRoute, Map[String, String], Bool)
+  MatchedOp(CompiledOpRoute, Map[String, String])
   MatchedRaw(CompiledRawRoute[Env], Map[String, String])
 }
 
@@ -321,23 +321,37 @@ fn method_not_allowed(allowed : Array[@spec.HttpMethod]) -> HttpResponse {
 }
 
 ///|
+fn finalize_http_response(
+  verb : @spec.HttpMethod,
+  resp : HttpResponse,
+) -> HttpResponse {
+  if verb == Head {
+    HttpResponse::empty(resp.status, headers=resp.headers)
+  } else {
+    resp
+  }
+}
+
+///|
 /// Handle an HTTP request end-to-end:
 /// 1. Authenticate & enforce Cookie Origin/CSRF gate.
-/// 2. Dispatch reserved mounts (`/mcp`, `/llms.txt`, `/openapi.json`) FIRST.
-/// 3. Match Op and RawRoute candidates in ONE specificity pass (auto HEAD/OPTIONS).
+/// 2. Decode path segments strictly and dispatch reserved mounts (`/mcp`, `/llms.txt`, `/openapi.json`) FIRST.
+/// 3. Match Op and RawRoute candidates in ONE specificity pass (explicit HEAD beats synthesized HEAD).
 /// 4. Run full `Access` + `Policy::grant` BEFORE HTTP parameter merge 422.
-/// 5. Return 405/404 or map unexpected errors to a 500 RFC 9457 `Fault`.
+/// 5. Return 405/404 or map unexpected errors to a 500 RFC 9457 `Fault` (with template-only trace label)
+///    and strip body on every `HEAD` response.
 pub async fn[Env] Router::handle(
   self : Router[Env],
   env : Env,
   req : HttpRequest,
 ) -> HttpResponse {
-  self.dispatch(env, req) catch {
+  let trace_target : Ref[String] = { val: "http.ingress", }
+  let resp = self.dispatch(env, req, trace_target) catch {
     _ => {
       if self.config.deps.trace is Some(sink) {
         sink.emit(
           @core.TraceEvent::new(
-            op_name="\{verb_to_string(req.verb)} \{req.path}",
+            op_name=trace_target.val,
             succeeded=false,
             fault_code="internal.error",
           ),
@@ -351,6 +365,7 @@ pub async fn[Env] Router::handle(
       )
     }
   }
+  finalize_http_response(req.verb, resp)
 }
 
 ///|
@@ -358,6 +373,7 @@ async fn[Env] Router::dispatch(
   self : Router[Env],
   env : Env,
   req : HttpRequest,
+  trace_target : Ref[String],
 ) -> HttpResponse {
   let mut cookie_authenticated = false
   let principal : @core.Principal? = match self.authenticator {
@@ -378,74 +394,6 @@ async fn[Env] Router::dispatch(
       }
   }
 
-  let mcp_mounted = self.config.mcp_handler is Some(_)
-
-  if req.path == "/mcp" {
-    match self.config.mcp_handler {
-      Some(handler) => return handler(env, principal, req)
-      None =>
-        return HttpResponse::problem(
-          @spec.Fault::not_found(
-            code="mcp.not_mounted",
-            message="MCP handler is not mounted on this router",
-            hint="Mount webbit/mcp via RouterConfig::new(mcp_handler=...).",
-          ),
-        )
-    }
-  }
-
-  if self.config.mount_discovery && req.path == "/llms.txt" {
-    if req.verb == Options {
-      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
-    }
-    if req.verb != Get && req.verb != Head {
-      return method_not_allowed([Get, Head, Options])
-    }
-    let body = render_llms_txt(
-      self.app,
-      self.config.discovery,
-      principal?,
-      mcp_mounted~,
-    )
-    let headers = discovery_cache_headers(principal)
-    if req.verb == Head {
-      let head_headers : Array[(String, String)] = [
-        ("content-type", "text/markdown; charset=utf-8"),
-      ]
-      for h in headers {
-        head_headers.push(h)
-      }
-      return HttpResponse::empty(200, headers=head_headers)
-    }
-    return HttpResponse::text(
-      200,
-      "text/markdown; charset=utf-8",
-      body,
-      headers~,
-    )
-  }
-
-  if self.config.mount_discovery && req.path == "/openapi.json" {
-    if req.verb == Options {
-      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
-    }
-    if req.verb != Get && req.verb != Head {
-      return method_not_allowed([Get, Head, Options])
-    }
-    let doc = render_openapi_json(self.app, self.config.discovery, principal?)
-    let headers = discovery_cache_headers(principal)
-    if req.verb == Head {
-      let head_headers : Array[(String, String)] = [
-        ("content-type", "application/json; charset=utf-8"),
-      ]
-      for h in headers {
-        head_headers.push(h)
-      }
-      return HttpResponse::empty(200, headers=head_headers)
-    }
-    return HttpResponse::json(200, doc, headers~)
-  }
-
   let actual_segments = match split_and_decode_request_path(req.path) {
     None =>
       return HttpResponse::problem(
@@ -459,6 +407,59 @@ async fn[Env] Router::dispatch(
     Some(Ok(segs)) => segs
   }
 
+  let mcp_mounted = self.config.mcp_handler is Some(_)
+
+  if actual_segments == ["mcp"] {
+    trace_target.val = "/mcp"
+    match self.config.mcp_handler {
+      Some(handler) => return handler(env, principal, req)
+      None =>
+        return HttpResponse::problem(
+          @spec.Fault::not_found(
+            code="mcp.not_mounted",
+            message="MCP handler is not mounted on this router",
+            hint="Mount webbit/mcp via RouterConfig::new(mcp_handler=...).",
+          ),
+        )
+    }
+  }
+
+  if self.config.mount_discovery && actual_segments == ["llms.txt"] {
+    trace_target.val = "/llms.txt"
+    if req.verb == Options {
+      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
+    }
+    if req.verb != Get && req.verb != Head {
+      return method_not_allowed([Get, Head, Options])
+    }
+    let body = render_llms_txt(
+      self.app,
+      self.config.discovery,
+      principal?,
+      mcp_mounted~,
+    )
+    let headers = discovery_cache_headers(principal)
+    return HttpResponse::text(
+      200,
+      "text/markdown; charset=utf-8",
+      body,
+      headers~,
+    )
+  }
+
+  if self.config.mount_discovery && actual_segments == ["openapi.json"] {
+    trace_target.val = "/openapi.json"
+    if req.verb == Options {
+      return HttpResponse::empty(204, headers=[("allow", "GET, HEAD, OPTIONS")])
+    }
+    if req.verb != Get && req.verb != Head {
+      return method_not_allowed([Get, Head, Options])
+    }
+    let doc = render_openapi_json(self.app, self.config.discovery, principal?)
+    let headers = discovery_cache_headers(principal)
+    return HttpResponse::json(200, doc, headers~)
+  }
+
   let allowed_methods : Array[@spec.HttpMethod] = []
   let add_allowed = fn(m : @spec.HttpMethod) {
     if !allowed_methods.contains(m) {
@@ -466,11 +467,19 @@ async fn[Env] Router::dispatch(
     }
   }
 
-  let mut best_match : (MatchedTarget[Env], Int32)? = None
-  let consider = fn(candidate : MatchedTarget[Env], score : Int32) {
+  let mut best_match : (MatchedTarget[Env], Int32, Bool)? = None
+  let consider = fn(
+    candidate : MatchedTarget[Env],
+    score : Int32,
+    is_explicit : Bool,
+  ) {
     match best_match {
-      Some((_, prev_score)) if prev_score >= score => ()
-      _ => best_match = Some((candidate, score))
+      Some((_, prev_score, prev_explicit)) =>
+        if score > prev_score ||
+          (score == prev_score && is_explicit && !prev_explicit) {
+          best_match = Some((candidate, score, is_explicit))
+        }
+      None => best_match = Some((candidate, score, is_explicit))
     }
   }
 
@@ -481,9 +490,9 @@ async fn[Env] Router::dispatch(
         add_allowed(Head)
       }
       if entry.bind.verb == req.verb {
-        consider(MatchedOp(entry, params, false), score)
+        consider(MatchedOp(entry, params), score, true)
       } else if req.verb == Head && entry.bind.verb == Get {
-        consider(MatchedOp(entry, params, true), score)
+        consider(MatchedOp(entry, params), score, false)
       }
     }
   }
@@ -492,13 +501,14 @@ async fn[Env] Router::dispatch(
     if match_segments(entry.segments, actual_segments) is Some((params, score)) {
       add_allowed(entry.route.decl.verb)
       if entry.route.decl.verb == req.verb {
-        consider(MatchedRaw(entry, params), score)
+        consider(MatchedRaw(entry, params), score, true)
       }
     }
   }
 
   match best_match {
-    Some((MatchedOp(entry, path_params, strip_body), _)) => {
+    Some((MatchedOp(entry, path_params), _, _)) => {
+      trace_target.val = entry.op.name
       if cookie_authenticated && entry.op.effect != ReadOnly {
         if enforce_cookie_csrf_headers(req, self.config.trusted_origins)
           is Some(fault) {
@@ -524,18 +534,12 @@ async fn[Env] Router::dispatch(
         },
       )
       match res {
-        Ok(out_json) => {
-          let resp = HttpResponse::json(entry.bind.success_status, out_json)
-          if strip_body {
-            HttpResponse::empty(resp.status, headers=resp.headers)
-          } else {
-            resp
-          }
-        }
+        Ok(out_json) => HttpResponse::json(entry.bind.success_status, out_json)
         Err(fault) => HttpResponse::problem(fault)
       }
     }
-    Some((MatchedRaw(entry, path_params), _)) => {
+    Some((MatchedRaw(entry, path_params), _, _)) => {
+      trace_target.val = entry.route.decl.path
       if @core.check_access(
           entry.route.decl.access,
           principal,

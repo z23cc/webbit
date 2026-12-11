@@ -110,6 +110,11 @@ pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
       }
       segments.push(Param(name))
     } else {
+      if seg.contains("%") {
+        return Err(
+          "route path '\{path}' static segment '\{seg}' must not contain percent-escapes; use decoded literals",
+        )
+      }
       segments.push(Static(seg))
     }
   }

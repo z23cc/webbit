@@ -87,7 +87,7 @@ pub fn Identity::new(subject~ : String, tenant? : String, scopes? : Array[String
 pub struct MemoryIdempotencyStore {
   // private fields
 }
-pub fn MemoryIdempotencyStore::new(now_ms? : () -> Int64) -> Self
+pub fn MemoryIdempotencyStore::new(now_ms~ : () -> Int64) -> Self
 pub impl IdempotencyStore for MemoryIdempotencyStore
 
 pub struct MemoryTraceSink {

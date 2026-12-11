@@ -133,11 +133,26 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         )
       }
       if @spec.parse_route_path(http.path) is Ok(segments) {
+        let path_params : Set[String] = Set([])
         for seg in segments {
-          if seg is Param(param) && !spec.input.has_scalar_property(param) {
+          if seg is Param(param) {
+            path_params.insert(param)
+            if !spec.input.has_scalar_property(param) {
+              push_issue(
+                "verify.unbound_path_param",
+                "path parameter '{\{param}}' must exist as a scalar top-level field in input schema",
+              )
+            }
+          }
+        }
+        if http.verb != Post && http.verb != Put && http.verb != Patch {
+          for
+            bad_field in spec.input.unrepresentable_query_properties(
+              path_params,
+            ) {
             push_issue(
-              "verify.unbound_path_param",
-              "path parameter '{\{param}}' must exist as a scalar top-level field in input schema",
+              "verify.unrepresentable_query_field",
+              "field '\{bad_field}' on \{http.verb.as_str()} route cannot be represented as a URL query parameter",
             )
           }
         }
@@ -350,13 +365,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     }
 
     match outcome {
-      Err(fault) => {
-        if active_lease is Some((lease, _, store)) {
-          lease_settled = true
-          store.abort(lease)
-        }
-        trace_fail(Some(redacted_in), fault)
-      }
+      Err(fault) => trace_fail(Some(redacted_in), fault)
       Ok(out) => {
         lease_settled = true
         let encoded = spec.output.encode(out)

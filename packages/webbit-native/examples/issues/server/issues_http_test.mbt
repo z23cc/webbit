@@ -448,7 +448,7 @@ async test "HTTP query coercion, auth-before-merge-422, Cookie CSRF, and 405 All
 
 ///|
 async test "HTTP concurrent Idempotency-Key race commits once and returns 409 with Retry-After" {
-  let store = @wb.MemoryIdempotencyStore::new()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let trace = @wb.MemoryTraceSink::new()
   let router = build_issues_router(
     deps=@wb.RuntimeDeps::new(
@@ -544,7 +544,7 @@ async test "authenticated SSE RawRoute streams events and heartbeats into Memory
 
 ///|
 async test "cancellation inside Router::handle propagates cleanly and releases replay lease" {
-  let store = @wb.MemoryIdempotencyStore::new()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let router = build_issues_router(
     deps=@wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore),
   )
@@ -625,12 +625,19 @@ async test "Router::handle turns unexpected handler errors into 500 Fault and pr
     @wb.HttpRequest::new(Get, "/llms.txt/"),
   )
   assert_eq(trailing_llms.status, 404)
+
+  let encoded_llms = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/%6Clms.txt"),
+  )
+  assert_eq(encoded_llms.status, 200)
+  assert_true(encoded_llms.body_text().unwrap().contains("# Issues API"))
 }
 
 ///|
 async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 3.1, live ops, grant-before-422, RawRoute specificity, ReadOnly replay, and 500 trace" {
   let trace = @wb.MemoryTraceSink::new()
-  let store = @wb.MemoryIdempotencyStore::new()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let deps = @wb.RuntimeDeps::new(
     idempotency=store as &@wb.IdempotencyStore,
     trace=trace as &@wb.TraceSink,
@@ -650,10 +657,19 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
   router.raw_route(
     @wb.RawRoute::new(
       Get,
-      "/boom-traced",
-      reason="500 trace regression",
+      "/boom-traced/{secret_id}",
+      reason="500 trace regression without concrete path leakage",
       access=Public,
       handler=(_, _, _, _) => raise BoomError::Boom,
+    ),
+  )
+  router.raw_route(
+    @wb.RawRoute::new(
+      Head,
+      "/ping",
+      reason="Explicit HEAD overrides synthesized GET->HEAD and strips body",
+      access=Public,
+      handler=(_, _, _, _) => @wb.HttpResponse::text(204, "text/plain", "NEVER"),
     ),
   )
 
@@ -702,8 +718,16 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
   assert_eq(late_resp.status, 200)
 
   let head_ping = router.handle(svc, @wb.HttpRequest::new(Head, "/ping"))
-  assert_eq(head_ping.status, 200)
+  assert_eq(head_ping.status, 204)
   assert_eq(head_ping.body_text(), Some(""))
+
+  let head_401 = router.handle(svc, @wb.HttpRequest::new(Head, "/issues"))
+  assert_eq(head_401.status, 401)
+  assert_eq(head_401.body_text(), Some(""))
+
+  let head_404 = router.handle(svc, @wb.HttpRequest::new(Head, "/no-such-path"))
+  assert_eq(head_404.status, 404)
+  assert_eq(head_404.body_text(), Some(""))
 
   let opt_ping = router.handle(svc, @wb.HttpRequest::new(Options, "/ping"))
   assert_eq(opt_ping.status, 204)
@@ -787,13 +811,16 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
   assert_true(list2.body_text().unwrap().contains("Fresh issue after GET"))
 
   let trace_before = trace.events.length()
-  let boom = router.handle(svc, @wb.HttpRequest::new(Get, "/boom-traced"))
+  let boom = router.handle(
+    svc,
+    @wb.HttpRequest::new(Get, "/boom-traced/sk-live-secret-999"),
+  )
   assert_eq(boom.status, 500)
   assert_eq(trace.events.length(), trace_before + 1)
-  assert_eq(
-    trace.events[trace.events.length() - 1].fault_code,
-    Some("internal.error"),
-  )
+  let last_ev = trace.events[trace.events.length() - 1]
+  assert_eq(last_ev.fault_code, Some("internal.error"))
+  assert_eq(last_ev.op_name, "/boom-traced/{secret_id}")
+  assert_true(!last_ev.op_name.contains("sk-live-secret-999"))
 }
 
 ///|
@@ -849,13 +876,43 @@ test "App::verify rejects safe-verb mutations, trailing slashes, embedded params
     output_samples=[()],
     http=@wb.HttpBind::new(Get, "/trailing/"),
   )
+  let bad_get_obj : @wb.OpSpec[Map[String, String], Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="bad_get_obj",
+    toolset="bad",
+    summary="GET with map field",
+    effect=ReadOnly,
+    input=@wb.object(b => {
+      let filters = b.req("filters", @wb.map(@wb.string()), (
+        m : Map[String, String],
+      ) => m)
+      r => r.get(filters)
+    }),
+    output=@wb.empty_object(),
+    input_samples=[Map([])],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/bad-get-obj"),
+  )
+  let pct_static : @wb.OpSpec[Unit, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="pct_static",
+    toolset="bad",
+    summary="Percent-escaped static path",
+    effect=ReadOnly,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/caf%C3%A9"),
+  )
   bad_app.add(@wb.bind(safe_mut, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(overlap_a, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(overlap_b, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(trailing_op, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(@wb.bind(bad_get_obj, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(@wb.bind(pct_static, @wb.Policy::public_unit(), (_, _) => ()))
 
   let codes = bad_app.verify(strict=true).map(i => i.code)
   assert_true(codes.contains("verify.unsafe_effect_on_safe_method"))
   assert_true(codes.contains("verify.ambiguous_http_route"))
   assert_true(codes.contains("verify.invalid_http_path"))
+  assert_true(codes.contains("verify.unrepresentable_query_field"))
 }

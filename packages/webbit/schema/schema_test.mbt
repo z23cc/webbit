@@ -272,4 +272,18 @@ test "opt/req_default honor nullable, reject null on non-nullable, hide secret d
     }
     Err(_) => abort("expected defaults on empty object")
   }
+
+  let nested_secret : @schema.Schema[Leaf] = @schema.object(b => {
+    let value = b.req_default("value", @schema.string(), "nested-secret-val", (
+      s : Leaf,
+    ) => s.value)
+    r => { value: r.get(value), }
+  }).secret()
+  assert_true(
+    !nested_secret.json_schema().stringify().contains("nested-secret-val"),
+  )
+  assert_eq(
+    nested_secret.decode(Json::object(Map([]))),
+    Ok({ value: "nested-secret-val", }),
+  )
 }

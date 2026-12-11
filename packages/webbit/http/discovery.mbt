@@ -147,35 +147,6 @@ fn strip_path_params_from_body_schema(
 }
 
 ///|
-fn is_query_bindable_schema(prop_json : Json) -> Bool {
-  let unwrapped = @schema.unwrap_nullable_schema(prop_json)
-  guard unwrapped is Object(m) else { return false }
-  match m.get("type") {
-    Some(String("string"))
-    | Some(String("integer"))
-    | Some(String("number"))
-    | Some(String("boolean")) => true
-    Some(String("array")) =>
-      match m.get("items") {
-        Some(item_json) =>
-          match @schema.unwrap_nullable_schema(item_json) {
-            Object(im) =>
-              match im.get("type") {
-                Some(String("string"))
-                | Some(String("integer"))
-                | Some(String("number"))
-                | Some(String("boolean")) => true
-                _ => false
-              }
-            _ => false
-          }
-        None => false
-      }
-    _ => false
-  }
-}
-
-///|
 fn extract_query_parameters(
   input_schema : Json,
   path_params : Set[String],
@@ -192,7 +163,7 @@ fn extract_query_parameters(
   }
   guard m.get("properties") is Some(Object(props)) else { return params }
   for pk, pv in props {
-    if path_params.contains(pk) || !is_query_bindable_schema(pv) {
+    if path_params.contains(pk) || !@schema.is_query_bindable_schema(pv) {
       continue
     }
     let p : Map[String, Json] = Map([])
