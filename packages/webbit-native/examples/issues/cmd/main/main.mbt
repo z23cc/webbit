@@ -1,0 +1,223 @@
+///|
+#derive(Debug, Eq)
+enum RunMode {
+  Http
+  Stdio
+  Help
+}
+
+///|
+#derive(Debug, Eq)
+struct CliOptions {
+  mode : RunMode
+  addr : String
+  allowed_origins : Array[String]
+  progressive_threshold : Int32?
+  subject : String
+  tenant : String
+  scopes : Array[String]
+}
+
+///|
+fn parse_non_negative_int32(raw : String) -> Int32? {
+  let s = raw.trim().to_owned()
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc = 0L
+  for c in s {
+    let n = c.to_int()
+    if n < '0'.to_int() || n > '9'.to_int() {
+      return None
+    }
+    acc = acc * 10L + (n - '0'.to_int()).to_int64()
+    if acc > 2_147_483_647L {
+      return None
+    }
+  }
+  Some(acc.to_int())
+}
+
+///|
+fn parse_scopes_csv(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in raw.split(",") {
+    let trimmed = part.to_owned().trim().to_owned()
+    if trimmed != "" {
+      out.push(trimmed)
+    }
+  }
+  out
+}
+
+///|
+fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
+  let mut mode : RunMode = Http
+  let mut addr = "127.0.0.1:8080"
+  let allowed_origins : Array[String] = []
+  let mut progressive_threshold : Int32? = None
+  let mut subject = "local-agent"
+  let mut tenant = "acme"
+  let mut scopes : Array[String] = ["issues:read", "issues:write"]
+
+  let mut i = 0
+  while i < args.length() {
+    let arg = args[i]
+    match arg {
+      "--http" => {
+        mode = Http
+        i += 1
+      }
+      "--stdio" => {
+        mode = Stdio
+        i += 1
+      }
+      "--help" | "-h" => {
+        mode = Help
+        i += 1
+      }
+      "--addr" => {
+        if i + 1 >= args.length() {
+          return Err("--addr requires a host:port value")
+        }
+        addr = args[i + 1]
+        i += 2
+      }
+      "--allowed-origin" => {
+        if i + 1 >= args.length() {
+          return Err("--allowed-origin requires an origin URL")
+        }
+        allowed_origins.push(args[i + 1])
+        i += 2
+      }
+      "--progressive-threshold" => {
+        if i + 1 >= args.length() {
+          return Err("--progressive-threshold requires a non-negative integer")
+        }
+        match parse_non_negative_int32(args[i + 1]) {
+          Some(n) => progressive_threshold = Some(n)
+          None =>
+            return Err("invalid --progressive-threshold value '\{args[i + 1]}'")
+        }
+        i += 2
+      }
+      "--subject" => {
+        if i + 1 >= args.length() {
+          return Err("--subject requires a value")
+        }
+        subject = args[i + 1]
+        i += 2
+      }
+      "--tenant" => {
+        if i + 1 >= args.length() {
+          return Err("--tenant requires a value")
+        }
+        tenant = args[i + 1]
+        i += 2
+      }
+      "--scopes" => {
+        if i + 1 >= args.length() {
+          return Err("--scopes requires a comma-separated list")
+        }
+        scopes = parse_scopes_csv(args[i + 1])
+        i += 2
+      }
+      other => return Err("unknown argument '\{other}'")
+    }
+  }
+
+  let effective_origins = if allowed_origins.length() > 0 {
+    allowed_origins
+  } else {
+    ["https://app.example.com"]
+  }
+  Ok({
+    mode,
+    addr,
+    allowed_origins: effective_origins,
+    progressive_threshold,
+    subject,
+    tenant,
+    scopes,
+  })
+}
+
+///|
+fn usage_text() -> String {
+  let buf = StringBuilder()
+  buf.write_string(
+    "webbit-issues — Reference agent-first HTTP + MCP server\n\n",
+  )
+  buf.write_string("Usage:\n")
+  buf.write_string(
+    "  webbit-issues --http [--addr 127.0.0.1:8080] [--allowed-origin URL] [--progressive-threshold N]\n",
+  )
+  buf.write_string(
+    "  webbit-issues --stdio [--subject ID] [--tenant ID] [--scopes a,b] [--progressive-threshold N]\n\n",
+  )
+  buf.write_string(
+    "HTTP mode serves REST (/ping, /issues, /exports, SSE), /llms.txt, /openapi.json, and Streamable HTTP POST /mcp.\n",
+  )
+  buf.write_string(
+    "STDIO mode serves MCP JSON-RPC 2.0 on stdin/stdout with diagnostics written strictly to stderr.\n",
+  )
+  buf.to_string()
+}
+
+///|
+async fn write_stderr(msg : String) -> Unit {
+  @stdio.stderr.write(@utf8.encode(msg)) catch {
+    _ => ()
+  }
+}
+
+///|
+async fn main {
+  let raw_args = @env.args()
+  let cli_args : Array[String] = []
+  for i = 1; i < raw_args.length(); i = i + 1 {
+    cli_args.push(raw_args[i])
+  }
+  let opts = match parse_cli_args(cli_args) {
+    Ok(o) => o
+    Err(msg) => {
+      write_stderr("error: \{msg}\n\n\{usage_text()}")
+      abort(msg)
+    }
+  }
+  if opts.mode == Help {
+    write_stderr(usage_text())
+    return
+  }
+
+  let exposure : @wb.ExposureMode = match opts.progressive_threshold {
+    Some(n) => Progressive(threshold=n)
+    None => Direct
+  }
+  let (router, mcp) = @srv.build_issues_stack(
+    exposure~,
+    allowed_origins=opts.allowed_origins,
+  )
+  let svc = @srv.IssueService::new()
+
+  match opts.mode {
+    Http => {
+      let server = @rt.NativeHttpServer::bind(router, svc, addr=opts.addr)
+      // Emit readiness banner to stderr so scripts can parse the ephemeral port cleanly.
+      write_stderr(
+        "webbit-issues listening on http://127.0.0.1:\{server.port()}\n",
+      )
+      server.serve()
+    }
+    Stdio => {
+      let identity = @wb.Identity::new(
+        subject=opts.subject,
+        tenant=opts.tenant,
+        scopes=opts.scopes,
+      )
+      let session = @wb.StdioSession::new(mcp, identity~)
+      @rt.serve_stdio(session, svc)
+    }
+    Help => ()
+  }
+}

@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit_native/examples/issues/cmd/main"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+type CliOptions
+
+#derive(Eq, @debug.Debug)
+type RunMode
+
+// Type aliases
+
+// Traits

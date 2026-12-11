@@ -1,11 +1,40 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "z23cc/webbit_native/examples/issues/server"
 
+import {
+  "z23cc/webbit/core",
+  "z23cc/webbit/http",
+  "z23cc/webbit/mcp",
+  "z23cc/webbit_native/examples/issues/issues_api_spec",
+}
+
 // Values
+pub fn build_issues_app() -> @core.App[IssueService]
+
+pub fn build_issues_router(deps? : @core.RuntimeDeps) -> @http.Router[IssueService]
+
+pub fn build_issues_stack(exposure? : @mcp.ExposureMode, allowed_origins? : Array[String], allow_loopback_origins? : Bool) -> (@http.Router[IssueService], @mcp.McpServer[IssueService])
+
+pub fn register_issues_sse_route(@http.Router[IssueService]) -> Unit
 
 // Errors
 
 // Types and methods
+pub struct DemoAuth {
+}
+pub fn DemoAuth::new() -> Self
+pub impl @core.Authenticator for DemoAuth
+
+pub struct IssueService {
+  issues : Map[String, @issues_api_spec.IssueView]
+  exports : Map[String, @issues_api_spec.ExportJobView]
+  mut next_issue_id : Int32
+  mut next_export_id : Int32
+  mut mutations : Int32
+  mut slow_ms : Int32
+}
+pub fn IssueService::new() -> Self
+pub fn IssueService::set_slow_ms(Self, Int32) -> Unit
 
 // Type aliases
 

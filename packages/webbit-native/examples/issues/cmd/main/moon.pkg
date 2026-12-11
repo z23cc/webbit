@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/async/stdio",
+  "z23cc/webbit" @wb,
+  "z23cc/webbit_native/runtime" @rt,
+  "z23cc/webbit_native/examples/issues/server" @srv,
+}
+
+supported_targets = "+native"
+
+pkgtype(kind: "executable")
