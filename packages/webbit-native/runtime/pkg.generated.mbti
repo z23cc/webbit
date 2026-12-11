@@ -1,0 +1,51 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit_native/runtime"
+
+import {
+  "moonbitlang/async/io",
+  "moonbitlang/async/socket",
+  "z23cc/webbit/http",
+  "z23cc/webbit/mcp",
+}
+
+// Values
+pub async fn run_sse_with_heartbeat(&@http.BodySink, heartbeat_ms? : Int32, async (&@http.BodySink) -> Unit) -> Unit
+
+pub async fn[Env] serve_http(@http.Router[Env], Env, addr? : String, config? : HttpServerConfig) -> Unit
+
+pub async fn[Env] serve_stdio(@mcp.StdioSession[Env], Env, config? : StdioServerConfig) -> Unit
+
+pub async fn[Env] serve_stdio_io(@mcp.StdioSession[Env], Env, &@io.Reader, &@io.Writer, stderr? : &@io.Writer, config? : StdioServerConfig) -> Unit
+
+// Errors
+
+// Types and methods
+pub struct HttpServerConfig {
+  max_body_bytes : Int32
+  max_connections : Int32?
+  read_chunk_bytes : Int32
+  dual_stack : Bool?
+  reuse_addr : Bool
+}
+pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_connections? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
+
+pub struct NativeHttpServer[Env] {
+  router : @http.Router[Env]
+  env : Env
+  config : HttpServerConfig
+  // private fields
+}
+pub fn[Env] NativeHttpServer::addr(Self[Env]) -> @socket.Addr
+pub async fn[Env] NativeHttpServer::bind(@http.Router[Env], Env, addr? : String, config? : HttpServerConfig) -> Self[Env]
+pub fn[Env] NativeHttpServer::close(Self[Env]) -> Unit
+pub fn[Env] NativeHttpServer::port(Self[Env]) -> Int32
+pub async fn[Env] NativeHttpServer::serve(Self[Env]) -> Unit
+
+pub struct StdioServerConfig {
+  read_chunk_bytes : Int32
+}
+pub fn StdioServerConfig::new(read_chunk_bytes? : Int32) -> Self
+
+// Type aliases
+
+// Traits

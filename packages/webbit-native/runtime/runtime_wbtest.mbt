@@ -1,0 +1,424 @@
+///|
+test "split_request_target preserves raw path and decodes repeated query pairs strictly" {
+  match
+    split_request_target("/items/a%2Fb?tag=x&tag=hello+world&k=a%26b#frag") {
+    Ok((path, query)) => {
+      assert_eq(path, "/items/a%2Fb")
+      assert_eq(query, [("tag", "x"), ("tag", "hello world"), ("k", "a&b")])
+    }
+    Err(_) => abort("expected valid request target")
+  }
+  assert_true(split_request_target("/items?bad=%ZZ") is Err(_))
+  assert_true(split_request_target("/items?bad=%2") is Err(_))
+}
+
+///|
+#derive(Debug, Eq)
+struct RtEchoIn {
+  tags : Array[String]
+  delay_ms : Int32
+}
+
+///|
+#derive(Debug, Eq)
+struct RtEchoOut {
+  tags : Array[String]
+  calls : Int32
+}
+
+///|
+struct RtEnv {
+  mut calls : Int32
+  mut cancelled_cleanups : Int32
+  mut sse_disconnected : Bool
+}
+
+///|
+fn build_runtime_test_stack(
+  max_stdio_frame_bytes~ : Int32 = 1_048_576,
+  max_stdio_in_flight~ : Int32 = 16,
+) -> (@wb.Router[RtEnv], @wb.McpServer[RtEnv]) {
+  let app : @wb.App[RtEnv] = @wb.App::new()
+  let echo_spec : @wb.OpSpec[RtEchoIn, RtEchoOut, @wb.PolicyError] = @wb.OpSpec::new(
+    name="rt_echo",
+    toolset="runtime",
+    summary="Echo tags with optional async delay",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.object(b => {
+      let tags = b.req_default("tags", @wb.array(@wb.string()), [], s => s.tags)
+      let delay_ms = b.req_default("delay_ms", @wb.int(min=0, max=5000), 0, s => {
+        s.delay_ms
+      })
+      r => { tags: r.get(tags), delay_ms: r.get(delay_ms), }
+    }),
+    output=@wb.object(b => {
+      let tags = b.req("tags", @wb.array(@wb.string()), s => s.tags)
+      let calls = b.req("calls", @wb.int(), s => s.calls)
+      r => { tags: r.get(tags), calls: r.get(calls), }
+    }),
+    input_samples=[{ tags: ["a", "b"], delay_ms: 0, }],
+    output_samples=[{ tags: ["a", "b"], calls: 1, }],
+    http=@wb.HttpBind::new(Get, "/echo"),
+    mcp=@wb.McpBind::default(),
+  )
+  let no_content_spec : @wb.OpSpec[Unit, Unit, @wb.PolicyError] = @wb.OpSpec::new(
+    name="rt_noop",
+    toolset="runtime",
+    summary="Returns HTTP 204 No Content",
+    effect=Destructive,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Delete, "/noop", success_status=204),
+    mcp=@wb.McpBind::default(),
+  )
+  let pub_env_policy : @wb.Policy[RtEnv, RtEnv] = @wb.Policy::public_with((
+    env,
+    _,
+  ) => env)
+  app.add(
+    @wb.bind(echo_spec, pub_env_policy, (env, inp) => {
+      let mut finished = false
+      defer (if !finished { env.cancelled_cleanups += 1 })
+      if inp.delay_ms > 0 {
+        @async.sleep(inp.delay_ms)
+      }
+      env.calls += 1
+      finished = true
+      { tags: inp.tags, calls: env.calls, }
+    }),
+  )
+  app.add(@wb.bind(no_content_spec, @wb.Policy::public_unit(), (_, _) => ()))
+
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
+  let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
+  let mcp = @wb.McpServer::new(
+    app,
+    config=@wb.McpConfig::new(
+      server_info=@wb.ServerInfo::new(name="rt-test", version="1.0.0"),
+      allowed_origins=["https://app.example.com"],
+      max_stdio_frame_bytes~,
+      max_stdio_in_flight~,
+      deps~,
+    ),
+  )
+  let router = @wb.Router::new(
+    app,
+    config=@wb.RouterConfig::new(
+      discovery=@wb.DiscoveryConfig::new(title="Runtime Test", version="1.0.0"),
+      deps~,
+      mcp_handler=mcp.http_handler(),
+    ),
+  )
+  router.raw_route(
+    @wb.RawRoute::new(
+      Get,
+      "/events",
+      reason="Live TCP SSE stream with heartbeat and disconnect cleanup verification",
+      access=Public,
+      handler=(env, _, _, _) => {
+        @wb.HttpResponse::sse(sink => {
+          defer {
+            env.sse_disconnected = true
+          }
+          run_sse_with_heartbeat(sink, heartbeat_ms=25, s => {
+            s.write(
+              @wb.SseEvent::new("hello", event="greeting", id="1").encode(),
+            )
+            s.flush()
+            // Keep streaming heartbeats until the client closes the TCP socket.
+            for ;; {
+              @async.sleep(500)
+            }
+          })
+        })
+      },
+    ),
+  )
+  (router, mcp)
+}
+
+///|
+async test "NativeHttpServer live loopback TCP: query coercion, /llms.txt, 204, HEAD, 413 cap, MCP Streamable HTTP, and SSE disconnect cleanup" {
+  let (router, _) = build_runtime_test_stack()
+  assert_eq(router.verify(strict=true), [])
+  let env : RtEnv = {
+    calls: 0,
+    cancelled_cleanups: 0,
+    sse_disconnected: false,
+  }
+
+  let server = NativeHttpServer::bind(
+    router,
+    env,
+    addr="127.0.0.1:0",
+    config=HttpServerConfig::new(max_body_bytes=64),
+  )
+  let base = "http://127.0.0.1:\{server.port()}"
+
+  @async.with_task_group(group => {
+    group.spawn_bg(no_wait=true, () => server.serve())
+
+    let (echo_resp, echo_body) = @ahttp.get("\{base}/echo?tags=alpha&tags=beta")
+    assert_eq(echo_resp.code, 200)
+    let echo_json = @json.parse(echo_body.text())
+    match echo_json {
+      Object(m) => {
+        assert_eq(
+          m.get("tags"),
+          Some(Json::array([Json::string("alpha"), Json::string("beta")])),
+        )
+        assert_eq(m.get("calls"), Some(Json::number(1.0)))
+      }
+      _ => abort("expected JSON object from /echo")
+    }
+
+    let (llms_resp, llms_body) = @ahttp.get("\{base}/llms.txt")
+    assert_eq(llms_resp.code, 200)
+    let llms_text = llms_body.text()
+    assert_true(llms_text.contains("# Runtime Test"))
+    assert_true(llms_text.contains("POST /mcp"))
+
+    let (del_resp, del_body) = @ahttp.request(
+      "\{base}/noop",
+      Delete,
+      Map([]),
+      "",
+    )
+    assert_eq(del_resp.code, 204)
+    assert_eq(del_body.binary(), b"")
+    assert_eq(
+      del_resp.headers.get(@ahttp.CaseInsensitiveString("content-type")),
+      None,
+    )
+
+    let (head_resp, head_body) = @ahttp.request(
+      "\{base}/echo",
+      Head,
+      Map([]),
+      "",
+    )
+    assert_eq(head_resp.code, 200)
+    assert_eq(head_body.binary(), b"")
+
+    let big_payload = "{\"pad\":\"0123456789012345678901234567890123456789012345678901234567890123456789\"}"
+    let (too_big_resp, too_big_body) = @ahttp.post(
+      "\{base}/mcp",
+      big_payload,
+      headers=Map([
+        (@ahttp.CaseInsensitiveString("content-type"), "application/json"),
+      ]),
+    )
+    assert_eq(too_big_resp.code, 413)
+    assert_true(too_big_body.text().contains("http.payload_too_large"))
+
+    let ping_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
+    let (evil_resp, evil_body) = @ahttp.post(
+      "\{base}/mcp",
+      ping_body,
+      headers=Map([
+        (@ahttp.CaseInsensitiveString("content-type"), "application/json"),
+        (@ahttp.CaseInsensitiveString("origin"), "https://evil.example.com"),
+      ]),
+    )
+    assert_eq(evil_resp.code, 403)
+    assert_true(evil_body.text().contains("mcp.origin_forbidden"))
+
+    let (mcp_resp, mcp_body) = @ahttp.post(
+      "\{base}/mcp",
+      ping_body,
+      headers=Map([
+        (@ahttp.CaseInsensitiveString("content-type"), "application/json"),
+        (@ahttp.CaseInsensitiveString("mcp-protocol-version"), "2025-11-25"),
+      ]),
+    )
+    assert_eq(mcp_resp.code, 200)
+    assert_true(mcp_body.text().contains("\"result\":{}"))
+
+    let (sse_resp, sse_client) = @ahttp.get_stream("\{base}/events")
+    assert_eq(sse_resp.code, 200)
+    let first_chunk = match sse_client.read_some(max_len=1024) {
+      Some(b) => @utf8.decode_lossy(b)
+      None => abort("expected initial SSE event chunk")
+    }
+    assert_true(first_chunk.contains("event: greeting"))
+    assert_true(first_chunk.contains("data: hello"))
+
+    let hb_chunk = match sse_client.read_some(max_len=1024) {
+      Some(b) => @utf8.decode_lossy(b)
+      None => abort("expected SSE heartbeat chunk")
+    }
+    assert_true(hb_chunk.contains(": keep-alive"))
+    sse_client.close()
+
+    // Wait briefly for the next heartbeat write to observe TCP disconnect and run defer.
+    for _ in 0..<20 {
+      if env.sse_disconnected {
+        break
+      }
+      @async.sleep(20)
+    }
+    assert_true(env.sse_disconnected)
+  })
+}
+
+///|
+async test "serve_stdio_io over real OS pipes: concurrent out-of-order ping, mid-flight cancel cleanup, backpressure, oversized frame recovery, and clean EOF drain" {
+  let (router, mcp) = build_runtime_test_stack(
+    max_stdio_frame_bytes=220,
+    max_stdio_in_flight=2,
+  )
+  assert_eq(router.verify(strict=true), [])
+  let env : RtEnv = {
+    calls: 0,
+    cancelled_cleanups: 0,
+    sse_disconnected: false,
+  }
+
+  let session = @wb.StdioSession::new(
+    mcp,
+    identity=@wb.Identity::new(subject="stdio-agent", tenant="acme", scopes=[]),
+  )
+
+  let (in_read, in_write) = @pipe.pipe()
+  let (out_read, out_write) = @pipe.pipe()
+  let (err_read, err_write) = @pipe.pipe()
+
+  let stdout_frames : Array[Json] = []
+  let stderr_buf = StringBuilder()
+
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      defer {
+        in_read.close()
+        out_write.close()
+        err_write.close()
+      }
+      serve_stdio_io(
+        session,
+        env,
+        in_read as &@aio.Reader,
+        out_write as &@aio.Writer,
+        stderr=err_write as &@aio.Writer,
+        config=StdioServerConfig::new(read_chunk_bytes=64),
+      )
+    })
+
+    group.spawn_bg(() => {
+      defer err_read.close()
+      for ;; {
+        match err_read.read_some(max_len=512) {
+          None => break
+          Some(b) => stderr_buf.write_string(@utf8.decode_lossy(b))
+        }
+      }
+    })
+
+    let read_next_frame : async () -> Json = () => {
+      match out_read.read_until("\n") {
+        Some(line) => {
+          let parsed = @json.parse(line)
+          stdout_frames.push(parsed)
+          parsed
+        }
+        None => abort("unexpected EOF on STDIO stdout pipe")
+      }
+    }
+
+    // 1. Initialize handshake (inline sequential before any tools/call)
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"pipe-client\",\"version\":\"1.0\"}}}\n",
+    )
+    let init_resp = read_next_frame()
+    assert_true(
+      init_resp.stringify().contains("\"protocolVersion\":\"2025-06-18\""),
+    )
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+    )
+
+    // 2. Oversized frame (> 220 bytes) emits -32600 + stderr diagnostic, then recovers cleanly
+    let huge = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\",\"pad\":\"012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\"}\n"
+    in_write.write(huge)
+    let huge_resp = read_next_frame()
+    assert_true(huge_resp.stringify().contains("-32600"))
+
+    // 3. Invalid UTF-8 frame emits -32700 + stderr diagnostic, then recovers cleanly
+    in_write.write(b"\xff\xfe\n")
+    let utf8_resp = read_next_frame()
+    assert_true(utf8_resp.stringify().contains("-32700"))
+
+    // 4. Slow request (id=10, 400ms) + fast ping (id=11) + overload (id=12, limit=2) + duplicate (id=10)
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"slow\"],\"delay_ms\":400}}}\n",
+    )
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"slow2\"],\"delay_ms\":400}}}\n",
+    )
+    // Duplicate ID while id=10 is in flight -> -32600
+    in_write.write("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}\n")
+    // 3rd concurrent request while max_stdio_in_flight=2 -> -32001 Server busy
+    in_write.write("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}\n")
+
+    let dup_resp = read_next_frame()
+    assert_true(dup_resp.stringify().contains("-32600"))
+    let busy_resp = read_next_frame()
+    assert_true(busy_resp.stringify().contains("-32001"))
+
+    // Cancel id=10 and id=11 mid-flight; neither should emit a response, both run defer cleanup
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":10}}\n",
+    )
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":11}}\n",
+    )
+
+    for _ in 0..<25 {
+      if env.cancelled_cleanups == 2 {
+        break
+      }
+      @async.sleep(10)
+    }
+    assert_eq(env.cancelled_cleanups, 2)
+
+    // 5. Slow call (id=20, 40ms) + immediate ping (id=21) -> ping completes FIRST, then EOF drains id=20 cleanly
+    in_write.write(
+      "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"rt_echo\",\"arguments\":{\"tags\":[\"drain\"],\"delay_ms\":40}}}\n",
+    )
+    in_write.write("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"ping\"}\n")
+    in_write.close()
+
+    let fast_ping = read_next_frame()
+    let slow_drain = read_next_frame()
+    assert_eq(out_read.read_until("\n"), None)
+    out_read.close()
+
+    match fast_ping {
+      Object(m) => assert_eq(m.get("id"), Some(Json::number(21.0)))
+      _ => abort("expected ping response first")
+    }
+    match slow_drain {
+      Object(m) => {
+        assert_eq(m.get("id"), Some(Json::number(20.0)))
+        assert_true(slow_drain.stringify().contains("\"drain\""))
+      }
+      _ => abort("expected drained slow response second")
+    }
+  })
+
+  // Cancelled ids 10 & 11 must NEVER have emitted a response frame on stdout.
+  assert_eq(env.calls, 1)
+  for f in stdout_frames {
+    if f is Object(m) &&
+      (
+        m.get("id") == Some(Json::number(10.0)) ||
+        m.get("id") == Some(Json::number(11.0))
+      ) {
+      assert_true(m.contains("error"))
+    }
+  }
+  assert_true(stderr_buf.to_string().contains("[webbit-stdio]"))
+}

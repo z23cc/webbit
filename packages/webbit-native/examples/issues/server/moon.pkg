@@ -3,8 +3,12 @@ import {
   "moonbitlang/core/json",
   "z23cc/webbit" @wb,
   "z23cc/webbit/testkit" @tk,
+  "z23cc/webbit_native/runtime" @rt,
   "z23cc/webbit_native/examples/issues/issues_api_spec" @api,
   "moonbitlang/async",
+  "moonbitlang/async/http" @ahttp,
+  "moonbitlang/async/io" @aio,
+  "moonbitlang/async/pipe",
 } for "test"
 
 supported_targets = "+native"

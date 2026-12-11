@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/async",
+  "moonbitlang/async/http" @ahttp,
+  "moonbitlang/async/io" @aio,
+  "moonbitlang/async/socket",
+  "moonbitlang/async/stdio",
+  "z23cc/webbit" @wb,
+}
+
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/async/pipe",
+} for "wbtest"
+
+supported_targets = "+native"

@@ -12,6 +12,8 @@ An agent-first Web framework for MoonBit (`moonc v1.0.0-rc2`), organized as a du
   - `http/`: Sans-IO lossless `HttpRequest`/`HttpResponse`, streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute`, unified specificity `Router` with auto `HEAD`/`OPTIONS`, auth-before-merge 422, Cookie CSRF, and built-in `/llms.txt` + OpenAPI 3.1.
   - `mcp/`: First-party Sans-IO MCP JSON-RPC 2.0 server with version negotiation (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, stateless Streamable HTTP (`202`/`405`/`415`/batch rejection), `mcp_index`-isolated progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
   - `testkit/`: Zero-port, zero-dependency testing harness (`VirtualClock`, `TestHarness[Env]`, strongly typed `call`/`http_call`/`mcp_http_call`/`mcp_stdio_call`, SSE `drain_body`, and three-transport replay/security/privacy conformance checks).
-- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` examples (`examples/issues`, `probe_server`) and concurrency/cancellation regression suites (native HTTP/STDIO runtime adapters planned for M5).
+- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` runtime and examples (`supported_targets = "+native"`).
+  - `runtime/`: native HTTP/1.1 TCP adapter (`NativeHttpServer` / `serve_http` with bounded body cap, RFC 9457 413/501, mutex-serialized SSE `BodySink` + `run_sse_with_heartbeat`) and bounded concurrent STDIO MCP runner (`serve_stdio` / `serve_stdio_io` with `StdioFrameBuffer`, `InFlightRegistry` cancellation/backpressure, mutex-serialized stdout, stderr-only diagnostics, and clean EOF draining).
+  - `examples/issues/`: end-to-end 7-op issue tracker + SSE export example verified with zero-port `testkit` AND live loopback TCP + OS-pipe STDIO integration tests.
 
 See `AGENTS.md` for canonical authoring patterns and the required 3-target verification loop.
