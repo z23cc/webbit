@@ -17,6 +17,9 @@ test "parse_route_path and compare_route_patterns validate syntax and overlap" {
   assert_true(@spec.parse_route_path("/issues/x{id}") is Err(_))
   assert_true(@spec.parse_route_path("/issues/{id}/x/{id}") is Err(_))
   assert_true(@spec.parse_route_path("/caf%C3%A9") is Err(_))
+  assert_true(@spec.parse_route_path("/release#notes") is Err(_))
+  assert_true(@spec.parse_route_path("/release?notes") is Err(_))
+  assert_true(@spec.parse_route_path("/issues/{id#bad}") is Err(_))
 
   let a = @spec.parse_route_path("/files/export").unwrap()
   let b = @spec.parse_route_path("/files/{id}").unwrap()

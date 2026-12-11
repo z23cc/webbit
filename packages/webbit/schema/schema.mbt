@@ -135,6 +135,19 @@ pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
 }
 
 ///|
+/// Return true if the root schema is a dynamic map (`type: "object"` with
+/// `additionalProperties` and no declared `properties`), which cannot be bound
+/// as typed URL query parameters in OpenAPI or HTTP query merge.
+pub fn[T] Schema::is_dynamic_map(self : Schema[T]) -> Bool {
+  guard self.json_schema_value is Object(m) else { return false }
+  match (m.get("type"), m.get("properties"), m.get("additionalProperties")) {
+    (Some(String("object")), None, Some(Object(_))) => true
+    (Some(String("object")), None, Some(True)) => true
+    _ => false
+  }
+}
+
+///|
 /// List top-level object property names (excluding `excluded`, e.g. path params)
 /// that cannot be represented as HTTP query parameters.
 pub fn[T] Schema::unrepresentable_query_properties(

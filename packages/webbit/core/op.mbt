@@ -146,6 +146,12 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
           }
         }
         if http.verb != Post && http.verb != Put && http.verb != Patch {
+          if spec.input.is_dynamic_map() {
+            push_issue(
+              "verify.unrepresentable_query_field",
+              "dynamic map root input on \{http.verb.as_str()} route cannot be represented as typed URL query parameters",
+            )
+          }
           for
             bad_field in spec.input.unrepresentable_query_properties(
               path_params,

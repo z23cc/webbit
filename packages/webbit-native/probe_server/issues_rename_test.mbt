@@ -645,45 +645,54 @@ async test "external IdempotencyStore constructs ReplayLease, expires via clock,
   )
   assert_eq(repo2.mutations, 2)
 
-  let mut running_now : Int64 = 1000L
-  let run_store : &@wb.IdempotencyStore = @wb.MemoryIdempotencyStore::new(now_ms=() =>
-      running_now)
-    as &@wb.IdempotencyStore
-  let run_scope = @wb.ReplayScope::new(
-    tenant="acme",
-    subject="alice",
-    op_name="issues_rename",
-    key="abandoned-1",
+  let slow_repo = FakeRepo::new()
+  slow_repo.slow_ms = 80
+  let short_ttl_store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
+  let short_ttl_deps = @wb.RuntimeDeps::new(
+    idempotency=short_ttl_store as &@wb.IdempotencyStore,
+    replay_ttl_ms=10,
   )
-  let old_lease = match run_store.begin(run_scope, "dig-1", 50) {
-    Claimed(l) => l
-    _ => abort("expected initial claim")
+  let overlap_req = @wb.RequestMeta::new(replay_key="overlap-beyond-ttl")
+  let overlap_results : Array[Result[Json, @wb.Fault]] = []
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      overlap_results.push(
+        app.invoke(
+          "issues_rename",
+          slow_repo,
+          Some(editor_principal()),
+          body,
+          deps=short_ttl_deps,
+          req=overlap_req,
+        ),
+      )
+    })
+    group.spawn_bg(() => {
+      @async.sleep(25)
+      overlap_results.push(
+        app.invoke(
+          "issues_rename",
+          slow_repo,
+          Some(editor_principal()),
+          body,
+          deps=short_ttl_deps,
+          req=overlap_req,
+        ),
+      )
+    })
+  })
+  assert_eq(slow_repo.mutations, 1)
+  let mut overlap_ok = 0
+  let mut overlap_in_flight = 0
+  for r in overlap_results {
+    match r {
+      Ok(_) => overlap_ok += 1
+      Err(f) if f.code == "idempotency.in_flight" => overlap_in_flight += 1
+      Err(_) => ()
+    }
   }
-  assert_true(run_store.begin(run_scope, "dig-1", 50) is InFlight)
-  running_now = 1060L
-  let new_lease = match run_store.begin(run_scope, "dig-1", 50) {
-    Claimed(l) => l
-    _ => abort("expected expired Running lease to be reclaimed")
-  }
-  run_store.complete(
-    old_lease,
-    @wb.StoredReplay::new(
-      digest_sha256="dig-1",
-      output=Json::string("stale-output"),
-    ),
-  )
-  assert_true(run_store.begin(run_scope, "dig-1", 50) is InFlight)
-  run_store.complete(
-    new_lease,
-    @wb.StoredReplay::new(
-      digest_sha256="dig-1",
-      output=Json::string("fresh-output"),
-    ),
-  )
-  match run_store.begin(run_scope, "dig-1", 50) {
-    Replay(stored) => assert_eq(stored.output, Json::string("fresh-output"))
-    _ => abort("expected fresh replay output")
-  }
+  assert_eq(overlap_ok, 1)
+  assert_eq(overlap_in_flight, 1)
 
   let pub_mut_spec : @wb.OpSpec[Unit, Unit, @wb.PolicyError] = @wb.OpSpec::new(
     name="public_mutate",

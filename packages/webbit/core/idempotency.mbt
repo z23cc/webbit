@@ -61,13 +61,15 @@ pub(all) enum BeginReplay {
 ///|
 /// Atomic lease-based core trait for cross-transport idempotency storage.
 /// Contract:
-/// - `begin` MUST bound both in-flight lease duration and completed result
-///   retention by `ttl_ms` so an abandoned lease recovers after `ttl_ms`.
-/// - `complete` and `abort` are `nocancel` and MUST verify `lease.token` so a
-///   stale completion after lease expiry cannot overwrite a newer claim.
+/// - `ttl_ms` governs completed result retention, separate from live in-flight
+///   claim ownership.
+/// - Live claims MUST remain exclusive through `complete`/`abort` so a slow
+///   running mutation can never be executed twice by an overlapping retry.
+///   Distributed stores reclaiming abandoned claims after worker crash MUST
+///   fence the business write (or prove the prior worker cannot commit) first.
+/// - `complete` and `abort` are `nocancel` and MUST verify `lease.token`.
 /// - Core does NOT call `abort` if `complete` fails after the handler already
-///   committed, preserving at-most-once semantics until lease expiry or
-///   store-side reconciliation.
+///   committed, preserving at-most-once semantics.
 pub(open) trait IdempotencyStore {
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
   async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
@@ -99,14 +101,15 @@ fn clone_json(value : Json) -> Json {
 
 ///|
 priv enum MemorySlot {
-  Running(String, String, Int64, Int64?)
+  Running(String, String, Int64)
   Done(String, Json, Int64?)
 }
 
 ///|
 /// Zero-dependency atomic in-memory `IdempotencyStore` with deep-cloned
-/// immutable replay snapshots and monotonic TTL expiry for both in-flight
-/// leases and completed results. Requires an explicit `now_ms` clock.
+/// immutable replay snapshots, exclusive in-flight ownership through
+/// `complete`/`abort`, and monotonic `ttl_ms` expiry for completed results.
+/// Requires an explicit `now_ms` clock.
 pub struct MemoryIdempotencyStore {
   priv slots : Map[ReplayScope, MemorySlot]
   priv now_ms : () -> Int64
@@ -127,11 +130,8 @@ fn MemoryIdempotencyStore::sweep_expired(
 ) -> Unit {
   let expired : Array[ReplayScope] = []
   for scope, slot in self.slots {
-    match slot {
-      Done(_, _, Some(expires_at)) if now >= expires_at => expired.push(scope)
-      Running(_, _, _, Some(expires_at)) if now >= expires_at =>
-        expired.push(scope)
-      _ => ()
+    if slot is Done(_, _, Some(expires_at)) && now >= expires_at {
+      expired.push(scope)
     }
   }
   for scope in expired {
@@ -158,7 +158,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
       } else {
         DigestMismatch
       }
-    Some(Running(in_flight_digest, _, _, _)) =>
+    Some(Running(in_flight_digest, _, _)) =>
       if in_flight_digest == digest_sha256 {
         InFlight
       } else {
@@ -168,8 +168,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
       let token = self.next_token.to_string()
       self.next_token += 1L
       let ttl = if ttl_ms > 0 { ttl_ms.to_int64() } else { 0L }
-      let expires_at = if ttl > 0L { Some(now + ttl) } else { None }
-      self.slots[scope] = Running(digest_sha256, token, ttl, expires_at)
+      self.slots[scope] = Running(digest_sha256, token, ttl)
       Claimed(ReplayLease::new(scope~, token~))
     }
   }
@@ -182,7 +181,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
   stored,
 ) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token, ttl, _)) if token == lease.token => {
+    Some(Running(_, token, ttl)) if token == lease.token => {
       let now = (self.now_ms)()
       let expires_at = if ttl > 0L { Some(now + ttl) } else { None }
       self.slots[lease.scope] = Done(
@@ -198,7 +197,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
 ///|
 pub impl IdempotencyStore for MemoryIdempotencyStore with fn abort(self, lease) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token, _, _)) if token == lease.token =>
+    Some(Running(_, token, _)) if token == lease.token =>
       self.slots.remove(lease.scope)
     _ => ()
   }

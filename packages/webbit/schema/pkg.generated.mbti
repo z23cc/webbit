@@ -73,6 +73,7 @@ pub fn[T] Schema::decode(Self[T], @json.Json) -> Result[T, Array[FieldError]]
 pub fn[T] Schema::describe(Self[T], String) -> Self[T]
 pub fn[T] Schema::encode(Self[T], T) -> @json.Json
 pub fn[T] Schema::has_scalar_property(Self[T], String) -> Bool
+pub fn[T] Schema::is_dynamic_map(Self[T]) -> Bool
 pub fn[T] Schema::is_object(Self[T]) -> Bool
 pub fn[T] Schema::json_schema(Self[T]) -> @json.Json
 pub fn[T] Schema::redact(Self[T], T) -> @json.Json

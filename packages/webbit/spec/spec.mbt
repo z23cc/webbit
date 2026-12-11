@@ -60,9 +60,43 @@ pub(all) enum RouteSegment {
 }
 
 ///|
+fn is_safe_static_segment_char(ch : Char) -> Bool {
+  (ch >= 'A' && ch <= 'Z') ||
+  (ch >= 'a' && ch <= 'z') ||
+  (ch >= '0' && ch <= '9') ||
+  ch == '-' ||
+  ch == '.' ||
+  ch == '_' ||
+  ch == '~' ||
+  ch == '!' ||
+  ch == '$' ||
+  ch == '&' ||
+  ch == '\'' ||
+  ch == '(' ||
+  ch == ')' ||
+  ch == '*' ||
+  ch == '+' ||
+  ch == ',' ||
+  ch == ';' ||
+  ch == '=' ||
+  ch == ':' ||
+  ch == '@'
+}
+
+///|
+fn is_safe_param_name_char(ch : Char) -> Bool {
+  (ch >= 'A' && ch <= 'Z') ||
+  (ch >= 'a' && ch <= 'z') ||
+  (ch >= '0' && ch <= '9') ||
+  ch == '_' ||
+  ch == '-'
+}
+
+///|
 /// Parse and validate a route template (must start with `/`, no trailing slash
-/// except `/`, no empty `//` segments, whole-segment `{param}` only, no duplicate
-/// param names, no stray braces).
+/// except `/`, no empty `//` segments, whole-segment `{param}` using
+/// `[A-Za-z0-9_-]+` with no repeats, and static segments restricted to
+/// unescaped RFC 3986 path chars without `%`, `#`, `?`, or whitespace).
 pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
   if path == "" || !path.has_prefix("/") {
     return Err("route path '\{path}' must start with '/'")
@@ -99,8 +133,10 @@ pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
       let buf = StringBuilder()
       for i = 1; i < chars.length() - 1; i = i + 1 {
         let ch = chars[i]
-        if ch == '{' || ch == '}' {
-          return Err("route path '\{path}' contains nested braces in '\{seg}'")
+        if !is_safe_param_name_char(ch) {
+          return Err(
+            "route path '\{path}' parameter segment '\{seg}' contains invalid character",
+          )
         }
         buf.write_char(ch)
       }
@@ -110,10 +146,12 @@ pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
       }
       segments.push(Param(name))
     } else {
-      if seg.contains("%") {
-        return Err(
-          "route path '\{path}' static segment '\{seg}' must not contain percent-escapes; use decoded literals",
-        )
+      for ch in seg {
+        if !is_safe_static_segment_char(ch) {
+          return Err(
+            "route path '\{path}' static segment '\{seg}' must contain only unescaped URL path characters",
+          )
+        }
       }
       segments.push(Static(seg))
     }

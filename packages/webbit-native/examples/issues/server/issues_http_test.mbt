@@ -903,16 +903,54 @@ test "App::verify rejects safe-verb mutations, trailing slashes, embedded params
     output_samples=[()],
     http=@wb.HttpBind::new(Get, "/caf%C3%A9"),
   )
+  let bad_get_root_map : @wb.OpSpec[Map[String, Int32], Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="bad_get_root_map",
+    toolset="bad",
+    summary="GET with root map input",
+    effect=ReadOnly,
+    input=@wb.map(@wb.int(), min_keys=1),
+    output=@wb.empty_object(),
+    input_samples=[Map([("count", 1)])],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/bad-get-root-map"),
+  )
+  let hash_static : @wb.OpSpec[Unit, Unit, @api.IssueError] = @wb.OpSpec::new(
+    name="hash_static",
+    toolset="bad",
+    summary="Fragment delimiter in static path",
+    effect=ReadOnly,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Get, "/release#notes"),
+  )
   bad_app.add(@wb.bind(safe_mut, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(overlap_a, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(overlap_b, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(trailing_op, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(bad_get_obj, @wb.Policy::public_unit(), (_, _) => ()))
   bad_app.add(@wb.bind(pct_static, @wb.Policy::public_unit(), (_, _) => ()))
+  bad_app.add(
+    @wb.bind(bad_get_root_map, @wb.Policy::public_unit(), (_, _) => ()),
+  )
+  bad_app.add(@wb.bind(hash_static, @wb.Policy::public_unit(), (_, _) => ()))
 
-  let codes = bad_app.verify(strict=true).map(i => i.code)
+  let issues = bad_app.verify(strict=true)
+  let codes = issues.map(i => i.code)
   assert_true(codes.contains("verify.unsafe_effect_on_safe_method"))
   assert_true(codes.contains("verify.ambiguous_http_route"))
   assert_true(codes.contains("verify.invalid_http_path"))
   assert_true(codes.contains("verify.unrepresentable_query_field"))
+  assert_true(
+    issues.any(i => {
+      i.op_name == "bad_get_root_map" &&
+      i.code == "verify.unrepresentable_query_field"
+    }),
+  )
+  assert_true(
+    issues.any(i => {
+      i.op_name == "hash_static" && i.code == "verify.invalid_http_path"
+    }),
+  )
 }
