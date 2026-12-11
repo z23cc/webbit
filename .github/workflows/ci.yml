@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  purity:
+    name: Workspace Purity & Manifest Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce zero-dep packages/webbit & manifest hygiene
+        run: python3 scripts/check_purity.py
+
+  native:
+    name: Native (${{ matrix.os }}) + Live Wire & Subprocess
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Print MoonBit toolchain version
+        run: moon version --all
+
+      - name: Update mooncakes index
+        run: moon update
+
+      - name: Check native target (--deny-warn)
+        run: moon check --deny-warn --target native
+
+      - name: Run native unit, live TCP & OS-pipe STDIO tests
+        run: moon test --target native
+
+      - name: Build examples/issues CLI binary
+        run: moon build --target native
+
+      - name: Verify compiled binary via real OS subprocess (--stdio & --http)
+        run: python3 scripts/verify_subprocess.py
+
+      - name: Verify pkg.generated.mbti & formatting hygiene
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          moon info
+          moon fmt
+          git diff --exit-code
+
+  portable-targets:
+    name: JS & Wasm-GC Targets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install MoonBit toolchain
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Print MoonBit toolchain version
+        run: moon version --all
+
+      - name: Update mooncakes index
+        run: moon update
+
+      - name: Check & test JS target
+        run: |
+          moon check --deny-warn --target js
+          moon test --target js
+
+      - name: Check & test Wasm-GC target
+        run: |
+          moon check --deny-warn --target wasm-gc
+          moon test --target wasm-gc
