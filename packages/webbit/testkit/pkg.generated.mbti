@@ -1,0 +1,91 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/testkit"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/core",
+  "z23cc/webbit/http",
+  "z23cc/webbit/mcp",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn[I, O, E] build_http_request(@spec.OpSpec[I, O, E], I, headers? : Array[(String, String)], replay_key? : String) -> Result[@http.HttpRequest, String]
+
+pub async fn[Env] check_discovery_privacy(TestHarness[Env], Env, hidden_name~ : String, public_name? : String) -> ConformanceFailure?
+
+pub async fn[Env] check_mcp_origin_enforced(TestHarness[Env], Env, evil_origin? : String, auth_headers? : Array[(String, String)]) -> ConformanceFailure?
+
+pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(TestHarness[Env], @spec.OpSpec[I, O, E], Env, I, http_headers~ : Array[(String, String)], stdio_identity~ : @core.Identity, replay_key~ : String, get_mutations~ : (Env) -> Int32) -> Result[O, ConformanceFailure]
+
+pub async fn drain_body(@http.HttpResponse) -> (String, Int32)
+
+pub fn percent_encode_segment(String) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CallOutcome[O] {
+  Ok(O)
+  Fault(@spec.Fault)
+  DecodeError(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ConformanceFailure {
+  VerifyFailed(Array[@core.VerifyIssue])
+  TransportError(String)
+  OutputMismatch(String)
+  MutationCountMismatch(expected~ : Int32, actual~ : Int32)
+  SecurityViolation(String)
+  PrivacyLeak(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HttpCallOutcome[O] {
+  Ok(Int32, O)
+  Error(Int32, String)
+  DecodeError(Int32, String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum McpCallOutcome[O] {
+  ToolOk(O)
+  ToolFault(@json.Json)
+  ProtocolError(Int32, String)
+  HttpError(Int32, String)
+  DecodeError(String)
+}
+
+pub struct TestHarness[Env] {
+  app : @core.App[Env]
+  router : @http.Router[Env]
+  mcp : @mcp.McpServer[Env]
+  clock : VirtualClock
+  store : @core.MemoryIdempotencyStore
+  trace : @core.MemoryTraceSink
+  deps : @core.RuntimeDeps
+}
+pub async fn[Env, I, O, E] TestHarness::call(Self[Env], @spec.OpSpec[I, O, E], Env, I, principal? : @core.Principal, replay_key? : String) -> CallOutcome[O]
+pub async fn[Env] TestHarness::http(Self[Env], Env, @http.HttpRequest) -> @http.HttpResponse
+pub async fn[Env, I, O, E] TestHarness::http_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, headers? : Array[(String, String)], replay_key? : String) -> HttpCallOutcome[O]
+pub async fn[Env] TestHarness::mcp_http(Self[Env], Env, @json.Json, headers? : Array[(String, String)], protocol_version? : String) -> @http.HttpResponse
+pub async fn[Env, I, O, E] TestHarness::mcp_http_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, headers? : Array[(String, String)], replay_key? : String, protocol_version? : String) -> McpCallOutcome[O]
+pub async fn[Env, I, O, E] TestHarness::mcp_stdio_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, identity~ : @core.Identity, replay_key? : String) -> McpCallOutcome[O]
+pub fn[Env] TestHarness::new(@core.App[Env], authenticator? : &@core.Authenticator, trusted_origins? : Array[String], allowed_mcp_origins? : Array[String], allow_loopback_mcp_origins? : Bool, exposure? : @mcp.ExposureMode, discovery? : @http.DiscoveryConfig, replay_ttl_ms? : Int32, start_ms? : Int64) -> Self[Env]
+pub fn[Env] TestHarness::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
+
+pub struct VirtualClock {
+  // private fields
+}
+pub fn VirtualClock::advance(Self, Int64) -> Unit
+pub fn VirtualClock::as_fn(Self) -> () -> Int64
+pub fn VirtualClock::idempotency_store(Self) -> @core.MemoryIdempotencyStore
+pub fn VirtualClock::new(start_ms? : Int64) -> Self
+pub fn VirtualClock::now(Self) -> Int64
+
+// Type aliases
+
+// Traits

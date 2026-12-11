@@ -2,6 +2,7 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "z23cc/webbit" @wb,
+  "z23cc/webbit/testkit" @tk,
   "z23cc/webbit_native/examples/issues/issues_api_spec" @api,
   "moonbitlang/async",
 } for "test"

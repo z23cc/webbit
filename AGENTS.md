@@ -8,7 +8,7 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 - **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block). Contains:
   - Root author facade (`facade.mbt`): re-exports common primitives via `pub using` so app slices import only `"z23cc/webbit" @wb`.
   - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `Fault`, `IntoFault`, `OpSpec`.
-  - Tier 1 (`core/`, `http/`, `mcp/`, upcoming `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`, Sans-IO HTTP router/merge/SSE/discovery (`/llms.txt`, `/openapi.json`), and first-party dual-transport MCP (`Streamable HTTP` + `STDIO`).
+  - Tier 1 (`core/`, `http/`, `mcp/`, `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`, Sans-IO HTTP router/merge/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), and zero-port typed `TestHarness` + three-transport conformance suite (`z23cc/webbit/testkit`).
 - **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Native-only runtime and integration packages must declare `supported_targets = "+native"` in `moon.pkg`.
 
 ## Canonical Authoring Recipe (1 Op Slice)

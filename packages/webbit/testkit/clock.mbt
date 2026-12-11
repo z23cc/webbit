@@ -1,0 +1,36 @@
+///|
+/// Deterministic monotonic clock for zero-sleep TTL and replay tests.
+pub struct VirtualClock {
+  priv mut current_ms : Int64
+}
+
+///|
+pub fn VirtualClock::new(start_ms~ : Int64 = 1_000L) -> VirtualClock {
+  { current_ms: start_ms, }
+}
+
+///|
+pub fn VirtualClock::now(self : VirtualClock) -> Int64 {
+  self.current_ms
+}
+
+///|
+pub fn VirtualClock::advance(self : VirtualClock, delta_ms : Int64) -> Unit {
+  if delta_ms > 0L {
+    self.current_ms += delta_ms
+  }
+}
+
+///|
+/// Return a `() -> Int64` closure suitable for `MemoryIdempotencyStore::new(now_ms~)`.
+pub fn VirtualClock::as_fn(self : VirtualClock) -> () -> Int64 {
+  () => self.current_ms
+}
+
+///|
+/// Construct a `MemoryIdempotencyStore` driven by this deterministic clock.
+pub fn VirtualClock::idempotency_store(
+  self : VirtualClock,
+) -> @core.MemoryIdempotencyStore {
+  @core.MemoryIdempotencyStore::new(now_ms=self.as_fn())
+}

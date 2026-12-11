@@ -79,9 +79,7 @@ struct RepoCap {
 }
 
 ///|
-fn build_issues_router(
-  deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
-) -> @wb.Router[IssueService] {
+fn build_issues_app() -> @wb.App[IssueService] {
   let app : @wb.App[IssueService] = @wb.App::new()
 
   app.add(
@@ -208,6 +206,14 @@ fn build_issues_router(
     }),
   )
 
+  app
+}
+
+///|
+fn build_issues_router(
+  deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
+) -> @wb.Router[IssueService] {
+  let app = build_issues_app()
   let auth = DemoAuth::{ }
   let config = @wb.RouterConfig::new(
     trusted_origins=["https://app.example.com"],
