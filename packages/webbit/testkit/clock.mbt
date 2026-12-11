@@ -15,10 +15,15 @@ pub fn VirtualClock::now(self : VirtualClock) -> Int64 {
 }
 
 ///|
+/// Advance the monotonic clock by a non-negative `delta_ms`.
+/// Aborts on negative deltas to surface sign mistakes immediately in tests.
 pub fn VirtualClock::advance(self : VirtualClock, delta_ms : Int64) -> Unit {
-  if delta_ms > 0L {
-    self.current_ms += delta_ms
+  if delta_ms < 0L {
+    abort(
+      "VirtualClock::advance requires non-negative delta_ms, got \{delta_ms}",
+    )
   }
+  self.current_ms += delta_ms
 }
 
 ///|
@@ -28,7 +33,7 @@ pub fn VirtualClock::as_fn(self : VirtualClock) -> () -> Int64 {
 }
 
 ///|
-/// Construct a `MemoryIdempotencyStore` driven by this deterministic clock.
+/// Construct a standalone `MemoryIdempotencyStore` driven by this deterministic clock.
 pub fn VirtualClock::idempotency_store(
   self : VirtualClock,
 ) -> @core.MemoryIdempotencyStore {

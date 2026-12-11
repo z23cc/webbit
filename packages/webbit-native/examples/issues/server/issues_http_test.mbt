@@ -210,26 +210,7 @@ fn build_issues_app() -> @wb.App[IssueService] {
 }
 
 ///|
-fn build_issues_router(
-  deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
-) -> @wb.Router[IssueService] {
-  let app = build_issues_app()
-  let auth = DemoAuth::{ }
-  let config = @wb.RouterConfig::new(
-    trusted_origins=["https://app.example.com"],
-    discovery=@wb.DiscoveryConfig::new(
-      title="Issues API",
-      version="1.0.0",
-      description="Reference agent-first issue tracker",
-    ),
-    deps~,
-  )
-  let router = @wb.Router::new(
-    app,
-    authenticator=auth as &@wb.Authenticator,
-    config~,
-  )
-
+fn register_issues_sse_route(router : @wb.Router[IssueService]) -> Unit {
   router.raw_route(
     @wb.RawRoute::new(
       Get,
@@ -260,7 +241,29 @@ fn build_issues_router(
       },
     ),
   )
+}
 
+///|
+fn build_issues_router(
+  deps~ : @wb.RuntimeDeps = @wb.RuntimeDeps::default(),
+) -> @wb.Router[IssueService] {
+  let app = build_issues_app()
+  let auth = DemoAuth::{ }
+  let config = @wb.RouterConfig::new(
+    trusted_origins=["https://app.example.com"],
+    discovery=@wb.DiscoveryConfig::new(
+      title="Issues API",
+      version="1.0.0",
+      description="Reference agent-first issue tracker",
+    ),
+    deps~,
+  )
+  let router = @wb.Router::new(
+    app,
+    authenticator=auth as &@wb.Authenticator,
+    config~,
+  )
+  register_issues_sse_route(router)
   router
 }
 

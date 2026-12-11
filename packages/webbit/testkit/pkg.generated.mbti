@@ -7,6 +7,7 @@ import {
   "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
+  "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }
 
@@ -15,11 +16,15 @@ pub fn[I, O, E] build_http_request(@spec.OpSpec[I, O, E], I, headers? : Array[(S
 
 pub async fn[Env] check_discovery_privacy(TestHarness[Env], Env, hidden_name~ : String, public_name? : String) -> ConformanceFailure?
 
-pub async fn[Env] check_mcp_origin_enforced(TestHarness[Env], Env, evil_origin? : String, auth_headers? : Array[(String, String)]) -> ConformanceFailure?
+pub async fn[Env] check_mcp_origin_enforced(TestHarness[Env], Env, evil_origin? : String, auth_headers? : Array[(String, String)], allowed_origin? : String) -> ConformanceFailure?
+
+pub async fn[Env, I, O, E] check_three_transport_fault_parity(TestHarness[Env], @spec.OpSpec[I, O, E], Env, I, http_headers~ : Array[(String, String)], stdio_identity~ : @core.Identity, expected_code~ : String, replay_key? : String, get_mutations~ : (Env) -> Int32) -> Result[FaultView, ConformanceFailure]
 
 pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(TestHarness[Env], @spec.OpSpec[I, O, E], Env, I, http_headers~ : Array[(String, String)], stdio_identity~ : @core.Identity, replay_key~ : String, get_mutations~ : (Env) -> Int32) -> Result[O, ConformanceFailure]
 
 pub async fn drain_body(@http.HttpResponse) -> (String, Int32)
+
+pub async fn drain_body_into(@http.HttpResponse, @http.MemoryBodySink) -> Unit
 
 pub fn percent_encode_segment(String) -> String
 
@@ -32,32 +37,55 @@ pub(all) enum CallOutcome[O] {
   Fault(@spec.Fault)
   DecodeError(String)
 }
+pub fn[O] CallOutcome::fault_view(Self[O]) -> FaultView?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ConformanceFailure {
   VerifyFailed(Array[@core.VerifyIssue])
   TransportError(String)
   OutputMismatch(String)
+  FaultMismatch(String)
+  TraceMismatch(String)
   MutationCountMismatch(expected~ : Int32, actual~ : Int32)
   SecurityViolation(String)
   PrivacyLeak(String)
 }
 
 #derive(Eq, @debug.Debug)
+pub struct FaultView {
+  code : String
+  status : Int32
+  retryable : Bool
+  retry_after_ms : Int32?
+  hint : String?
+  pointer : String?
+  field_errors : Array[@schema.FieldError]
+  suggested_ops : Array[String]
+}
+pub fn FaultView::from_fault(@spec.Fault) -> Self
+pub fn FaultView::from_json(@json.Json) -> Self?
+
+#derive(Eq, @debug.Debug)
 pub(all) enum HttpCallOutcome[O] {
   Ok(Int32, O)
-  Error(Int32, String)
+  EmptyOk(Int32)
+  HttpFault(Int32, FaultView, String)
+  RawError(Int32, String)
+  BuildError(String)
   DecodeError(Int32, String)
 }
+pub fn[O] HttpCallOutcome::fault_view(Self[O]) -> FaultView?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum McpCallOutcome[O] {
   ToolOk(O)
-  ToolFault(@json.Json)
+  ToolFault(FaultView, @json.Json)
   ProtocolError(Int32, String)
-  HttpError(Int32, String)
+  HttpError(Int32, FaultView?, String)
+  BuildError(String)
   DecodeError(String)
 }
+pub fn[O] McpCallOutcome::fault_view(Self[O]) -> FaultView?
 
 pub struct TestHarness[Env] {
   app : @core.App[Env]
@@ -74,7 +102,7 @@ pub async fn[Env, I, O, E] TestHarness::http_call(Self[Env], @spec.OpSpec[I, O, 
 pub async fn[Env] TestHarness::mcp_http(Self[Env], Env, @json.Json, headers? : Array[(String, String)], protocol_version? : String) -> @http.HttpResponse
 pub async fn[Env, I, O, E] TestHarness::mcp_http_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, headers? : Array[(String, String)], replay_key? : String, protocol_version? : String) -> McpCallOutcome[O]
 pub async fn[Env, I, O, E] TestHarness::mcp_stdio_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, identity~ : @core.Identity, replay_key? : String) -> McpCallOutcome[O]
-pub fn[Env] TestHarness::new(@core.App[Env], authenticator? : &@core.Authenticator, trusted_origins? : Array[String], allowed_mcp_origins? : Array[String], allow_loopback_mcp_origins? : Bool, exposure? : @mcp.ExposureMode, discovery? : @http.DiscoveryConfig, replay_ttl_ms? : Int32, start_ms? : Int64) -> Self[Env]
+pub fn[Env] TestHarness::new(@core.App[Env], authenticator? : &@core.Authenticator, trusted_origins? : Array[String], allowed_mcp_origins? : Array[String], allow_loopback_mcp_origins? : Bool, exposure? : @mcp.ExposureMode, server_info? : @mcp.ServerInfo, discovery? : @http.DiscoveryConfig, mount_discovery? : Bool, replay_ttl_ms? : Int32, start_ms? : Int64) -> Self[Env]
 pub fn[Env] TestHarness::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
 
 pub struct VirtualClock {
