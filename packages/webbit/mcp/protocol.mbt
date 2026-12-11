@@ -13,7 +13,6 @@ fn jsonrpc_err(
   code : Int32,
   message : String,
   data? : Json,
-  protocol_version~ : String = "2025-11-25",
 ) -> Json {
   let err_obj : Map[String, Json] = Map([])
   err_obj["code"] = Json::number(code.to_double())
@@ -23,9 +22,8 @@ fn jsonrpc_err(
   }
   let obj : Map[String, Json] = Map([])
   obj["jsonrpc"] = Json::string("2.0")
-  match id {
-    Some(i) => obj["id"] = i.to_json()
-    None => if protocol_version == "2025-03-26" { obj["id"] = Json::null() }
+  if id is Some(i) {
+    obj["id"] = i.to_json()
   }
   obj["error"] = Json::object(err_obj)
   Json::object(obj)
@@ -438,7 +436,6 @@ fn[Env] McpServer::handle_initialize(
   self : McpServer[Env],
   id : JsonRpcId,
   params : Json?,
-  protocol_version : String,
 ) -> McpDispatchOutcome {
   guard params is Some(Object(m)) else {
     return Response(
@@ -446,7 +443,6 @@ fn[Env] McpServer::handle_initialize(
         Some(id),
         -32602,
         "initialize requires an object params payload",
-        protocol_version~,
       ),
     )
   }
@@ -459,7 +455,6 @@ fn[Env] McpServer::handle_initialize(
             Some(id),
             -32602,
             "initialize requires a non-empty string params.protocolVersion",
-            protocol_version~,
           ),
         )
       }
@@ -471,7 +466,6 @@ fn[Env] McpServer::handle_initialize(
           Some(id),
           -32602,
           "initialize requires a non-empty string params.protocolVersion",
-          protocol_version~,
         ),
       )
   }
@@ -481,7 +475,6 @@ fn[Env] McpServer::handle_initialize(
         Some(id),
         -32602,
         "initialize requires an object params.capabilities",
-        protocol_version~,
       ),
     )
   }
@@ -491,7 +484,6 @@ fn[Env] McpServer::handle_initialize(
         Some(id),
         -32602,
         "initialize requires an object params.clientInfo",
-        protocol_version~,
       ),
     )
   }
@@ -503,7 +495,6 @@ fn[Env] McpServer::handle_initialize(
           Some(id),
           -32602,
           "initialize params.clientInfo requires non-empty string name and string version",
-          protocol_version~,
         ),
       )
   }
@@ -542,7 +533,6 @@ fn[Env] McpServer::handle_tools_list(
   id : JsonRpcId,
   params : Json?,
   principal : @core.Principal?,
-  protocol_version : String,
 ) -> McpDispatchOutcome {
   match params {
     None => ()
@@ -555,7 +545,6 @@ fn[Env] McpServer::handle_tools_list(
               Some(id),
               -32602,
               "tools/list params.cursor must be a string",
-              protocol_version~,
             ),
           )
       }
@@ -565,7 +554,6 @@ fn[Env] McpServer::handle_tools_list(
           Some(id),
           -32602,
           "tools/list params must be an object when provided",
-          protocol_version~,
         ),
       )
   }
@@ -820,7 +808,6 @@ async fn[Env] McpServer::handle_tools_call(
   params : Json?,
   header_replay_key : String?,
   deps : @core.RuntimeDeps,
-  protocol_version : String,
 ) -> McpDispatchOutcome {
   guard params is Some(Object(pm)) else {
     return Response(
@@ -828,7 +815,6 @@ async fn[Env] McpServer::handle_tools_call(
         Some(id),
         -32602,
         "tools/call requires an object params payload",
-        protocol_version~,
       ),
     )
   }
@@ -841,7 +827,6 @@ async fn[Env] McpServer::handle_tools_call(
             Some(id),
             -32602,
             "tools/call requires non-empty string params.name",
-            protocol_version~,
           ),
         )
       }
@@ -853,7 +838,6 @@ async fn[Env] McpServer::handle_tools_call(
           Some(id),
           -32602,
           "tools/call requires non-empty string params.name",
-          protocol_version~,
         ),
       )
   }
@@ -866,14 +850,12 @@ async fn[Env] McpServer::handle_tools_call(
           Some(id),
           -32602,
           "tools/call params.arguments must be a JSON object",
-          protocol_version~,
         ),
       )
   }
   let replay_key = match extract_meta_replay_key(pm, header_replay_key) {
     Ok(k) => k
-    Err(msg) =>
-      return Response(jsonrpc_err(Some(id), -32602, msg, protocol_version~))
+    Err(msg) => return Response(jsonrpc_err(Some(id), -32602, msg))
   }
 
   let progressive_active = self.is_progressive_active(principal)
@@ -948,7 +930,6 @@ async fn[Env] McpServer::handle_tools_call(
         Some(id),
         -32602,
         "progressive discovery is active; invoke '\{tool_name}' via webbit_call_op",
-        protocol_version~,
       ),
     )
   }
@@ -967,14 +948,7 @@ async fn[Env] McpServer::handle_tools_call(
       req=req_meta,
     ) {
     None =>
-      Response(
-        jsonrpc_err(
-          Some(id),
-          -32602,
-          "unknown MCP tool '\{tool_name}'",
-          protocol_version~,
-        ),
-      )
+      Response(jsonrpc_err(Some(id), -32602, "unknown MCP tool '\{tool_name}'"))
     Some(Ok(out_json)) => Response(jsonrpc_ok(id, tool_ok_result(out_json)))
     Some(Err(fault)) => Response(jsonrpc_ok(id, tool_fault_result(fault)))
   }
@@ -1002,6 +976,10 @@ fn validate_client_response_envelope(
     return false
   }
   if has_result {
+    guard m.get("result") is Some(Object(rm)) else { return false }
+    if rm.get("_meta") is Some(meta) && !(meta is Object(_)) {
+      return false
+    }
     match m.get("id") {
       Some(raw_id) => parse_rpc_id(raw_id) is Some(_)
       None => false
@@ -1011,12 +989,24 @@ fn validate_client_response_envelope(
       return false
     }
     match m.get("id") {
-      None => true
-      Some(Null) => protocol_version == "2025-03-26"
+      None => protocol_version == "2025-11-25"
       Some(raw_id) => parse_rpc_id(raw_id) is Some(_)
     }
   } else {
     false
+  }
+}
+
+///|
+fn validate_common_params_envelope(params : Json?) -> String? {
+  match params {
+    None => None
+    Some(Object(pm)) =>
+      match pm.get("_meta") {
+        None | Some(Object(_)) => None
+        Some(_) => Some("params._meta must be a JSON object")
+      }
+    Some(_) => Some("params must be a JSON object when provided")
   }
 }
 
@@ -1036,7 +1026,6 @@ async fn[Env] McpServer::dispatch_single_object(
         None,
         -32600,
         "Invalid Request: missing or unsupported jsonrpc version (expected '2.0')",
-        protocol_version~,
       ),
     )
   }
@@ -1050,27 +1039,16 @@ async fn[Env] McpServer::dispatch_single_object(
           None,
           -32600,
           "Invalid Request: malformed JSON-RPC response envelope",
-          protocol_version~,
         ),
       )
     }
     return HttpBadRequest(
-      jsonrpc_err(
-        None,
-        -32600,
-        "Invalid Request: missing method",
-        protocol_version~,
-      ),
+      jsonrpc_err(None, -32600, "Invalid Request: missing method"),
     )
   }
   guard m.get("method") is Some(String(rpc_method)) else {
     return HttpBadRequest(
-      jsonrpc_err(
-        None,
-        -32600,
-        "Invalid Request: method must be a string",
-        protocol_version~,
-      ),
+      jsonrpc_err(None, -32600, "Invalid Request: method must be a string"),
     )
   }
   let id_opt : JsonRpcId? = match m.get("id") {
@@ -1084,7 +1062,6 @@ async fn[Env] McpServer::dispatch_single_object(
               None,
               -32600,
               "Invalid Request: id must be a string or exact integer (never null)",
-              protocol_version~,
             ),
           )
       }
@@ -1093,6 +1070,11 @@ async fn[Env] McpServer::dispatch_single_object(
 
   match id_opt {
     None => {
+      if validate_common_params_envelope(params) is Some(err_msg) {
+        return HttpBadRequest(
+          jsonrpc_err(None, -32600, "Invalid Request: \{err_msg}"),
+        )
+      }
       if rpc_method == "notifications/cancelled" {
         if params is Some(Object(pm)) && pm.get("requestId") is Some(rid) {
           if parse_rpc_id(rid) is Some(target_id) {
@@ -1102,9 +1084,12 @@ async fn[Env] McpServer::dispatch_single_object(
       }
       Accepted
     }
-    Some(id) =>
+    Some(id) => {
+      if validate_common_params_envelope(params) is Some(err_msg) {
+        return Response(jsonrpc_err(Some(id), -32602, err_msg))
+      }
       self.dispatch_request(
-        id, rpc_method, params, env, principal, header_replay_key, deps, protocol_version,
+        id, rpc_method, params, env, principal, header_replay_key, deps,
       ) catch {
         _ => {
           if deps.trace is Some(sink) {
@@ -1117,19 +1102,18 @@ async fn[Env] McpServer::dispatch_single_object(
               ),
             )
           }
-          Response(
-            jsonrpc_err(Some(id), -32603, "Internal error", protocol_version~),
-          )
+          Response(jsonrpc_err(Some(id), -32603, "Internal error"))
         }
       }
+    }
   }
 }
 
 ///|
-/// Dispatch a single raw UTF-8 JSON-RPC 2.0 message string through the MCP protocol engine.
-/// Rejects JSON-RPC batch arrays under `2025-11-25` / `2025-06-18` (accepting
-/// batches only when `protocol_version == "2025-03-26"`), and maps unexpected
-/// non-cancellation errors to `-32603`.
+/// Dispatch a single raw UTF-8 JSON-RPC 2.0 message string through the MCP
+/// protocol engine (`2025-11-25` / `2025-06-18`; unconditionally rejects
+/// JSON-RPC batch arrays with `-32600` and maps unexpected non-cancellation
+/// errors to `-32603`).
 pub async fn[Env] McpServer::dispatch_raw(
   self : McpServer[Env],
   env : Env,
@@ -1142,12 +1126,7 @@ pub async fn[Env] McpServer::dispatch_raw(
   let parsed = try @json.parse(raw_json, reject_duplicate_keys=true) catch {
     _ =>
       return HttpBadRequest(
-        jsonrpc_err(
-          None,
-          -32700,
-          "Parse error: invalid JSON payload",
-          protocol_version~,
-        ),
+        jsonrpc_err(None, -32700, "Parse error: invalid JSON payload"),
       )
   } noraise {
     v => v
@@ -1175,55 +1154,14 @@ pub async fn[Env] McpServer::dispatch_json(
 ) -> McpDispatchOutcome {
   let effective_deps = deps.unwrap_or(self.config.deps)
   match msg {
-    Array(items) => {
-      if protocol_version != "2025-03-26" {
-        return HttpBadRequest(
-          jsonrpc_err(
-            None,
-            -32600,
-            "Invalid Request: JSON-RPC batch arrays are not supported in MCP \{protocol_version}",
-            protocol_version~,
-          ),
-        )
-      }
-      if items.length() == 0 {
-        return HttpBadRequest(
-          jsonrpc_err(
-            None,
-            -32600,
-            "Invalid Request: empty JSON-RPC batch",
-            protocol_version~,
-          ),
-        )
-      }
-      let responses : Array[Json] = []
-      for item in items {
-        match item {
-          Object(m) =>
-            match
-              self.dispatch_single_object(
-                env, principal, m, header_replay_key, effective_deps, protocol_version,
-              ) {
-              Response(r) | HttpBadRequest(r) => responses.push(r)
-              Accepted | CancelRequested(_) => ()
-            }
-          _ =>
-            responses.push(
-              jsonrpc_err(
-                None,
-                -32600,
-                "Invalid Request: batch element must be a JSON object",
-                protocol_version~,
-              ),
-            )
-        }
-      }
-      if responses.length() == 0 {
-        Accepted
-      } else {
-        Response(Json::array(responses))
-      }
-    }
+    Array(_) =>
+      HttpBadRequest(
+        jsonrpc_err(
+          None,
+          -32600,
+          "Invalid Request: JSON-RPC batch arrays are not supported",
+        ),
+      )
     Object(m) =>
       self.dispatch_single_object(
         env, principal, m, header_replay_key, effective_deps, protocol_version,
@@ -1234,7 +1172,6 @@ pub async fn[Env] McpServer::dispatch_json(
           None,
           -32600,
           "Invalid Request: message must be a JSON object",
-          protocol_version~,
         ),
       )
   }
@@ -1250,38 +1187,18 @@ async fn[Env] McpServer::dispatch_request(
   principal : @core.Principal?,
   header_replay_key : String?,
   deps : @core.RuntimeDeps,
-  protocol_version : String,
 ) -> McpDispatchOutcome {
   match rpc_method {
-    "initialize" => self.handle_initialize(id, params, protocol_version)
-    "ping" =>
-      match params {
-        None | Some(Object(_)) =>
-          Response(jsonrpc_ok(id, Json::object(Map([]))))
-        Some(_) =>
-          Response(
-            jsonrpc_err(
-              Some(id),
-              -32602,
-              "ping params must be an object when provided",
-              protocol_version~,
-            ),
-          )
-      }
-    "tools/list" =>
-      self.handle_tools_list(id, params, principal, protocol_version)
+    "initialize" => self.handle_initialize(id, params)
+    "ping" => Response(jsonrpc_ok(id, Json::object(Map([]))))
+    "tools/list" => self.handle_tools_list(id, params, principal)
     "tools/call" =>
       self.handle_tools_call(
-        id, env, principal, params, header_replay_key, deps, protocol_version,
+        id, env, principal, params, header_replay_key, deps,
       )
     _ =>
       Response(
-        jsonrpc_err(
-          Some(id),
-          -32601,
-          "Method not found: '\{rpc_method}'",
-          protocol_version~,
-        ),
+        jsonrpc_err(Some(id), -32601, "Method not found: '\{rpc_method}'"),
       )
   }
 }

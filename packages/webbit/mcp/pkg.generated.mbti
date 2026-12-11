@@ -37,11 +37,12 @@ pub struct InFlightRegistry {
   max_in_flight : Int32
   // private fields
 }
+pub fn InFlightRegistry::attach_cancel(Self, InFlightTicket, () -> Unit) -> Unit
 pub fn InFlightRegistry::cancel(Self, JsonRpcId) -> Bool
 pub fn InFlightRegistry::complete(Self, InFlightTicket) -> Unit
 pub fn InFlightRegistry::len(Self) -> Int32
 pub fn InFlightRegistry::new(max_in_flight? : Int32) -> Self
-pub fn InFlightRegistry::try_admit(Self, JsonRpcId, () -> Unit) -> AdmissionResult
+pub fn InFlightRegistry::try_admit(Self, JsonRpcId, cancel_fn? : () -> Unit) -> AdmissionResult
 
 #derive(Eq, @debug.Debug)
 pub struct InFlightTicket {

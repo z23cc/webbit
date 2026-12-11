@@ -253,7 +253,6 @@ pub async fn[Env] McpServer::handle_http(
           None,
           -32700,
           "Parse error: request body is not valid UTF-8",
-          protocol_version=effective_version,
         ),
         headers=mcp_http_headers(),
       )

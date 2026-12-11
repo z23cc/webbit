@@ -28,16 +28,9 @@ test "parse_rpc_id preserves exact 64-bit integers beyond 2^53 and rejects fract
 }
 
 ///|
-test "jsonrpc_err omits id under 2025-11-25 and emits id:null under 2025-03-26" {
-  let nov = jsonrpc_err(None, -32700, "Parse error").stringify()
-  assert_true(!nov.contains("\"id\""))
-  let mar = jsonrpc_err(
-    None,
-    -32700,
-    "Parse error",
-    protocol_version="2025-03-26",
-  ).stringify()
-  assert_true(mar.contains("\"id\":null"))
+test "jsonrpc_err omits id when id is None" {
+  let err_wire = jsonrpc_err(None, -32700, "Parse error").stringify()
+  assert_true(!err_wire.contains("\"id\""))
 }
 
 ///|
@@ -83,38 +76,46 @@ test "peek_stdio_line classifies cancel notifications, protects initialize, and 
 }
 
 ///|
-test "InFlightRegistry enforces duplicate-ID rejection, bounded capacity, and generation-checked completion" {
+test "InFlightRegistry enforces duplicate-ID rejection, holds capacity until complete after cancel, and checks ticket generation" {
   let reg = InFlightRegistry::new(max_in_flight=2)
-  let mut c1 = false
-  let mut c2 = false
-  let t1 = match reg.try_admit(Str("a"), () => c1 = true) {
+  let mut c1_count = 0
+  let mut c2_count = 0
+  let t1 = match reg.try_admit(Str("a")) {
     Admitted(t) => t
     _ => abort("expected admission 1")
   }
-  assert_eq(reg.try_admit(Str("a"), () => ()), DuplicateId)
-  let t2 = match reg.try_admit(Str("b"), () => c2 = true) {
+  reg.attach_cancel(t1, () => c1_count += 1)
+  assert_eq(reg.try_admit(Str("a")), DuplicateId)
+  let t2 = match reg.try_admit(Str("b"), cancel_fn=() => c2_count += 1) {
     Admitted(t) => t
     _ => abort("expected admission 2")
   }
-  assert_eq(reg.try_admit(Str("c"), () => ()), AtCapacity(limit=2))
+  assert_eq(reg.try_admit(Str("c")), AtCapacity(limit=2))
   assert_eq(reg.len(), 2)
 
   assert_true(reg.cancel(Str("a")))
-  assert_true(c1)
+  assert_eq(c1_count, 1)
+  assert_true(!reg.cancel(Str("a")))
+  assert_eq(c1_count, 1)
+  assert_eq(reg.len(), 2)
+  assert_eq(reg.try_admit(Str("c")), AtCapacity(limit=2))
+
+  reg.complete(t1)
   assert_eq(reg.len(), 1)
 
   let mut c1_reused = false
-  let t1_new = match reg.try_admit(Str("a"), () => c1_reused = true) {
+  let t1_new = match reg.try_admit(Str("a")) {
     Admitted(t) => t
-    _ => abort("expected re-admission of 'a' after cancel")
+    _ => abort("expected re-admission of 'a' after complete")
   }
   reg.complete(t1)
   assert_eq(reg.len(), 2)
   assert_true(reg.cancel(Str("a")))
+  reg.attach_cancel(t1_new, () => c1_reused = true)
   assert_true(c1_reused)
   reg.complete(t1_new)
   reg.complete(t2)
-  assert_true(!c2)
+  assert_eq(c2_count, 0)
   assert_eq(reg.len(), 0)
 }
 

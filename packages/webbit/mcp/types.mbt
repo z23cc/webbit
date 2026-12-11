@@ -29,8 +29,9 @@ pub fn ServerInfo::new(
 
 ///|
 /// Default MCP protocol versions supported, ordered newest-first.
+/// Legacy `2025-03-26` (pre-header, JSON-RPC batching) is intentionally excluded.
 pub fn default_supported_versions() -> Array[String] {
-  ["2025-11-25", "2025-06-18", "2025-03-26"]
+  ["2025-11-25", "2025-06-18"]
 }
 
 ///|

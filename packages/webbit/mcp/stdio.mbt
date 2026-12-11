@@ -184,12 +184,15 @@ pub(all) enum AdmissionResult {
 ///|
 priv struct InFlightEntry {
   generation : Int64
-  cancel_fn : () -> Unit
+  mut cancel_fn : (() -> Unit)?
+  mut cancelled : Bool
 }
 
 ///|
 /// Bounded per-connection table of cancellable in-flight STDIO requests keyed
 /// by `JsonRpcId` with monotonic generation tokens and admission backpressure.
+/// Capacity slots remain occupied after `cancel(id)` until the worker exits
+/// and calls `complete(ticket)`, preventing overload during `nocancel` cleanup.
 pub struct InFlightRegistry {
   max_in_flight : Int32
   priv entries : Map[JsonRpcId, InFlightEntry]
@@ -203,13 +206,13 @@ pub fn InFlightRegistry::new(max_in_flight~ : Int32 = 64) -> InFlightRegistry {
 }
 
 ///|
-/// Attempt to admit a cancellable in-flight request. Fails closed with
-/// `DuplicateId` if `id` is already active, or `AtCapacity` if `max_in_flight`
-/// concurrent requests are already running.
+/// Reserve an in-flight slot BEFORE spawning a worker task. Fails closed with
+/// `DuplicateId` if `id` is already occupied, or `AtCapacity` if `max_in_flight`
+/// slots are currently occupied (including tasks still winding down after cancel).
 pub fn InFlightRegistry::try_admit(
   self : InFlightRegistry,
   id : JsonRpcId,
-  cancel_fn : () -> Unit,
+  cancel_fn? : () -> Unit,
 ) -> AdmissionResult {
   if self.entries.contains(id) {
     return DuplicateId
@@ -219,12 +222,31 @@ pub fn InFlightRegistry::try_admit(
   }
   let gen = self.next_gen
   self.next_gen += 1L
-  self.entries[id] = { generation: gen, cancel_fn, }
+  self.entries[id] = { generation: gen, cancel_fn, cancelled: false, }
   Admitted({ id, generation: gen, })
 }
 
 ///|
-/// Release an admitted ticket only if the stored generation still matches.
+/// Attach a cancellation callback to an already-admitted ticket after spawning
+/// its task. If `cancel(id)` already fired before `attach_cancel`, invokes
+/// `cancel_fn` immediately.
+pub fn InFlightRegistry::attach_cancel(
+  self : InFlightRegistry,
+  ticket : InFlightTicket,
+  cancel_fn : () -> Unit,
+) -> Unit {
+  if self.entries.get(ticket.id) is Some(entry) &&
+    entry.generation == ticket.generation {
+    entry.cancel_fn = Some(cancel_fn)
+    if entry.cancelled {
+      cancel_fn()
+    }
+  }
+}
+
+///|
+/// Release an admitted slot when the worker finishes, only if the stored
+/// generation still matches.
 pub fn InFlightRegistry::complete(
   self : InFlightRegistry,
   ticket : InFlightTicket,
@@ -237,19 +259,22 @@ pub fn InFlightRegistry::complete(
 }
 
 ///|
-/// Trigger cancellation for an active `JsonRpcId`, returning `true` if found.
-/// Unknown or already-completed IDs are safely ignored (`false`).
+/// Trigger cancellation for an active `JsonRpcId` at most once, returning
+/// `true` if newly cancelled. The capacity slot stays held until the worker
+/// finishes cleanup and calls `complete(ticket)`.
 pub fn InFlightRegistry::cancel(
   self : InFlightRegistry,
   id : JsonRpcId,
 ) -> Bool {
   match self.entries.get(id) {
-    Some(entry) => {
-      self.entries.remove(id)
-      (entry.cancel_fn)()
+    Some(entry) if !entry.cancelled => {
+      entry.cancelled = true
+      if entry.cancel_fn is Some(f) {
+        f()
+      }
       true
     }
-    None => false
+    _ => false
   }
 }
 
@@ -389,7 +414,7 @@ pub async fn[Env] StdioSession::handle_line(
 /// Build a JSON-RPC `-32600` or `-32001` overload/duplicate-ID error frame
 /// when `InFlightRegistry::try_admit` rejects an incoming STDIO request.
 pub fn[Env] StdioSession::rejection_frame(
-  self : StdioSession[Env],
+  _self : StdioSession[Env],
   id : JsonRpcId,
   admission : AdmissionResult,
 ) -> Bytes? {
@@ -402,7 +427,6 @@ pub fn[Env] StdioSession::rejection_frame(
             Some(id),
             -32600,
             "Invalid Request: duplicate in-flight request id",
-            protocol_version=self.protocol_version,
           ),
         ),
       )
@@ -413,7 +437,6 @@ pub fn[Env] StdioSession::rejection_frame(
             Some(id),
             -32001,
             "Server busy: in-flight STDIO request limit (\{limit}) reached",
-            protocol_version=self.protocol_version,
           ),
         ),
       )
