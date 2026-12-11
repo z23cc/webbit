@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "z23cc/webbit/contract"
+package "z23cc/webbit/spec"
 
 import {
   "moonbitlang/core/debug",
@@ -13,6 +13,12 @@ import {
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) enum Access {
+  Public
+  Authenticated(Array[String])
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum Effect {
   ReadOnly
   Mutating
@@ -20,7 +26,7 @@ pub(all) enum Effect {
 }
 
 #derive(Eq, @debug.Debug)
-pub(all) struct Fault {
+pub struct Fault {
   code : String
   category : FaultCategory
   message : String
@@ -31,13 +37,16 @@ pub(all) struct Fault {
   hint : String?
   suggested_ops : Array[String]
 }
-pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, hint? : String, suggested_ops? : Array[String]) -> Self
-pub fn Fault::forbidden(String, required_scope? : String) -> Self
+pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, retry_after_ms? : Int32, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::forbidden(String, code? : String, required_scope? : String) -> Self
 pub fn Fault::http_status(Self) -> Int32
+pub fn Fault::internal(String, code? : String, hint? : String) -> Self
 pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::rate_limited(String, retry_after_ms? : Int32, code? : String, hint? : String) -> Self
 pub fn Fault::to_json(Self) -> @json.Json
-pub fn Fault::unauthorized(String) -> Self
-pub fn Fault::validation(Array[@schema.FieldError], hint? : String) -> Self
+pub fn Fault::transient(code~ : String, message~ : String, retry_after_ms? : Int32, hint? : String) -> Self
+pub fn Fault::unauthorized(String, code? : String) -> Self
+pub fn Fault::validation(Array[@schema.FieldError], code? : String, message? : String, hint? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum FaultCategory {
@@ -52,24 +61,32 @@ pub(all) enum FaultCategory {
 }
 
 #derive(Eq, @debug.Debug)
-pub(all) struct HttpBind {
+pub struct HttpBind {
   verb : HttpMethod
   path : String
+  success_status : Int32
 }
+pub fn HttpBind::new(HttpMethod, String, success_status? : Int32) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum HttpMethod {
   Get
+  Head
   Post
   Put
   Patch
   Delete
+  Options
 }
 
 #derive(Eq, @debug.Debug)
-pub(all) struct McpBind {
-  tool_name : String
+pub struct McpBind {
+  tool_name : String?
+  title : String?
 }
+pub fn McpBind::default(title? : String) -> Self
+pub fn McpBind::named(String, title? : String) -> Self
+pub fn McpBind::resolved_name(Self, String) -> String
 
 pub struct OpSpec[I, O, E] {
   name : String

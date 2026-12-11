@@ -1,9 +1,0 @@
-import {
-  "z23cc/webbit/schema",
-  "z23cc/webbit/contract",
-  "z23cc/webbit/core",
-  "z23cc/webbit/phase0_probe/contract" @probe_contract,
-  "moonbitlang/async",
-} for "test"
-
-supported_targets = "+native"

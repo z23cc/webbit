@@ -1,4 +1,14 @@
 ///|
+/// Single source of truth for operation visibility and auth requirements.
+/// Drives `App::invoke`, `App::discover`, `App::list_toolsets`, OpenAPI `security`,
+/// and MCP `tools/list` filtering.
+#derive(Debug, Eq)
+pub(all) enum Access {
+  Public
+  Authenticated(Array[String])
+}
+
+///|
 /// Side-effect classification of an operation (orthogonal to `idempotent`).
 #derive(Debug, Eq)
 pub(all) enum Effect {
@@ -11,23 +21,55 @@ pub(all) enum Effect {
 #derive(Debug, Eq)
 pub(all) enum HttpMethod {
   Get
+  Head
   Post
   Put
   Patch
   Delete
+  Options
 }
 
 ///|
+/// Read-only HTTP binding descriptor (use `HttpBind::new` so future fields do
+/// not break callers).
 #derive(Debug, Eq)
-pub(all) struct HttpBind {
+pub struct HttpBind {
   verb : HttpMethod
   path : String
+  success_status : Int32
 }
 
 ///|
+pub fn HttpBind::new(
+  verb : HttpMethod,
+  path : String,
+  success_status~ : Int32 = 200,
+) -> HttpBind {
+  { verb, path, success_status, }
+}
+
+///|
+/// Read-only MCP tool binding descriptor. When `tool_name` is omitted, it
+/// defaults to `OpSpec.name`.
 #derive(Debug, Eq)
-pub(all) struct McpBind {
-  tool_name : String
+pub struct McpBind {
+  tool_name : String?
+  title : String?
+}
+
+///|
+pub fn McpBind::default(title? : String) -> McpBind {
+  { tool_name: None, title, }
+}
+
+///|
+pub fn McpBind::named(tool_name : String, title? : String) -> McpBind {
+  { tool_name: Some(tool_name), title, }
+}
+
+///|
+pub fn McpBind::resolved_name(self : McpBind, op_name : String) -> String {
+  self.tool_name.unwrap_or(op_name)
 }
 
 ///|
@@ -44,9 +86,10 @@ pub(all) enum FaultCategory {
 }
 
 ///|
-/// Unified structured error returned across HTTP, MCP, and future WebMCP surfaces.
+/// Read-only structured error returned across HTTP, MCP, and future WebMCP
+/// surfaces. Construct via category constructors so future fields stay non-breaking.
 #derive(Debug, Eq)
-pub(all) struct Fault {
+pub struct Fault {
   code : String
   category : FaultCategory
   message : String
@@ -75,6 +118,8 @@ pub fn Fault::http_status(self : Fault) -> Int32 {
 ///|
 pub fn Fault::validation(
   field_errors : Array[@schema.FieldError],
+  code~ : String = "input.invalid",
+  message~ : String = "input validation failed",
   hint? : String,
 ) -> Fault {
   let first_ptr = if field_errors.length() > 0 {
@@ -83,24 +128,27 @@ pub fn Fault::validation(
     None
   }
   {
-    code: "input.invalid",
+    code,
     category: Validation,
-    message: "input validation failed",
+    message,
     pointer: first_ptr,
-    retryable: true,
+    retryable: false,
     retry_after_ms: None,
     field_errors,
     hint: Some(
-      hint.unwrap_or("Fix the reported JSON Pointer fields and retry."),
+      hint.unwrap_or("Fix the reported JSON Pointer fields and submit again."),
     ),
     suggested_ops: [],
   }
 }
 
 ///|
-pub fn Fault::unauthorized(message : String) -> Fault {
+pub fn Fault::unauthorized(
+  message : String,
+  code~ : String = "auth.unauthorized",
+) -> Fault {
   {
-    code: "auth.unauthorized",
+    code,
     category: Unauthorized,
     message,
     pointer: None,
@@ -113,13 +161,17 @@ pub fn Fault::unauthorized(message : String) -> Fault {
 }
 
 ///|
-pub fn Fault::forbidden(message : String, required_scope? : String) -> Fault {
+pub fn Fault::forbidden(
+  message : String,
+  code~ : String = "auth.forbidden",
+  required_scope? : String,
+) -> Fault {
   let hint = match required_scope {
     Some(s) => "Caller lacks required scope '\{s}'."
     None => "Caller is not permitted to perform this operation."
   }
   {
-    code: "auth.forbidden",
+    code,
     category: Forbidden,
     message,
     pointer: None,
@@ -136,7 +188,8 @@ pub fn Fault::conflict(
   code~ : String,
   message~ : String,
   pointer? : String,
-  retryable~ : Bool = true,
+  retryable~ : Bool = false,
+  retry_after_ms? : Int32,
   hint? : String,
   suggested_ops~ : Array[String] = [],
 ) -> Fault {
@@ -146,7 +199,7 @@ pub fn Fault::conflict(
     message,
     pointer,
     retryable,
-    retry_after_ms: None,
+    retry_after_ms,
     field_errors: [],
     hint,
     suggested_ops,
@@ -175,10 +228,73 @@ pub fn Fault::not_found(
 }
 
 ///|
+pub fn Fault::rate_limited(
+  message : String,
+  retry_after_ms~ : Int32 = 1000,
+  code~ : String = "rate.limited",
+  hint? : String,
+) -> Fault {
+  {
+    code,
+    category: RateLimited,
+    message,
+    pointer: None,
+    retryable: true,
+    retry_after_ms: Some(retry_after_ms),
+    field_errors: [],
+    hint: Some(hint.unwrap_or("Wait for retry_after_ms and retry.")),
+    suggested_ops: [],
+  }
+}
+
+///|
+pub fn Fault::transient(
+  code~ : String,
+  message~ : String,
+  retry_after_ms~ : Int32 = 500,
+  hint? : String,
+) -> Fault {
+  {
+    code,
+    category: Transient,
+    message,
+    pointer: None,
+    retryable: true,
+    retry_after_ms: Some(retry_after_ms),
+    field_errors: [],
+    hint: Some(hint.unwrap_or("Temporary failure; retry with backoff.")),
+    suggested_ops: [],
+  }
+}
+
+///|
+pub fn Fault::internal(
+  message : String,
+  code~ : String = "internal.error",
+  hint? : String,
+) -> Fault {
+  {
+    code,
+    category: Internal,
+    message,
+    pointer: None,
+    retryable: false,
+    retry_after_ms: None,
+    field_errors: [],
+    hint,
+    suggested_ops: [],
+  }
+}
+
+///|
+/// Serialize as RFC 9457 Problem Details with structured agent-recovery extensions.
 pub fn Fault::to_json(self : Fault) -> Json {
   let out : Map[String, Json] = Map([])
-  out["code"] = Json::string(self.code)
+  out["type"] = Json::string("urn:webbit:fault:\{self.code}")
+  out["title"] = Json::string(self.code)
   out["status"] = Json::number(self.http_status().to_double())
+  out["detail"] = Json::string(self.message)
+  out["code"] = Json::string(self.code)
   out["message"] = Json::string(self.message)
   out["retryable"] = Json::boolean(self.retryable)
   if self.pointer is Some(p) {
@@ -210,15 +326,13 @@ pub fn Fault::to_json(self : Fault) -> Json {
 }
 
 ///|
-/// Every domain `suberror` mapped into an `Op` implements `IntoFault` with an
-/// exhaustive `match` so adding a new error variant breaks compilation until mapped.
+/// Every domain `suberror` bound to an `Op` implements `IntoFault` exhaustively.
 pub(open) trait IntoFault {
   fn fault(Self) -> Fault
 }
 
 ///|
-/// Target-neutral operation specification (zero async/server-IO dependencies;
-/// compiles identically on `native`, `js`, and `wasm-gc`).
+/// Target-neutral operation specification (zero async/server-IO dependencies).
 pub struct OpSpec[I, O, E] {
   name : String
   toolset : String

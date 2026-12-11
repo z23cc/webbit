@@ -1,0 +1,214 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit/core"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], Policy[Env, C], async (C, I) -> O raise E) -> Op[Env]
+
+pub fn canonical_json_sha256(@json.Json) -> String
+
+pub fn sha256_hex(String) -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror PolicyError {
+  Unauthenticated(String)
+  Forbidden(String)
+}
+pub impl @spec.IntoFault for PolicyError
+
+// Types and methods
+pub struct App[Env] {
+  // private fields
+}
+pub fn[Env] App::add(Self[Env], Op[Env]) -> Unit
+pub fn[Env] App::discover(Self[Env], toolset? : String, principal? : Principal, mcp_only? : Bool) -> Array[OpMeta]
+pub async fn[Env] App::invoke(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]
+pub async fn[Env] App::invoke_mcp_tool(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]?
+pub fn[Env] App::list_toolsets(Self[Env], principal? : Principal, mcp_only? : Bool) -> Array[String]
+pub fn[Env] App::new() -> Self[Env]
+pub fn[Env] App::register_raw_decl(Self[Env], RawRouteDecl) -> Unit
+pub fn[Env] App::verify(Self[Env], strict? : Bool) -> Array[VerifyIssue]
+
+pub struct AuthInput {
+  verb : @spec.HttpMethod
+  path : String
+  // private fields
+}
+pub fn AuthInput::header(Self, String) -> String?
+pub fn AuthInput::headers_all(Self, String) -> Array[String]
+pub fn AuthInput::new(@spec.HttpMethod, String, Array[(String, String)]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AuthResult {
+  Anonymous
+  Authenticated(Identity, via~ : AuthVia)
+  Invalid(PolicyError)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AuthVia {
+  Bearer
+  Cookie
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BeginReplay {
+  Claimed(ReplayLease)
+  Replay(StoredReplay)
+  InFlight
+  DigestMismatch
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CredentialMode {
+  BearerToken
+  SessionCookieCsrfVerified
+  StdioLauncher
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Identity {
+  subject : String
+  tenant : String
+  scopes : Array[String]
+}
+pub fn Identity::new(subject~ : String, tenant? : String, scopes? : Array[String]) -> Self
+
+pub struct MemoryIdempotencyStore {
+  // private fields
+}
+pub fn MemoryIdempotencyStore::new() -> Self
+pub impl IdempotencyStore for MemoryIdempotencyStore
+
+pub struct MemoryTraceSink {
+  events : Array[TraceEvent]
+}
+pub fn MemoryTraceSink::new() -> Self
+pub impl TraceSink for MemoryTraceSink
+
+pub struct Op[Env] {
+  meta : OpMeta
+  // private fields
+}
+pub fn[Env] Op::meta(Self[Env]) -> OpMeta
+
+#derive(Eq, @debug.Debug)
+pub struct OpMeta {
+  name : String
+  toolset : String
+  summary : String
+  access : @spec.Access
+  effect : @spec.Effect
+  idempotent : Bool
+  input_schema : @json.Json
+  output_schema : @json.Json
+  http : @spec.HttpBind?
+  mcp : @spec.McpBind?
+  fault_catalog : Array[@spec.Fault]
+}
+
+pub struct Policy[Env, C] {
+  access : @spec.Access
+  // private fields
+}
+pub fn[Env, C] Policy::authenticated(scopes? : Array[String], grant~ : async (Env, Principal) -> C raise PolicyError) -> Self[Env, C]
+pub fn[Env] Policy::public_unit() -> Self[Env, Unit]
+pub fn[Env, C] Policy::public_with(async (Env, Principal?) -> C raise PolicyError) -> Self[Env, C]
+pub fn[Env] Policy::require_scopes(Array[String]) -> Self[Env, Principal]
+
+#derive(Eq, @debug.Debug)
+pub struct Principal {
+  subject : String
+  tenant : String
+  scopes : Array[String]
+  credential_mode : CredentialMode
+}
+pub fn Principal::from_bearer(Identity) -> Self
+pub fn Principal::from_cookie_csrf_verified(Identity) -> Self
+pub fn Principal::from_stdio_launcher(subject~ : String, tenant? : String, scopes? : Array[String]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct RawRouteDecl {
+  verb : @spec.HttpMethod
+  path : String
+  reason : String
+  access : @spec.Access
+}
+pub fn RawRouteDecl::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct ReplayLease {
+  scope : ReplayScope
+  // private fields
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct ReplayScope {
+  tenant : String
+  subject : String
+  op_name : String
+  key : String
+}
+pub fn ReplayScope::new(tenant~ : String, subject~ : String, op_name~ : String, key~ : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct RequestMeta {
+  replay_key : String?
+}
+pub fn RequestMeta::default() -> Self
+pub fn RequestMeta::new(replay_key? : String) -> Self
+
+pub struct RuntimeDeps {
+  idempotency : &IdempotencyStore?
+  trace : &TraceSink?
+  replay_ttl_ms : Int32
+}
+pub fn RuntimeDeps::default() -> Self
+pub fn RuntimeDeps::new(idempotency? : &IdempotencyStore, trace? : &TraceSink, replay_ttl_ms? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct StoredReplay {
+  digest_sha256 : String
+  output : @json.Json
+}
+pub fn StoredReplay::new(digest_sha256~ : String, output~ : @json.Json) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct TraceEvent {
+  op_name : String
+  subject : String?
+  redacted_input : @json.Json?
+  succeeded : Bool
+  replayed : Bool
+  fault_code : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub struct VerifyIssue {
+  op_name : String
+  code : String
+  message : String
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait Authenticator {
+  async fn authenticate(Self, AuthInput) -> AuthResult
+}
+
+pub(open) trait IdempotencyStore {
+  async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
+  async fn complete(Self, ReplayLease, StoredReplay) -> Unit
+  async fn abort(Self, ReplayLease) -> Unit nocancel
+}
+
+pub(open) trait TraceSink {
+  fn emit(Self, TraceEvent) -> Unit
+}

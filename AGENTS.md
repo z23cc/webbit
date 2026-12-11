@@ -1,40 +1,47 @@
 # Webbit — Coding Agent Guide
 
 `webbit` is an agent-first Web framework written in MoonBit (`moonc v1.0.0-rc2`).
-This guide records **verified** toolchain rules, architectural boundaries, and canonical patterns so every change compiles cleanly across targets on the first pass.
+This guide records **verified** toolchain rules, workspace boundaries, and the single canonical authoring recipe so coding agents produce compiling, drift-free code on the first pass.
 
-## Layered Architecture & Target Rules
+## Dual-Module Workspace Layout (`moon.work`)
 
-- **Tier 0 (`schema/`, `contract/`)**: Pure `moonbitlang/core` only. Zero third-party dependencies, zero `moonbitlang/async` imports, zero OS/server IO. Must pass `moon check --deny-warn` on `native`, `js`, and `wasm-gc`.
-- **Tier 1 (`core/`, future `http/`, `mcp/`, `discovery/`, `testkit/`)**: Pure Sans-IO MoonBit only. Never import `moonbitlang/async` or platform sockets in Tier 1; use plain `async` function types and `pub(open) trait` seams (`IdempotencyStore`, `TraceSink`, etc.). Must pass `moon check --deny-warn` on `native`, `js`, and `wasm-gc`.
-- **Tier 2 (`runtime/native/`, `phase0_probe/server/`)**: Platform adapters only. Isolate native-only packages with `supported_targets = "+native"` in `moon.pkg`.
+- **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block). Contains:
+  - Root author facade (`facade.mbt`): re-exports common primitives via `pub using` so app slices import only `"z23cc/webbit" @wb`.
+  - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `Fault`, `IntoFault`, `OpSpec`.
+  - Tier 1 (`core/`, upcoming `http/`, `mcp/`, `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`.
+- **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Native-only runtime and integration packages must declare `supported_targets = "+native"` in `moon.pkg`.
+
+## Canonical Authoring Recipe (1 Op Slice)
+
+1. Put pure multi-target DTOs, `suberror` + exhaustive `IntoFault`, `@wb.object(...)` schemas, and `@wb.OpSpec::new(...)` in a spec package (name it `*_api_spec`, not `contract`, to avoid default blackbox alias collisions) importing only `"z23cc/webbit" @wb`.
+2. Derive `#derive(Debug, Eq)` on input/output/error structs (`bind` requires `I : Eq, O : Eq` for sample round-trip verification).
+3. Use `object` root schemas for all HTTP/MCP-bound inputs (`@wb.empty_object()` for parameterless ops); every `{param}` in `HttpBind::new(verb, path)` must be a scalar top-level field of `input`.
+4. Use stock policies (`@wb.Policy::public_unit()`, `@wb.Policy::require_scopes([...])`) or `@wb.Policy::authenticated(scopes~, grant=...)`. Never branch on client-supplied origin inside handlers.
+5. Keep handlers narrow: `async (C, I) -> O raise E`. Register with `@wb.bind(spec, policy, handler)`.
+6. Always assert `app.verify(strict=true) == []` in tests.
 
 ## Verified MoonBit 1.0-rc2 Rules & Traps
 
-- **Package manifests**: Always use `moon.mod` and `moon.pkg` (never legacy `moon.mod.json` / `moon.pkg.json`). Separate top-level blocks with `///|`.
+- **Package manifests**: Always use `moon.work`, `moon.mod`, and `moon.pkg` (never legacy `.json` manifests). Separate top-level blocks with `///|`.
 - **Modern constructors & stdlib**:
   - Use `Map([])` (not `Map::new()` or ambiguous `{}`), `StringBuilder()` (not `StringBuilder::new()`), and `.trim().to_owned()` (not `.to_string()`).
   - Use `#derive(Debug, Eq)` (not trailing `derive(...)`).
   - Avoid reserved keywords as parameter/field names (`define`, `method` are reserved; use `spec`, `verb`).
+- **API evolution hygiene**: Keep evolving structs (`HttpBind`, `McpBind`, `Fault`, `Principal`, `OpMeta`, `AuthInput`) `pub` (read-only) with labelled constructors rather than `pub(all)` struct literals.
 - **Error bounds & type erasure**:
-  - Struct type parameters cannot carry `: Error` bounds (`struct Op[.., E : Error]` does not compile). Define pure `OpSpec[I, O, E]` data and erase via a bounded generic constructor `bind[Env, C, I : Eq, O : Eq, E : Error + IntoFault](...) -> Op[Env]`.
-  - Keep handlers narrow: `async (C, I) -> O raise E`. Never return `Result[O, Err] raise` (triggers `result_error_return` lint). Do not use `try?` (rejected on rc2).
-  - `Policy::grant` uses narrow `async (Env, Principal) -> C raise PolicyError`. Async cancellation propagates outside both `PolicyError` and domain `E` catches without triggering `IntoFault`.
-- **Async lambda inference (critical)**:
-  - Anonymous `async fn(a, b) { ... }` without explicit `raise E` defaults to broad `Error` (error `[4118]`).
-  - Prefer arrow lambdas `(a, b) => ...` for inline `grant` / `run` / `@async.with_timeout_opt` callbacks: they infer both `async` and the exact narrow error type, and pure sync lambdas `(_, _) => "pong"` coerce cleanly without `unused_async`.
-- **Bidirectional schemas (no macros, no reflection)**:
-  - Use the single canonical `@schema.object(b => { let f = b.req("k", ..., s => s.f); ...; r => { f: r.get(f), ... } })` callback. Top-down inference types `s` with zero annotations, avoids arity variants, and keeps JSON Schema, RFC 6901 multi-error decoding, wire encoding, and `secret=true` trace redaction in one source of truth.
-- **Async trait objects**:
-  - `pub(open) trait` supports `async` methods and erases cleanly to `&Trait` in zero-dependency packages (`&IdempotencyStore`).
-- **Package alias hygiene**:
-  - Blackbox tests implicitly alias the package under test by its final directory segment (e.g., `foo/contract` -> `@contract`). Give imported framework packages an explicit alias if directory names match, or choose distinct package names.
-- **Wire-safe MCP tool names**:
-  - Do not put dots in MCP tool names (`issues_rename`, not `issues.rename`); `App::verify()` rejects non-`[A-Za-z0-9_-]+` MCP tool names.
+  - Struct type parameters cannot carry `: Error` bounds (`struct Op[.., E : Error]` fails to parse). Erase via bounded generic `bind`.
+  - Never return `Result[O, Err] raise` (`result_error_return` lint). Do not use `try?` (rejected on rc2).
+- **Async lambda inference & cancellation cleanup (critical)**:
+  - Anonymous `async fn(a, b) { ... }` without explicit `raise E` defaults to broad `Error` (`[4118]`). Prefer arrow lambdas `(a, b) => ...` for inline `grant` / `run` / `@async.with_timeout_opt` callbacks.
+  - Never use `try ... catch { err => { cleanup; raise err } }` for async cleanup (`[0092] fragile_catch_all`). Use `defer` / `errdefer`.
+  - Any `async` cleanup called inside `defer` / `errdefer` must be marked `nocancel` (`[0098] cancellable_defer`), as in `IdempotencyStore::abort(Self, ReplayLease) -> Unit nocancel`.
+- **Bidirectional schemas (single-pass cached, no macros)**:
+  - Use `@wb.object(b => { let f = b.req("k", ..., s => s.f); ...; r => { f: r.get(f), ... } })`. `ObjectBuilder` decodes each field once per call (no $O(2^d)$ re-decoding) and keeps JSON Schema, RFC 6901 pointers, encoding, and `secret=true` redaction in one source of truth.
+  - Use `b.req_default(...)` for defaulted fields, `@wb.enum_str(...)` for closed string enums, `@wb.nullable(...)` for explicit JSON `null`, and `String` IDs when 64-bit precision matters.
 
 ## Required Verification Loop
 
-Run from the repo root before committing any change:
+Run from the workspace root before every commit:
 
 ```sh
 moon check --deny-warn --target native
@@ -46,4 +53,7 @@ moon test --target wasm-gc
 moon info && moon fmt
 ```
 
-Inspect `pkg.generated.mbti` diffs after refactors: an unchanged `.mbti` confirms no public API break.
+Notes on CI gates:
+- Tier 0/1 zero-dependency purity is enforced physically by `packages/webbit/moon.mod` having no external `import`.
+- On `wasm-gc`, `async test` blocks are reported as `unsupported` and exit `0`; treat `wasm-gc` as gating `moon check --deny-warn` plus all synchronous tests, and run async concurrency/cancellation tests on `native` (and `js` where supported).
+- Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes.

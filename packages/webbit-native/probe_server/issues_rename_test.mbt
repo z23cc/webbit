@@ -1,0 +1,452 @@
+///|
+struct FakeRepo {
+  titles : Map[String, String]
+  mut revision : Int32
+  mut mutations : Int32
+  mut last_actor : String?
+  mut suspended_tenant : String?
+  mut slow_ms : Int32
+  mut grant_slow_ms : Int32
+  mut cleanup_ran : Bool
+}
+
+///|
+fn FakeRepo::new() -> FakeRepo {
+  let titles : Map[String, String] = Map([])
+  titles["ISS-1"] = "Initial title"
+  titles["ISS-2"] = "Taken title"
+  {
+    titles,
+    revision: 1,
+    mutations: 0,
+    last_actor: None,
+    suspended_tenant: None,
+    slow_ms: 0,
+    grant_slow_ms: 0,
+    cleanup_ran: false,
+  }
+}
+
+///|
+struct EditCap {
+  repo : FakeRepo
+  actor : String
+}
+
+///|
+fn editor_policy() -> @wb.Policy[FakeRepo, EditCap] {
+  @wb.Policy::authenticated(scopes=["issues:write"], grant=(repo, principal) => {
+    if repo.grant_slow_ms > 0 {
+      @async.sleep(repo.grant_slow_ms)
+    }
+    if repo.suspended_tenant == Some(principal.tenant) {
+      raise @wb.PolicyError::Forbidden("tenant is suspended")
+    }
+    { repo, actor: principal.subject, }
+  })
+}
+
+///|
+async fn handle_rename(
+  cap : EditCap,
+  input : @api.RenameIssueInput,
+) -> @api.IssueView raise @api.RenameIssueError {
+  if cap.repo.slow_ms > 0 {
+    let mut completed = false
+    defer (if !completed { cap.repo.cleanup_ran = true })
+    @async.sleep(cap.repo.slow_ms)
+    completed = true
+  }
+  guard cap.repo.titles.get(input.id) is Some(_) else {
+    raise @api.RenameIssueError::NotFound(id=input.id)
+  }
+  for k, existing in cap.repo.titles {
+    if k != input.id && existing == input.title {
+      raise @api.RenameIssueError::TitleTaken(title=input.title)
+    }
+  }
+  cap.repo.titles[input.id] = input.title
+  cap.repo.revision += 1
+  cap.repo.mutations += 1
+  cap.repo.last_actor = Some(cap.actor)
+  { id: input.id, title: input.title, revision: cap.repo.revision, }
+}
+
+///|
+fn build_app() -> @wb.App[FakeRepo] {
+  let app : @wb.App[FakeRepo] = @wb.App::new()
+  app.add(@wb.bind(@api.rename_issue_spec(), editor_policy(), handle_rename))
+  app.add(
+    @wb.bind(
+      @api.list_issues_spec(),
+      @wb.Policy::require_scopes(["issues:read"]),
+      (_, _) => { id: "ISS-1", title: "Initial title", revision: 1, },
+    ),
+  )
+  app.add(
+    @wb.bind(@api.ping_spec(), @wb.Policy::public_unit(), (_, _) => {
+      status: "ok",
+    }),
+  )
+  let http_only_spec : @wb.OpSpec[Unit, @api.PingOutput, @api.RenameIssueError] = @wb.OpSpec::new(
+    name="internal_metrics",
+    toolset="admin",
+    summary="HTTP-only operational metrics",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=@api.ping_output_schema(),
+    http=@wb.HttpBind::new(Get, "/internal/metrics"),
+    input_samples=[()],
+    output_samples=[{ status: "ok", }],
+  )
+  app.add(
+    @wb.bind(http_only_spec, @wb.Policy::require_scopes(["admin:read"]), (_, _) => {
+      status: "ok",
+    }),
+  )
+  app.register_raw_decl(
+    @wb.RawRouteDecl::new(
+      Get,
+      "/exports/{id}/events",
+      reason="SSE progress subscription stream decoupled from job lifecycle",
+      access=Authenticated(["issues:read"]),
+    ),
+  )
+  app
+}
+
+///|
+fn editor_principal() -> @wb.Principal {
+  @wb.Principal::from_bearer(
+    @wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
+      "issues:read", "issues:write",
+    ]),
+  )
+}
+
+///|
+fn reader_principal() -> @wb.Principal {
+  @wb.Principal::from_bearer(
+    @wb.Identity::new(subject="agent-bob", tenant="acme", scopes=["issues:read"]),
+  )
+}
+
+///|
+test "App::verify validates clean app and catches P0/P1 contract violations" {
+  let good = build_app()
+  assert_eq(good.verify(strict=true), [])
+
+  let bad : @wb.App[FakeRepo] = @wb.App::new()
+  let scalar_bad : @wb.OpSpec[String, String, @api.RenameIssueError] = @wb.OpSpec::new(
+    name="bad_scalar",
+    summary="Scalar input should be rejected for HTTP/MCP",
+    effect=ReadOnly,
+    input=@wb.string(),
+    output=@wb.string(),
+    http=@wb.HttpBind::new(Get, "/mcp"),
+    mcp=@wb.McpBind::named("issues.dotted"),
+  )
+  bad.add(@wb.bind(scalar_bad, @wb.Policy::public_unit(), (_, s) => s))
+
+  let unbound_param = @wb.OpSpec::new(
+    name="unbound_op",
+    summary="Unbound path parameter and dangling suggested op",
+    effect=Mutating,
+    input=@api.rename_issue_input_schema(),
+    output=@api.issue_view_schema(),
+    http=@wb.HttpBind::new(Patch, "/issues/{missing_param}"),
+    mcp=@wb.McpBind::named("webbit_call_op"),
+    error_samples=[@api.RenameIssueError::TitleTaken(title="dup")],
+  )
+  bad.add(@wb.bind(unbound_param, editor_policy(), handle_rename))
+
+  let dup_route_a = @wb.OpSpec::new(
+    name="dup_a",
+    summary="First route",
+    effect=Mutating,
+    input=@api.rename_issue_input_schema(),
+    output=@api.issue_view_schema(),
+    http=@wb.HttpBind::new(Patch, "/items/{id}"),
+    input_samples=[{ id: "1", title: "abc", audit_token: None, }],
+    output_samples=[{ id: "1", title: "abc", revision: 1, }],
+  )
+  bad.add(@wb.bind(dup_route_a, editor_policy(), handle_rename))
+  bad.register_raw_decl(
+    @wb.RawRouteDecl::new(
+      Patch,
+      "/items/{other_name}",
+      reason="",
+      access=Public,
+    ),
+  )
+
+  let codes = bad.verify(strict=true).map(i => i.code)
+  assert_true(codes.contains("verify.non_object_input"))
+  assert_true(codes.contains("verify.reserved_http_path"))
+  assert_true(codes.contains("verify.invalid_mcp_tool_name"))
+  assert_true(codes.contains("verify.reserved_mcp_tool_name"))
+  assert_true(codes.contains("verify.unbound_path_param"))
+  assert_true(codes.contains("verify.unknown_suggested_op"))
+  assert_true(codes.contains("verify.duplicate_http_route"))
+  assert_true(codes.contains("verify.raw_route_missing_reason"))
+}
+
+///|
+async test "Public Access works anonymously, list_toolsets hides private groups, invoke_mcp_tool blocks mcp=None" {
+  let app = build_app()
+  let repo = FakeRepo::new()
+
+  assert_eq(app.list_toolsets(), ["system"])
+  assert_eq(app.discover().map(m => m.name), ["system_ping"])
+  let ping_res = app.invoke("system_ping", repo, None, Json::empty_object())
+  match ping_res {
+    Ok(raw) =>
+      assert_eq(@api.ping_output_schema().decode(raw), Ok({ status: "ok", }))
+    Err(_) => abort("expected anonymous call to Access::Public op to succeed")
+  }
+
+  assert_eq(app.list_toolsets(principal=reader_principal()), [
+    "issues", "system",
+  ])
+  assert_eq(app.list_toolsets(principal=editor_principal(), mcp_only=true), [
+    "issues", "system",
+  ])
+
+  let http_only_call = app.invoke_mcp_tool(
+    "internal_metrics",
+    repo,
+    Some(editor_principal()),
+    Json::empty_object(),
+  )
+  assert_true(http_only_call is None)
+}
+
+///|
+async test "fail-closed replay, auth gates, validation retryable=false, domain recovery, and redacted traces" {
+  let app = build_app()
+  let repo = FakeRepo::new()
+  let trace = @wb.MemoryTraceSink::new()
+  let deps_no_store = @wb.RuntimeDeps::new(trace=trace as &@wb.TraceSink)
+
+  let ok_payload : Map[String, Json] = Map([])
+  ok_payload["id"] = Json::string("ISS-1")
+  ok_payload["title"] = Json::string("Clean new title")
+  ok_payload["audit_token"] = Json::string("sec_999999")
+
+  repo.suspended_tenant = Some("acme")
+  let r_suspended = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    Json::object(ok_payload),
+    deps=deps_no_store,
+  )
+  match r_suspended {
+    Err(f) => {
+      assert_eq(f.http_status(), 403)
+      assert_eq(f.message, "tenant is suspended")
+    }
+    Ok(_) => abort("expected 403 for suspended tenant")
+  }
+  repo.suspended_tenant = None
+
+  let r_fail_closed = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    Json::object(ok_payload),
+    deps=deps_no_store,
+    req=@wb.RequestMeta::new(replay_key="rk-unconfigured"),
+  )
+  match r_fail_closed {
+    Err(f) => {
+      assert_eq(f.http_status(), 500)
+      assert_eq(f.code, "idempotency.store_not_configured")
+    }
+    Ok(_) =>
+      abort("expected fail-closed error when IdempotencyStore is missing")
+  }
+  assert_eq(repo.mutations, 0)
+
+  let bad_payload : Map[String, Json] = Map([])
+  bad_payload["id"] = Json::string("ISS-1")
+  bad_payload["title"] = Json::string("x")
+  let r_val = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    Json::object(bad_payload),
+    deps=deps_no_store,
+  )
+  match r_val {
+    Err(f) => {
+      assert_eq(f.http_status(), 422)
+      assert_eq(f.retryable, false)
+    }
+    Ok(_) => abort("expected 422")
+  }
+
+  let r_ok = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    Json::object(ok_payload),
+    deps=deps_no_store,
+  )
+  match r_ok {
+    Ok(raw) => {
+      assert_eq(
+        @api.issue_view_schema().decode(raw),
+        Ok({ id: "ISS-1", title: "Clean new title", revision: 2, }),
+      )
+      assert_eq(repo.last_actor, Some("agent-alice"))
+    }
+    Err(_) => abort("expected rename success")
+  }
+  let last_trace = trace.events[trace.events.length() - 1]
+  match last_trace.redacted_input {
+    Some(Object(m)) =>
+      assert_eq(m.get("audit_token"), Some(Json::string("[REDACTED]")))
+    _ => abort("expected redacted input in trace")
+  }
+}
+
+///|
+async test "concurrent overlapping replay executes exactly once and returns 409 idempotency.in_flight" {
+  let app = build_app()
+  let repo = FakeRepo::new()
+  repo.slow_ms = 50
+  let store = @wb.MemoryIdempotencyStore::new()
+  let trace = @wb.MemoryTraceSink::new()
+  let deps = @wb.RuntimeDeps::new(
+    idempotency=store as &@wb.IdempotencyStore,
+    trace=trace as &@wb.TraceSink,
+  )
+  let req = @wb.RequestMeta::new(replay_key="rk-race")
+  let payload : Map[String, Json] = Map([])
+  payload["id"] = Json::string("ISS-1")
+  payload["title"] = Json::string("Race-safe title")
+  payload["audit_token"] = Json::string("secret_never_stored")
+  let body = Json::object(payload)
+
+  let results : Array[Result[Json, @wb.Fault]] = []
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      results.push(
+        app.invoke(
+          "issues_rename",
+          repo,
+          Some(editor_principal()),
+          body,
+          deps~,
+          req~,
+        ),
+      )
+    })
+    group.spawn_bg(() => {
+      results.push(
+        app.invoke(
+          "issues_rename",
+          repo,
+          Some(editor_principal()),
+          body,
+          deps~,
+          req~,
+        ),
+      )
+    })
+  })
+
+  assert_eq(repo.mutations, 1)
+  assert_eq(results.length(), 2)
+  let mut ok_count = 0
+  let mut in_flight_count = 0
+  for r in results {
+    match r {
+      Ok(_) => ok_count += 1
+      Err(f) =>
+        if f.code == "idempotency.in_flight" &&
+          f.http_status() == 409 &&
+          f.retryable {
+          in_flight_count += 1
+        }
+    }
+  }
+  assert_eq(ok_count, 1)
+  assert_eq(in_flight_count, 1)
+
+  let replayed = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    body,
+    deps~,
+    req~,
+  )
+  assert_true(replayed is Ok(_))
+  assert_eq(repo.mutations, 1)
+  assert_true(trace.events[trace.events.length() - 1].replayed)
+
+  let revoked = app.invoke(
+    "issues_rename",
+    repo,
+    Some(reader_principal()),
+    body,
+    deps~,
+    req~,
+  )
+  match revoked {
+    Err(f) => assert_eq(f.http_status(), 403)
+    Ok(_) => abort("expected 403 on revoked principal before replay lookup")
+  }
+}
+
+///|
+async test "async cancellation bypasses E and PolicyError and releases in-flight replay lease via nocancel defer" {
+  let app = build_app()
+  let repo = FakeRepo::new()
+  repo.slow_ms = 200
+  let store = @wb.MemoryIdempotencyStore::new()
+  let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
+  let req = @wb.RequestMeta::new(replay_key="rk-cancel")
+
+  let payload : Map[String, Json] = Map([])
+  payload["id"] = Json::string("ISS-1")
+  payload["title"] = Json::string("Cancelled then retried")
+  let body = Json::object(payload)
+
+  let cancelled = @async.with_timeout_opt(25, () => {
+    app.invoke(
+      "issues_rename",
+      repo,
+      Some(editor_principal()),
+      body,
+      deps~,
+      req~,
+    )
+  })
+  assert_true(cancelled is None)
+  assert_eq(repo.mutations, 0)
+  assert_true(repo.cleanup_ran)
+
+  repo.slow_ms = 0
+  let retried = app.invoke(
+    "issues_rename",
+    repo,
+    Some(editor_principal()),
+    body,
+    deps~,
+    req~,
+  )
+  assert_true(retried is Ok(_))
+  assert_eq(repo.mutations, 1)
+
+  let repo2 = FakeRepo::new()
+  repo2.grant_slow_ms = 200
+  let grant_cancelled = @async.with_timeout_opt(25, () => {
+    app.invoke("issues_rename", repo2, Some(editor_principal()), body, deps~)
+  })
+  assert_true(grant_cancelled is None)
+  assert_eq(repo2.mutations, 0)
+}

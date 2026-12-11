@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "z23cc/webbit/phase0_probe/server"
+package "z23cc/webbit_native/probe_server"
 
 // Values
 

@@ -1,14 +1,14 @@
 # webbit
 
-An agent-first Web framework for MoonBit (`moonc v1.0.0-rc2`).
+An agent-first Web framework for MoonBit (`moonc v1.0.0-rc2`), organized as a dual-module `moon.work` workspace.
 
-## Current Status (Phase 0 Prototype)
+## Workspace Modules
 
-Phase 0 validates the two core architectural foundations across `native`, `js`, and `wasm-gc` with zero third-party dependencies in the core packages:
+- `packages/webbit` (`z23cc/webbit`): **Zero third-party dependencies** (`native`, `js`, `wasm-gc`).
+  - Root facade (`@wb`): re-exports the canonical authoring API via `pub using`.
+  - `schema/`: single-pass cached bidirectional macro-less `ObjectBuilder[S]` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction).
+  - `spec/`: read-only `pub` contracts (`Access`, `Effect`, `HttpBind`, `McpBind`, all 8 `Fault` categories with RFC 9457 JSON output, `IntoFault`, `OpSpec`).
+  - `core/`: `Authenticator` / `AuthResult`, sealed `Principal`, stock `Policy` factories, atomic lease `IdempotencyStore` with SHA-256 canonical input fingerprints and `nocancel` `abort`, `TraceSink`, `App::verify`, and scope-filtered progressive discovery.
+- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` runtime adapters and concurrency/cancellation regression suites.
 
-- `schema/`: Single-source bidirectional macro-less schema DSL (`ObjectBuilder[S]`) generating Draft 2020-12 JSON Schema, multi-error RFC 6901 JSON Pointer decoding, wire encoding, and secret-safe trace redaction.
-- `contract/`: Target-neutral `OpSpec[I, O, E]`, orthogonal `Effect` + `idempotent`, `Fault`, and `IntoFault`.
-- `core/`: Sans-IO `App[Env]`, bounded generic `bind` type erasure, narrow `PolicyError`, async trait objects (`&IdempotencyStore`, `&TraceSink`), `App::verify()`, and scope-filtered progressive discovery.
-- `phase0_probe/`: Native `moonbitlang/async` integration tests proving cancellation bypasses domain/policy catches with zero dirty writes, cross-transport idempotent replay, digest mismatch rejection, and reauthorization checks.
-
-See `AGENTS.md` for verified MoonBit 1.0-rc2 conventions and verification commands.
+See `AGENTS.md` for canonical authoring patterns and the required 3-target verification loop.

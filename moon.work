@@ -1,0 +1,4 @@
+members = [
+  "./packages/webbit",
+  "./packages/webbit-native",
+]

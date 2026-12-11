@@ -1,0 +1,118 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "z23cc/webbit"
+
+import {
+  "z23cc/webbit/core",
+  "z23cc/webbit/schema",
+  "z23cc/webbit/spec",
+}
+
+// Values
+pub fn[T] array(@schema.Schema[T], min_items? : Int32, max_items? : Int32, desc? : String) -> @schema.Schema[Array[T]]
+
+pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], @core.Policy[Env, C], async (C, I) -> O raise E) -> @core.Op[Env]
+
+pub fn boolean(desc? : String) -> @schema.Schema[Bool]
+
+pub fn double(min? : Double, max? : Double, desc? : String) -> @schema.Schema[Double]
+
+pub fn empty_object(desc? : String) -> @schema.Schema[Unit]
+
+pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> @schema.Schema[T]
+
+pub fn int(min? : Int32, max? : Int32, desc? : String) -> @schema.Schema[Int32]
+
+pub fn[T] map(@schema.Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> @schema.Schema[Map[String, T]]
+
+pub fn[T] nullable(@schema.Schema[T], desc? : String) -> @schema.Schema[T?]
+
+pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise @schema.ReaderError, strict? : Bool, desc? : String) -> @schema.Schema[S]
+
+pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> @schema.Schema[String]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+pub using @spec {type Access}
+
+pub using @core {type App}
+
+pub using @core {type AuthInput}
+
+pub using @core {type AuthResult}
+
+pub using @core {type AuthVia}
+
+pub using @core {type BeginReplay}
+
+pub using @core {type CredentialMode}
+
+pub using @spec {type Effect}
+
+pub using @spec {type Fault}
+
+pub using @spec {type FaultCategory}
+
+pub using @schema {type FieldError}
+
+pub using @schema {type FieldKey}
+
+pub using @spec {type HttpBind}
+
+pub using @spec {type HttpMethod}
+
+pub using @core {type Identity}
+
+pub using @spec {type McpBind}
+
+pub using @core {type MemoryIdempotencyStore}
+
+pub using @core {type MemoryTraceSink}
+
+pub using @schema {type ObjectBuilder}
+
+pub using @schema {type ObjectReader}
+
+pub using @core {type Op}
+
+pub using @core {type OpMeta}
+
+pub using @spec {type OpSpec}
+
+pub using @core {type Policy}
+
+pub using @core {type PolicyError}
+
+pub using @core {type Principal}
+
+pub using @core {type RawRouteDecl}
+
+pub using @schema {type ReaderError}
+
+pub using @core {type ReplayLease}
+
+pub using @core {type ReplayScope}
+
+pub using @core {type RequestMeta}
+
+pub using @core {type RuntimeDeps}
+
+pub using @schema {type Schema}
+
+pub using @core {type StoredReplay}
+
+pub using @core {type TraceEvent}
+
+pub using @core {type VerifyIssue}
+
+pub using @core {trait Authenticator}
+
+pub using @core {trait IdempotencyStore}
+
+pub using @spec {trait IntoFault}
+
+pub using @core {trait TraceSink}
+
+// Traits

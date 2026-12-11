@@ -11,11 +11,21 @@ pub fn[T] array(Schema[T], min_items? : Int32, max_items? : Int32, desc? : Strin
 
 pub fn boolean(desc? : String) -> Schema[Bool]
 
+pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double]
+
+pub fn empty_object(desc? : String) -> Schema[Unit]
+
+pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> Schema[T]
+
 pub fn escape_pointer_token(String) -> String
 
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32]
 
 pub fn join_pointer(String, String) -> String
+
+pub fn[T] map(Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> Schema[Map[String, T]]
+
+pub fn[T] nullable(Schema[T], desc? : String) -> Schema[T?]
 
 pub fn[S] object((ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError, strict? : Bool, desc? : String) -> Schema[S]
 
@@ -38,38 +48,26 @@ pub struct FieldKey[A] {
   // private fields
 }
 
-pub struct InputSchema[I] {
-  // private fields
-}
-pub fn[I] InputSchema::decode(Self[I], @json.Json) -> Result[I, Array[FieldError]]
-pub fn[I] InputSchema::json_schema(Self[I]) -> @json.Json
-
 pub struct ObjectBuilder[S] {
   // private fields
 }
 pub fn[S, A] ObjectBuilder::opt(Self[S], String, Schema[A], (S) -> A?, desc? : String, secret? : Bool) -> FieldKey[A?]
 pub fn[S, A] ObjectBuilder::req(Self[S], String, Schema[A], (S) -> A, desc? : String, secret? : Bool) -> FieldKey[A]
+pub fn[S, A] ObjectBuilder::req_default(Self[S], String, Schema[A], A, (S) -> A, desc? : String, secret? : Bool) -> FieldKey[A]
 
 pub struct ObjectReader {
   // private fields
 }
 pub fn[A] ObjectReader::get(Self, FieldKey[A]) -> A raise ReaderError
 
-pub struct OutputSchema[O] {
-  // private fields
-}
-pub fn[O] OutputSchema::encode(Self[O], O) -> @json.Json
-pub fn[O] OutputSchema::json_schema(Self[O]) -> @json.Json
-pub fn[O] OutputSchema::redact(Self[O], O) -> @json.Json
-
 pub struct Schema[T] {
   // private fields
 }
-pub fn[T] Schema::as_input(Self[T]) -> InputSchema[T]
-pub fn[T] Schema::as_output(Self[T]) -> OutputSchema[T]
 pub fn[T] Schema::decode(Self[T], @json.Json) -> Result[T, Array[FieldError]]
 pub fn[T] Schema::describe(Self[T], String) -> Self[T]
 pub fn[T] Schema::encode(Self[T], T) -> @json.Json
+pub fn[T] Schema::has_scalar_property(Self[T], String) -> Bool
+pub fn[T] Schema::is_object(Self[T]) -> Bool
 pub fn[T] Schema::json_schema(Self[T]) -> @json.Json
 pub fn[T] Schema::redact(Self[T], T) -> @json.Json
 pub fn[T] Schema::refine(Self[T], code~ : String, message~ : String, (T) -> Bool) -> Self[T]
