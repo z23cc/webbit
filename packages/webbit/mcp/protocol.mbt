@@ -1,0 +1,853 @@
+///|
+fn jsonrpc_ok(id : JsonRpcId, result : Json) -> Json {
+  let obj : Map[String, Json] = Map([])
+  obj["jsonrpc"] = Json::string("2.0")
+  obj["id"] = id.to_json()
+  obj["result"] = result
+  Json::object(obj)
+}
+
+///|
+fn jsonrpc_err(
+  id : JsonRpcId?,
+  code : Int32,
+  message : String,
+  data? : Json,
+) -> Json {
+  let err_obj : Map[String, Json] = Map([])
+  err_obj["code"] = Json::number(code.to_double())
+  err_obj["message"] = Json::string(message)
+  if data is Some(d) {
+    err_obj["data"] = d
+  }
+  let obj : Map[String, Json] = Map([])
+  obj["jsonrpc"] = Json::string("2.0")
+  obj["id"] = match id {
+    Some(i) => i.to_json()
+    None => Json::null()
+  }
+  obj["error"] = Json::object(err_obj)
+  Json::object(obj)
+}
+
+///|
+fn parse_rpc_id(raw : Json) -> JsonRpcId? {
+  match raw {
+    String(s) => Some(Str(s))
+    Number(n, ..) => {
+      if n.is_nan() || n.is_inf() || n.trunc() != n {
+        return None
+      }
+      if n < -9007199254740991.0 || n > 9007199254740991.0 {
+        return None
+      }
+      Some(Int(n.to_int64()))
+    }
+    _ => None
+  }
+}
+
+///|
+fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
+  guard op.mcp is Some(mcp) else { return None }
+  let tool_name = mcp.resolved_name(op.name)
+  let ann : Map[String, Json] = Map([])
+  ann["title"] = Json::string(mcp.title.unwrap_or(op.name))
+  ann["readOnlyHint"] = Json::boolean(op.effect == ReadOnly)
+  ann["destructiveHint"] = Json::boolean(op.effect == Destructive)
+  ann["idempotentHint"] = Json::boolean(op.idempotent)
+  ann["openWorldHint"] = Json::boolean(false)
+
+  let obj : Map[String, Json] = Map([])
+  obj["name"] = Json::string(tool_name)
+  obj["description"] = Json::string(op.summary)
+  obj["inputSchema"] = op.input_schema
+  obj["annotations"] = Json::object(ann)
+  Some(Json::object(obj))
+}
+
+///|
+fn progressive_meta_tool_descriptors() -> Array[Json] {
+  let empty_obj_schema = Json::object(
+    Map([
+      ("type", Json::string("object")),
+      ("properties", Json::object(Map([]))),
+      ("additionalProperties", Json::boolean(false)),
+    ]),
+  )
+
+  let list_toolsets = Json::object(
+    Map([
+      ("name", Json::string("webbit_list_toolsets")),
+      (
+        "description",
+        Json::string(
+          "List caller-visible MCP toolsets before describing or calling specific operations.",
+        ),
+      ),
+      ("inputSchema", empty_obj_schema),
+      (
+        "annotations",
+        Json::object(
+          Map([
+            ("readOnlyHint", Json::boolean(true)),
+            ("destructiveHint", Json::boolean(false)),
+            ("idempotentHint", Json::boolean(true)),
+            ("openWorldHint", Json::boolean(false)),
+          ]),
+        ),
+      ),
+    ]),
+  )
+
+  let describe_op = Json::object(
+    Map([
+      ("name", Json::string("webbit_describe_op")),
+      (
+        "description",
+        Json::string(
+          "Inspect JSON input schemas, effect metadata, and fault catalogs for visible MCP tools.",
+        ),
+      ),
+      (
+        "inputSchema",
+        Json::object(
+          Map([
+            ("type", Json::string("object")),
+            (
+              "properties",
+              Json::object(
+                Map([
+                  (
+                    "toolset",
+                    Json::object(Map([("type", Json::string("string"))])),
+                  ),
+                  (
+                    "tool_name",
+                    Json::object(Map([("type", Json::string("string"))])),
+                  ),
+                ]),
+              ),
+            ),
+            ("additionalProperties", Json::boolean(false)),
+          ]),
+        ),
+      ),
+      (
+        "annotations",
+        Json::object(
+          Map([
+            ("readOnlyHint", Json::boolean(true)),
+            ("destructiveHint", Json::boolean(false)),
+            ("idempotentHint", Json::boolean(true)),
+            ("openWorldHint", Json::boolean(false)),
+          ]),
+        ),
+      ),
+    ]),
+  )
+
+  let call_op = Json::object(
+    Map([
+      ("name", Json::string("webbit_call_op")),
+      (
+        "description",
+        Json::string(
+          "Invoke an MCP-exposed operation by tool_name with JSON object arguments and optional idempotency_key.",
+        ),
+      ),
+      (
+        "inputSchema",
+        Json::object(
+          Map([
+            ("type", Json::string("object")),
+            (
+              "properties",
+              Json::object(
+                Map([
+                  (
+                    "tool_name",
+                    Json::object(Map([("type", Json::string("string"))])),
+                  ),
+                  (
+                    "arguments",
+                    Json::object(Map([("type", Json::string("object"))])),
+                  ),
+                  (
+                    "idempotency_key",
+                    Json::object(Map([("type", Json::string("string"))])),
+                  ),
+                ]),
+              ),
+            ),
+            ("required", Json::array([Json::string("tool_name")])),
+            ("additionalProperties", Json::boolean(false)),
+          ]),
+        ),
+      ),
+      (
+        "annotations",
+        Json::object(
+          Map([
+            ("readOnlyHint", Json::boolean(false)),
+            ("destructiveHint", Json::boolean(true)),
+            ("idempotentHint", Json::boolean(false)),
+            ("openWorldHint", Json::boolean(false)),
+          ]),
+        ),
+      ),
+    ]),
+  )
+
+  [list_toolsets, describe_op, call_op]
+}
+
+///|
+fn tool_ok_result(payload : Json) -> Json {
+  let structured = match payload {
+    Object(_) => payload
+    other => Json::object(Map([("value", other)]))
+  }
+  let text_block = Json::object(
+    Map([
+      ("type", Json::string("text")),
+      ("text", Json::string(payload.stringify())),
+    ]),
+  )
+  Json::object(
+    Map([
+      ("content", Json::array([text_block])),
+      ("structuredContent", structured),
+      ("isError", Json::boolean(false)),
+    ]),
+  )
+}
+
+///|
+fn tool_fault_result(fault : @spec.Fault) -> Json {
+  let fault_json = fault.to_json()
+  let text_block = Json::object(
+    Map([
+      ("type", Json::string("text")),
+      ("text", Json::string(fault_json.stringify())),
+    ]),
+  )
+  Json::object(
+    Map([
+      ("content", Json::array([text_block])),
+      ("isError", Json::boolean(true)),
+      ("_meta", Json::object(Map([("webbit_fault", fault_json)]))),
+    ]),
+  )
+}
+
+///|
+fn extract_meta_replay_key(
+  params : Map[String, Json],
+  header_replay_key : String?,
+) -> Result[String?, @spec.Fault] {
+  let meta_key : String? = match params.get("_meta") {
+    None => None
+    Some(Object(meta_map)) =>
+      match meta_map.get("idempotencyKey") {
+        None => None
+        Some(String(s)) => {
+          let trimmed = s.trim().to_owned()
+          if trimmed == "" {
+            return Err(
+              @spec.Fault::validation([
+                {
+                  pointer: "/_meta/idempotencyKey",
+                  code: "string.min_length",
+                  message: "_meta.idempotencyKey must not be empty",
+                },
+              ]),
+            )
+          }
+          Some(trimmed)
+        }
+        Some(_) =>
+          return Err(
+            @spec.Fault::validation([
+              {
+                pointer: "/_meta/idempotencyKey",
+                code: "type.expected_string",
+                message: "_meta.idempotencyKey must be a string",
+              },
+            ]),
+          )
+      }
+    Some(_) =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/_meta",
+            code: "type.expected_object",
+            message: "_meta must be a JSON object",
+          },
+        ]),
+      )
+  }
+  match (meta_key, header_replay_key) {
+    (Some(mk), Some(hk)) =>
+      if mk == hk {
+        Ok(Some(mk))
+      } else {
+        Err(
+          @spec.Fault::validation(
+            [
+              {
+                pointer: "/_meta/idempotencyKey",
+                code: "input.duplicate_conflict",
+                message: "conflicting Idempotency-Key header and _meta.idempotencyKey",
+              },
+            ],
+            code="input.duplicate_conflict",
+            message="conflicting idempotency keys across HTTP header and MCP _meta",
+          ),
+        )
+      }
+    (Some(mk), None) => Ok(Some(mk))
+    (None, Some(hk)) => Ok(Some(hk))
+    (None, None) => Ok(None)
+  }
+}
+
+///|
+fn[Env] McpServer::negotiate_version(
+  self : McpServer[Env],
+  client_version : String,
+) -> String {
+  if self.config.supported_versions.contains(client_version) {
+    client_version
+  } else if self.config.supported_versions.length() > 0 {
+    self.config.supported_versions[0]
+  } else {
+    "2025-11-25"
+  }
+}
+
+///|
+fn[Env] McpServer::handle_initialize(
+  self : McpServer[Env],
+  id : JsonRpcId,
+  params : Json?,
+) -> McpDispatchOutcome {
+  let client_version = match params {
+    Some(Object(m)) =>
+      match m.get("protocolVersion") {
+        Some(String(v)) if v.trim().to_owned() != "" => v
+        _ =>
+          return Response(
+            jsonrpc_err(
+              Some(id),
+              -32602,
+              "initialize requires a non-empty string params.protocolVersion",
+            ),
+          )
+      }
+    _ =>
+      return Response(
+        jsonrpc_err(
+          Some(id),
+          -32602,
+          "initialize requires an object params payload",
+        ),
+      )
+  }
+  let negotiated = self.negotiate_version(client_version)
+  let result = Json::object(
+    Map([
+      ("protocolVersion", Json::string(negotiated)),
+      (
+        "capabilities",
+        Json::object(
+          Map([
+            (
+              "tools",
+              Json::object(Map([("listChanged", Json::boolean(false))])),
+            ),
+          ]),
+        ),
+      ),
+      (
+        "serverInfo",
+        Json::object(
+          Map([
+            ("name", Json::string(self.config.server_info.name)),
+            ("version", Json::string(self.config.server_info.version)),
+          ]),
+        ),
+      ),
+    ]),
+  )
+  Response(jsonrpc_ok(id, result))
+}
+
+///|
+fn[Env] McpServer::handle_tools_list(
+  self : McpServer[Env],
+  id : JsonRpcId,
+  principal : @core.Principal?,
+) -> McpDispatchOutcome {
+  let visible = self.app.discover(principal?, mcp_only=true)
+  let tools : Array[Json] = match self.config.exposure {
+    Progressive(threshold~) if visible.length() > threshold =>
+      progressive_meta_tool_descriptors()
+    _ => {
+      let out : Array[Json] = []
+      for op in visible {
+        if tool_descriptor_json(op) is Some(desc) {
+          out.push(desc)
+        }
+      }
+      out
+    }
+  }
+  Response(jsonrpc_ok(id, Json::object(Map([("tools", Json::array(tools))]))))
+}
+
+///|
+fn[Env] McpServer::handle_progressive_describe(
+  self : McpServer[Env],
+  args : Map[String, Json],
+  principal : @core.Principal?,
+) -> Result[Json, @spec.Fault] {
+  for k, _ in args {
+    if k != "toolset" && k != "tool_name" {
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: @schema.join_pointer("", k),
+            code: "object.unknown_key",
+            message: "unknown property '\{k}'",
+          },
+        ]),
+      )
+    }
+  }
+  let toolset_filter : String? = match args.get("toolset") {
+    None => None
+    Some(String(s)) => Some(s)
+    Some(_) =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/toolset",
+            code: "type.expected_string",
+            message: "expected string",
+          },
+        ]),
+      )
+  }
+  let tool_name_filter : String? = match args.get("tool_name") {
+    None => None
+    Some(String(s)) => Some(s)
+    Some(_) =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/tool_name",
+            code: "type.expected_string",
+            message: "expected string",
+          },
+        ]),
+      )
+  }
+  let visible = self.app.discover(
+    toolset?=toolset_filter,
+    principal?,
+    mcp_only=true,
+  )
+  let ops_json : Array[Json] = []
+  for op in visible {
+    guard op.mcp is Some(mcp) else { continue }
+    let resolved = mcp.resolved_name(op.name)
+    if tool_name_filter is Some(target) && resolved != target {
+      continue
+    }
+    let effect_str = match op.effect {
+      ReadOnly => "read_only"
+      Mutating => "mutating"
+      Destructive => "destructive"
+    }
+    ops_json.push(
+      Json::object(
+        Map([
+          ("tool_name", Json::string(resolved)),
+          ("op_name", Json::string(op.name)),
+          ("toolset", Json::string(op.toolset)),
+          ("summary", Json::string(op.summary)),
+          ("effect", Json::string(effect_str)),
+          ("idempotent", Json::boolean(op.idempotent)),
+          ("input_schema", op.input_schema),
+          ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
+        ]),
+      ),
+    )
+  }
+  Ok(Json::object(Map([("operations", Json::array(ops_json))])))
+}
+
+///|
+async fn[Env] McpServer::handle_progressive_call(
+  self : McpServer[Env],
+  env : Env,
+  principal : @core.Principal?,
+  args : Map[String, Json],
+  fallback_replay_key : String?,
+) -> Result[Json, @spec.Fault] {
+  for k, _ in args {
+    if k != "tool_name" && k != "arguments" && k != "idempotency_key" {
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: @schema.join_pointer("", k),
+            code: "object.unknown_key",
+            message: "unknown property '\{k}'",
+          },
+        ]),
+      )
+    }
+  }
+  let target_tool = match args.get("tool_name") {
+    Some(String(s)) if s.trim().to_owned() != "" => s.trim().to_owned()
+    _ =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/tool_name",
+            code: "string.min_length",
+            message: "tool_name must be a non-empty string",
+          },
+        ]),
+      )
+  }
+  let inner_args : Json = match args.get("arguments") {
+    None => Json::object(Map([]))
+    Some(Object(_) as obj) => obj
+    Some(_) =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/arguments",
+            code: "type.expected_object",
+            message: "arguments must be a JSON object",
+          },
+        ]),
+      )
+  }
+  let arg_replay_key : String? = match args.get("idempotency_key") {
+    None => None
+    Some(String(s)) => {
+      let trimmed = s.trim().to_owned()
+      if trimmed == "" {
+        return Err(
+          @spec.Fault::validation([
+            {
+              pointer: "/idempotency_key",
+              code: "string.min_length",
+              message: "idempotency_key must not be empty",
+            },
+          ]),
+        )
+      }
+      Some(trimmed)
+    }
+    Some(_) =>
+      return Err(
+        @spec.Fault::validation([
+          {
+            pointer: "/idempotency_key",
+            code: "type.expected_string",
+            message: "idempotency_key must be a string",
+          },
+        ]),
+      )
+  }
+  let replay_key = match (arg_replay_key, fallback_replay_key) {
+    (Some(ak), Some(fk)) =>
+      if ak == fk {
+        Some(ak)
+      } else {
+        return Err(
+          @spec.Fault::validation(
+            [
+              {
+                pointer: "/idempotency_key",
+                code: "input.duplicate_conflict",
+                message: "conflicting idempotency_key and _meta.idempotencyKey/header",
+              },
+            ],
+            code="input.duplicate_conflict",
+            message="conflicting idempotency keys",
+          ),
+        )
+      }
+    (Some(ak), None) => Some(ak)
+    (None, Some(fk)) => Some(fk)
+    (None, None) => None
+  }
+  let req_meta = match replay_key {
+    Some(k) => @core.RequestMeta::new(replay_key=k)
+    None => @core.RequestMeta::default()
+  }
+  match
+    self.app.invoke_mcp_tool(
+      target_tool,
+      env,
+      principal,
+      inner_args,
+      deps=self.config.deps,
+      req=req_meta,
+    ) {
+    Some(res) => res
+    None =>
+      Err(
+        @spec.Fault::not_found(
+          code="mcp.tool_not_found",
+          message="unknown MCP tool '\{target_tool}'",
+          hint="Call webbit_list_toolsets and webbit_describe_op to inspect visible MCP tools.",
+        ),
+      )
+  }
+}
+
+///|
+async fn[Env] McpServer::handle_tools_call(
+  self : McpServer[Env],
+  id : JsonRpcId,
+  env : Env,
+  principal : @core.Principal?,
+  params : Json?,
+  header_replay_key : String?,
+) -> McpDispatchOutcome {
+  guard params is Some(Object(pm)) else {
+    return Response(
+      jsonrpc_err(
+        Some(id),
+        -32602,
+        "tools/call requires an object params payload",
+      ),
+    )
+  }
+  guard pm.get("name") is Some(String(tool_name)) else {
+    return Response(
+      jsonrpc_err(Some(id), -32602, "tools/call requires string params.name"),
+    )
+  }
+  let args_map : Map[String, Json] = match pm.get("arguments") {
+    None => Map([])
+    Some(Object(m)) => m
+    Some(_) =>
+      return Response(
+        jsonrpc_err(
+          Some(id),
+          -32602,
+          "tools/call params.arguments must be a JSON object",
+        ),
+      )
+  }
+  let replay_key = match extract_meta_replay_key(pm, header_replay_key) {
+    Ok(k) => k
+    Err(fault) => return Response(jsonrpc_ok(id, tool_fault_result(fault)))
+  }
+
+  let progressive_enabled = self.config.exposure is Progressive(_)
+  if progressive_enabled && tool_name == "webbit_list_toolsets" {
+    if args_map.length() > 0 {
+      let errs : Array[@schema.FieldError] = []
+      for k, _ in args_map {
+        errs.push({
+          pointer: @schema.join_pointer("", k),
+          code: "object.unknown_key",
+          message: "unknown property '\{k}'",
+        })
+      }
+      return Response(
+        jsonrpc_ok(id, tool_fault_result(@spec.Fault::validation(errs))),
+      )
+    }
+    let toolsets = self.app.list_toolsets(principal?, mcp_only=true)
+    let payload = Json::object(
+      Map([("toolsets", Json::array(toolsets.map(s => Json::string(s))))]),
+    )
+    return Response(jsonrpc_ok(id, tool_ok_result(payload)))
+  }
+  if progressive_enabled && tool_name == "webbit_describe_op" {
+    return match self.handle_progressive_describe(args_map, principal) {
+      Ok(payload) => Response(jsonrpc_ok(id, tool_ok_result(payload)))
+      Err(fault) => Response(jsonrpc_ok(id, tool_fault_result(fault)))
+    }
+  }
+  if progressive_enabled && tool_name == "webbit_call_op" {
+    return match
+      self.handle_progressive_call(env, principal, args_map, replay_key) {
+      Ok(payload) => Response(jsonrpc_ok(id, tool_ok_result(payload)))
+      Err(fault) => Response(jsonrpc_ok(id, tool_fault_result(fault)))
+    }
+  }
+
+  let req_meta = match replay_key {
+    Some(k) => @core.RequestMeta::new(replay_key=k)
+    None => @core.RequestMeta::default()
+  }
+  match
+    self.app.invoke_mcp_tool(
+      tool_name,
+      env,
+      principal,
+      Json::object(args_map),
+      deps=self.config.deps,
+      req=req_meta,
+    ) {
+    None =>
+      Response(jsonrpc_err(Some(id), -32602, "unknown MCP tool '\{tool_name}'"))
+    Some(Ok(out_json)) => Response(jsonrpc_ok(id, tool_ok_result(out_json)))
+    Some(Err(fault)) => Response(jsonrpc_ok(id, tool_fault_result(fault)))
+  }
+}
+
+///|
+/// Dispatch a single raw UTF-8 JSON-RPC 2.0 message string through the MCP protocol engine.
+/// Rejects JSON-RPC batch arrays and maps unexpected non-cancellation errors to `-32603`.
+pub async fn[Env] McpServer::dispatch_raw(
+  self : McpServer[Env],
+  env : Env,
+  principal : @core.Principal?,
+  raw_json : String,
+  header_replay_key? : String,
+) -> McpDispatchOutcome {
+  let parsed = try @json.parse(raw_json, reject_duplicate_keys=true) catch {
+    _ =>
+      return HttpBadRequest(
+        jsonrpc_err(None, -32700, "Parse error: invalid JSON payload"),
+      )
+  } noraise {
+    v => v
+  }
+  self.dispatch_json(env, principal, parsed, header_replay_key?)
+}
+
+///|
+/// Dispatch an already-parsed JSON value through the MCP JSON-RPC 2.0 protocol engine.
+pub async fn[Env] McpServer::dispatch_json(
+  self : McpServer[Env],
+  env : Env,
+  principal : @core.Principal?,
+  msg : Json,
+  header_replay_key? : String,
+) -> McpDispatchOutcome {
+  match msg {
+    Array(_) =>
+      return HttpBadRequest(
+        jsonrpc_err(
+          None,
+          -32600,
+          "Invalid Request: JSON-RPC batch arrays are not supported",
+        ),
+      )
+    Object(m) => {
+      if m.get("jsonrpc") != Some(Json::string("2.0")) {
+        return HttpBadRequest(
+          jsonrpc_err(
+            None,
+            -32600,
+            "Invalid Request: missing or unsupported jsonrpc version (expected '2.0')",
+          ),
+        )
+      }
+      if m.get("method") is None {
+        if m.contains("id") && (m.contains("result") || m.contains("error")) {
+          return Accepted
+        }
+        return HttpBadRequest(
+          jsonrpc_err(None, -32600, "Invalid Request: missing method"),
+        )
+      }
+      guard m.get("method") is Some(String(rpc_method)) else {
+        return HttpBadRequest(
+          jsonrpc_err(None, -32600, "Invalid Request: method must be a string"),
+        )
+      }
+      let id_opt : JsonRpcId? = match m.get("id") {
+        None => None
+        Some(raw_id) =>
+          match parse_rpc_id(raw_id) {
+            Some(valid_id) => Some(valid_id)
+            None =>
+              return HttpBadRequest(
+                jsonrpc_err(
+                  None,
+                  -32600,
+                  "Invalid Request: id must be a string or exact integer (never null)",
+                ),
+              )
+          }
+      }
+      let params = m.get("params")
+
+      match id_opt {
+        None => {
+          if rpc_method == "notifications/cancelled" {
+            if params is Some(Object(pm)) && pm.get("requestId") is Some(rid) {
+              if parse_rpc_id(rid) is Some(target_id) {
+                return CancelRequested(target_id)
+              }
+            }
+          }
+          Accepted
+        }
+        Some(id) =>
+          self.dispatch_request(
+            id, rpc_method, params, env, principal, header_replay_key,
+          ) catch {
+            _ => {
+              if self.config.deps.trace is Some(sink) {
+                sink.emit(
+                  @core.TraceEvent::new(
+                    op_name="mcp.\{rpc_method}",
+                    subject?=principal.map(p => p.subject),
+                    succeeded=false,
+                    fault_code="internal.error",
+                  ),
+                )
+              }
+              Response(jsonrpc_err(Some(id), -32603, "Internal error"))
+            }
+          }
+      }
+    }
+    _ =>
+      HttpBadRequest(
+        jsonrpc_err(
+          None,
+          -32600,
+          "Invalid Request: message must be a JSON object",
+        ),
+      )
+  }
+}
+
+///|
+async fn[Env] McpServer::dispatch_request(
+  self : McpServer[Env],
+  id : JsonRpcId,
+  rpc_method : String,
+  params : Json?,
+  env : Env,
+  principal : @core.Principal?,
+  header_replay_key : String?,
+) -> McpDispatchOutcome {
+  match rpc_method {
+    "initialize" => self.handle_initialize(id, params)
+    "ping" => Response(jsonrpc_ok(id, Json::object(Map([]))))
+    "tools/list" => self.handle_tools_list(id, principal)
+    "tools/call" =>
+      self.handle_tools_call(id, env, principal, params, header_replay_key)
+    _ =>
+      Response(
+        jsonrpc_err(Some(id), -32601, "Method not found: '\{rpc_method}'"),
+      )
+  }
+}

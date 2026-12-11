@@ -3,4 +3,5 @@ import {
   "z23cc/webbit/spec",
   "z23cc/webbit/core",
   "z23cc/webbit/http",
+  "z23cc/webbit/mcp",
 }

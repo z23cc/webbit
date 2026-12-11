@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/json",
   "z23cc/webbit/core",
   "z23cc/webbit/http",
+  "z23cc/webbit/mcp",
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }
@@ -16,19 +17,27 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I,
 
 pub fn boolean(desc? : String) -> @schema.Schema[Bool]
 
+pub fn default_supported_versions() -> Array[String]
+
 pub fn double(min? : Double, max? : Double, desc? : String) -> @schema.Schema[Double]
 
 pub fn empty_object(desc? : String) -> @schema.Schema[Unit]
 
+pub fn encode_stdio_frame(@json.Json) -> Bytes
+
 pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> @schema.Schema[T]
 
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> @schema.Schema[Int32]
+
+pub fn is_loopback_origin(String) -> Bool
 
 pub fn[T] map(@schema.Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> @schema.Schema[Map[String, T]]
 
 pub fn[T] nullable(@schema.Schema[T], desc? : String) -> @schema.Schema[T?]
 
 pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise @schema.ReaderError, strict? : Bool, desc? : String) -> @schema.Schema[S]
+
+pub fn peek_stdio_line(String) -> @mcp.StdioPeek
 
 pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
 
@@ -63,6 +72,8 @@ pub using @http {type DiscoveryConfig}
 
 pub using @spec {type Effect}
 
+pub using @mcp {type ExposureMode}
+
 pub using @spec {type Fault}
 
 pub using @spec {type FaultCategory}
@@ -81,7 +92,17 @@ pub using @http {type HttpResponse}
 
 pub using @core {type Identity}
 
+pub using @mcp {type InFlightRegistry}
+
+pub using @mcp {type JsonRpcId}
+
 pub using @spec {type McpBind}
+
+pub using @mcp {type McpConfig}
+
+pub using @mcp {type McpDispatchOutcome}
+
+pub using @mcp {type McpServer}
 
 pub using @http {type MemoryBodySink}
 
@@ -125,7 +146,19 @@ pub using @core {type RuntimeDeps}
 
 pub using @schema {type Schema}
 
+pub using @mcp {type ServerInfo}
+
 pub using @http {type SseEvent}
+
+pub using @mcp {type StdioFrameBuffer}
+
+pub using @mcp {type StdioFrameError}
+
+pub using @mcp {type StdioPeek}
+
+pub using @mcp {type StdioSession}
+
+pub using @mcp {type StdioStep}
 
 pub using @core {type StoredReplay}
 

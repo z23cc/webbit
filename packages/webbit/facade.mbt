@@ -77,3 +77,23 @@ pub using @http {
   type RouterConfig,
   type Router,
 }
+
+///|
+pub using @mcp {
+  type ExposureMode,
+  type ServerInfo,
+  default_supported_versions,
+  type McpConfig,
+  type JsonRpcId,
+  type McpDispatchOutcome,
+  type McpServer,
+  is_loopback_origin,
+  type StdioFrameError,
+  type StdioFrameBuffer,
+  encode_stdio_frame,
+  type StdioPeek,
+  peek_stdio_line,
+  type InFlightRegistry,
+  type StdioStep,
+  type StdioSession,
+}
