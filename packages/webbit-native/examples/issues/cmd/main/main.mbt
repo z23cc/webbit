@@ -13,6 +13,7 @@ struct CliOptions {
   addr : String
   allowed_origins : Array[String]
   progressive_threshold : Int32?
+  web_asset : String?
   subject : String
   tenant : String
   scopes : Array[String]
@@ -56,6 +57,7 @@ fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
   let mut addr = "127.0.0.1:8080"
   let allowed_origins : Array[String] = []
   let mut progressive_threshold : Int32? = None
+  let mut web_asset : String? = None
   let mut subject = "local-agent"
   let mut tenant = "acme"
   let mut scopes : Array[String] = ["issues:read", "issues:write"]
@@ -101,6 +103,13 @@ fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
         }
         i += 2
       }
+      "--web-asset" => {
+        if i + 1 >= args.length() {
+          return Err("--web-asset requires a path to the compiled web.js file")
+        }
+        web_asset = Some(args[i + 1])
+        i += 2
+      }
       "--subject" => {
         if i + 1 >= args.length() {
           return Err("--subject requires a value")
@@ -136,6 +145,7 @@ fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
     addr,
     allowed_origins: effective_origins,
     progressive_threshold,
+    web_asset,
     subject,
     tenant,
     scopes,
@@ -150,7 +160,7 @@ fn usage_text() -> String {
   )
   buf.write_string("Usage:\n")
   buf.write_string(
-    "  webbit-issues --http [--addr 127.0.0.1:8080] [--allowed-origin URL] [--progressive-threshold N]\n",
+    "  webbit-issues --http [--addr 127.0.0.1:8080] [--allowed-origin URL] [--progressive-threshold N] [--web-asset PATH]\n",
   )
   buf.write_string(
     "  webbit-issues --stdio [--subject ID] [--tenant ID] [--scopes a,b] [--progressive-threshold N]\n\n",
@@ -194,9 +204,24 @@ async fn main {
     Some(n) => Progressive(threshold=n)
     None => Direct
   }
+  let web_asset_js : Bytes? = match opts.web_asset {
+    Some(path) => {
+      let data = @fs.read_file(path) catch {
+        err => {
+          write_stderr("error: failed to read --web-asset '\{path}': \{err}\n")
+          abort("failed to read --web-asset")
+        }
+      }
+      Some(data.binary())
+    }
+    None => None
+  }
+
   let (router, mcp) = @srv.build_issues_stack(
     exposure~,
     allowed_origins=opts.allowed_origins,
+    mount_workbench=true,
+    web_asset_js?,
   )
   let svc = @srv.IssueService::new()
 

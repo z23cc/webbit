@@ -66,11 +66,26 @@ pub(all) struct ListIssuesInput {
 ///|
 pub fn list_issues_input_schema() -> @wb.Schema[ListIssuesInput] {
   @wb.object(desc="Filter issues", b => {
-    let status = b.opt("status", issue_status_schema(), s => s.status)
-    let tags = b.req_default("tags", @wb.array(@wb.string(min_len=1)), [], s => {
-      s.tags
-    })
-    let limit = b.req_default("limit", @wb.int(min=1, max=100), 20, s => s.limit)
+    let status = b.opt(
+      "status",
+      issue_status_schema(),
+      s => s.status,
+      desc="Optional issue status filter",
+    )
+    let tags = b.req_default(
+      "tags",
+      @wb.array(@wb.string(min_len=1)),
+      [],
+      s => s.tags,
+      desc="Filter by one or more tags",
+    )
+    let limit = b.req_default(
+      "limit",
+      @wb.int(min=1, max=100),
+      20,
+      s => s.limit,
+      desc="Maximum number of issues to return",
+    )
     r => { status: r.get(status), tags: r.get(tags), limit: r.get(limit), }
   })
 }
@@ -100,16 +115,24 @@ pub(all) struct CreateIssueInput {
 ///|
 pub fn create_issue_input_schema() -> @wb.Schema[CreateIssueInput] {
   @wb.object(desc="Create a new issue", b => {
-    let title = b.req("title", @wb.string(min_len=3, max_len=120, trim=true), s => {
-      s.title
-    })
-    let tags = b.req_default("tags", @wb.array(@wb.string(min_len=1)), [], s => {
-      s.tags
-    })
+    let title = b.req(
+      "title",
+      @wb.string(min_len=3, max_len=120, trim=true),
+      s => s.title,
+      desc="Human-readable issue title (3-120 characters)",
+    )
+    let tags = b.req_default(
+      "tags",
+      @wb.array(@wb.string(min_len=1)),
+      [],
+      s => s.tags,
+      desc="Optional classification tags",
+    )
     let audit_token = b.opt(
       "audit_token",
       @wb.string(min_len=4),
       s => s.audit_token,
+      desc="Optional secret audit token (never echoed)",
       secret=true,
     )
     r => {
@@ -130,10 +153,18 @@ pub(all) struct RenameIssueInput {
 ///|
 pub fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
   @wb.object(desc="Rename an existing issue", b => {
-    let id = b.req("id", @wb.string(min_len=1, trim=true), s => s.id)
-    let title = b.req("title", @wb.string(min_len=3, max_len=120, trim=true), s => {
-      s.title
-    })
+    let id = b.req(
+      "id",
+      @wb.string(min_len=1, trim=true),
+      s => s.id,
+      desc="Target issue identifier",
+    )
+    let title = b.req(
+      "title",
+      @wb.string(min_len=3, max_len=120, trim=true),
+      s => s.title,
+      desc="New unique issue title",
+    )
     r => { id: r.get(id), title: r.get(title), }
   })
 }
@@ -264,6 +295,11 @@ pub fn list_issues_spec() -> @wb.OpSpec[
     output=list_issues_output_schema(),
     http=@wb.HttpBind::new(Get, "/issues"),
     mcp=@wb.McpBind::default(),
+    webmcp=@wb.WebMcpBind::named(
+      "issues_list",
+      title="Search issues",
+      auto_submit=true,
+    ),
     input_samples=[{ status: Some(Open), tags: ["mcp"], limit: 10, }],
     output_samples=[
       {
@@ -329,6 +365,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     output=issue_view_schema(),
     http=@wb.HttpBind::new(Patch, "/issues/{id}"),
     mcp=@wb.McpBind::default(),
+    webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[{ id: "ISS-1", title: "Updated issue title", }],
     output_samples=[
       {

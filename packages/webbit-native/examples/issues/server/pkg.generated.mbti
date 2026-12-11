@@ -13,9 +13,11 @@ pub fn build_issues_app() -> @core.App[IssueService]
 
 pub fn build_issues_router(deps? : @core.RuntimeDeps) -> @http.Router[IssueService]
 
-pub fn build_issues_stack(exposure? : @mcp.ExposureMode, allowed_origins? : Array[String], allow_loopback_origins? : Bool) -> (@http.Router[IssueService], @mcp.McpServer[IssueService])
+pub fn build_issues_stack(exposure? : @mcp.ExposureMode, allowed_origins? : Array[String], allow_loopback_origins? : Bool, mount_workbench? : Bool, web_asset_js? : Bytes) -> (@http.Router[IssueService], @mcp.McpServer[IssueService])
 
 pub fn register_issues_sse_route(@http.Router[IssueService]) -> Unit
+
+pub fn register_issues_workbench(@http.Router[IssueService], @core.App[IssueService], @core.RuntimeDeps, web_asset_js? : Bytes) -> Unit
 
 // Errors
 

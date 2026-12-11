@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """End-to-end real OS subprocess verification for examples/issues/cmd/main:
 1. --stdio mode: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault -> EOF exit 0.
-2. --http --addr 127.0.0.1:0 mode: /llms.txt privacy -> /openapi.json -> POST /issues -> POST /mcp replay ->
-   forbidden Origin 403 -> POST /exports -> live SSE /exports/{id}/events.
+2. --http --addr 127.0.0.1:0 --web-asset <web.js> mode:
+   - /llms.txt privacy -> /openapi.json (no /ui/* pollution)
+   - GET / SSR workbench (WebMCP declarative attributes + /assets/web.js module tag)
+   - GET /assets/web.js (200 text/javascript; nosniff)
+   - Zero-JS POST /ui/issues/create (422 HTML inline error + writeOnly no-echo, then 303 PRG + GET / reflects new issue)
+   - POST /issues JSON -> POST /mcp replay -> forbidden Origin 403
+   - POST /exports -> live SSE /exports/{id}/events.
 """
 
 import json
@@ -11,6 +16,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,6 +34,28 @@ DEFAULT_BIN = (
     / "main"
     / "main.exe"
 )
+DEFAULT_WEB_JS = (
+    ROOT
+    / "_build"
+    / "js"
+    / "debug"
+    / "build"
+    / "z23cc"
+    / "webbit_native"
+    / "examples"
+    / "issues"
+    / "cmd"
+    / "web"
+    / "web.js"
+)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+NO_REDIRECT_OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def verify_stdio(bin_path: str) -> None:
@@ -122,9 +150,12 @@ def verify_stdio(bin_path: str) -> None:
     print(f"STDIO subprocess OK: {c1['id']}, tools={len(tool_names)}")
 
 
-def verify_http(bin_path: str) -> None:
+def verify_http(bin_path: str, web_js_path: str | None) -> None:
+    cmd = [bin_path, "--http", "--addr", "127.0.0.1:0"]
+    if web_js_path:
+        cmd.extend(["--web-asset", web_js_path])
     proc = subprocess.Popen(
-        [bin_path, "--http", "--addr", "127.0.0.1:0"],
+        cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -137,14 +168,102 @@ def verify_http(bin_path: str) -> None:
         assert match, f"missing listen banner on stderr, got: {banner!r}"
         base = f"http://127.0.0.1:{match.group(1)}"
 
+        # 1. Discovery privacy & non-pollution by SSR workbench routes
         with urllib.request.urlopen(f"{base}/llms.txt", timeout=5) as resp:
             llms = resp.read().decode("utf-8")
             assert resp.status == 200 and "POST /mcp" in llms and "issues_create" not in llms
 
         with urllib.request.urlopen(f"{base}/openapi.json", timeout=5) as resp:
-            oa = json.loads(resp.read().decode("utf-8"))
+            oa_raw = resp.read().decode("utf-8")
+            oa = json.loads(oa_raw)
             assert resp.status == 200 and oa["openapi"].startswith("3.1")
+            assert "/ui/issues" not in oa_raw and "/assets/web.js" not in oa_raw
 
+        # 2. SSR Workbench GET / + declarative WebMCP forms + GET /assets/web.js
+        req_page = urllib.request.Request(
+            f"{base}/",
+            headers={"Cookie": "sid=editor-cookie"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req_page, timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers.get("Content-Type", "")
+            assert resp.headers.get("Cache-Control") == "private, no-store"
+            html = resp.read().decode("utf-8")
+            assert 'toolname="issues_list"' in html and "toolautosubmit" in html
+            assert 'toolname="issues_rename"' in html
+            assert 'type="password"' in html
+            if web_js_path:
+                assert '<script type="module" src="/assets/web.js"></script>' in html
+
+        if web_js_path:
+            with urllib.request.urlopen(f"{base}/assets/web.js", timeout=5) as resp:
+                assert resp.status == 200
+                assert "text/javascript" in resp.headers.get("Content-Type", "")
+                assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+                js_body = resp.read()
+                assert len(js_body) > 100
+
+        # 3. Zero-JS POST /ui/issues/create: 422 HTML inline error + password no-echo
+        bad_form = urllib.parse.urlencode(
+            [
+                ("_csrf", "csrf-for-sid=editor-cookie"),
+                ("title", "x"),
+                ("audit_token", "top-secret-audit-pw"),
+            ]
+        ).encode("utf-8")
+        req_bad_form = urllib.request.Request(
+            f"{base}/ui/issues/create",
+            data=bad_form,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "sid=editor-cookie",
+                "Origin": "https://app.example.com",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            method="POST",
+        )
+        try:
+            NO_REDIRECT_OPENER.open(req_bad_form, timeout=5)
+            raise AssertionError("expected 422 HTML re-render for short title")
+        except urllib.error.HTTPError as err:
+            assert err.code == 422
+            assert "text/html" in err.headers.get("Content-Type", "")
+            err_html = err.read().decode("utf-8")
+            assert 'aria-invalid="true"' in err_html
+            assert "top-secret-audit-pw" not in err_html
+
+        # 4. Zero-JS POST /ui/issues/create: 303 See Other PRG + GET / reflects new issue
+        ok_form = urllib.parse.urlencode(
+            [
+                ("_csrf", "csrf-for-sid=editor-cookie"),
+                ("title", "Zero-JS Workbench Issue"),
+                ("tags", "ssr"),
+            ]
+        ).encode("utf-8")
+        req_ok_form = urllib.request.Request(
+            f"{base}/ui/issues/create",
+            data=ok_form,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "sid=editor-cookie",
+                "Origin": "https://app.example.com",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            method="POST",
+        )
+        try:
+            NO_REDIRECT_OPENER.open(req_ok_form, timeout=5)
+            raise AssertionError("expected 303 See Other redirect")
+        except urllib.error.HTTPError as err:
+            assert err.code == 303
+            assert err.headers.get("Location") == "/"
+
+        with urllib.request.urlopen(req_page, timeout=5) as resp:
+            updated_html = resp.read().decode("utf-8")
+            assert "Zero-JS Workbench Issue" in updated_html
+
+        # 5. JSON REST POST /issues + Streamable HTTP POST /mcp idempotency replay
         req_create = urllib.request.Request(
             f"{base}/issues",
             data=json.dumps({"title": "CI HTTP issue", "tags": ["http"]}).encode("utf-8"),
@@ -158,7 +277,7 @@ def verify_http(bin_path: str) -> None:
         with urllib.request.urlopen(req_create, timeout=5) as resp:
             assert resp.status == 201
             created_http = json.loads(resp.read().decode("utf-8"))
-            assert created_http["id"] == "ISS-3"
+            assert created_http["id"] == "ISS-4"
 
         mcp_body = json.dumps(
             {
@@ -230,7 +349,10 @@ def verify_http(bin_path: str) -> None:
             assert exp_id in sse_wire
             assert ": keep-alive" in sse_wire
 
-        print(f"HTTP subprocess OK: {base}, replayed={created_http['id']}, sse={exp_id}")
+        print(
+            f"HTTP subprocess OK: {base}, ssr_workbench=ok, web_js={bool(web_js_path)}, "
+            f"replayed={created_http['id']}, sse={exp_id}"
+        )
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -238,11 +360,15 @@ def verify_http(bin_path: str) -> None:
 
 def main() -> None:
     bin_path = sys.argv[1] if len(sys.argv) > 1 else str(DEFAULT_BIN)
+    web_js_path = sys.argv[2] if len(sys.argv) > 2 else (str(DEFAULT_WEB_JS) if DEFAULT_WEB_JS.is_file() else None)
     if not pathlib.Path(bin_path).is_file():
         print(f"Binary not found: {bin_path} (run `moon build --target native` first)", file=sys.stderr)
         sys.exit(1)
+    if web_js_path is None or not pathlib.Path(web_js_path).is_file():
+        print(f"Web JS bundle not found: {DEFAULT_WEB_JS} (run `moon build --target js` first)", file=sys.stderr)
+        sys.exit(1)
     verify_stdio(bin_path)
-    verify_http(bin_path)
+    verify_http(bin_path, web_js_path)
 
 
 if __name__ == "__main__":

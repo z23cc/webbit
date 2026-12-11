@@ -8,8 +8,8 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 - **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block). Contains:
   - Root author facade (`facade.mbt`): re-exports common primitives via `pub using` so app slices import only `"z23cc/webbit" @wb`.
   - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `Fault`, `IntoFault`, `OpSpec`.
-  - Tier 1 (`core/`, `http/`, `mcp/`, `testkit/`): pure Sans-IO execution kernel, `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, `App::verify`, Sans-IO HTTP router/merge/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), and zero-port typed `TestHarness` + three-transport conformance suite (`z23cc/webbit/testkit`).
-- **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Contains native HTTP/1.1 & STDIO runtime adapters (`runtime/`: `NativeHttpServer` / `serve_http`, `run_sse_with_heartbeat`, `serve_stdio` / `serve_stdio_io`), examples (`examples/issues`), and native concurrency/wire integration suites. Native-only runtime and integration packages must declare `supported_targets = "+native"` in `moon.pkg`.
+  - Tier 1 (`core/`, `http/`, `mcp/`, `html/`, `browser/`, `testkit/`): pure Sans-IO execution kernel (`App::call`, `App::verify`), `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, Sans-IO HTTP router/merge/form-post CSRF/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), XSS-safe `webbit/html` (`render_op_form`, `page_route`, `form_action_route`), `webbit/browser` W3C WebMCP bridge (pure multi-target core + `js`-only `dom_js.mbt`; never re-exported via `facade.mbt`), and zero-port typed `TestHarness` + conformance suite (`z23cc/webbit/testkit`).
+- **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Contains native HTTP/1.1 & STDIO runtime adapters (`runtime/`), examples (`examples/issues/{issues_api_spec,server,cmd/main,cmd/web}`), and native concurrency/wire integration suites. Native-only packages must declare `supported_targets = "+native"` and browser-only executables `supported_targets = "+js"`.
 
 ## Canonical Authoring Recipe (1 Op Slice)
 
@@ -44,16 +44,20 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 Run from the workspace root before every commit:
 
 ```sh
+python3 scripts/check_purity.py
 moon check --deny-warn --target native
 moon check --deny-warn --target js
 moon check --deny-warn --target wasm-gc
 moon test --target native
 moon test --target js
 moon test --target wasm-gc
+moon build --target native
+moon build --target js
+python3 scripts/verify_subprocess.py
 moon info && moon fmt
 ```
 
 Notes on CI gates:
-- Tier 0/1 zero-dependency purity is enforced physically by `packages/webbit/moon.mod` having no external `import`.
+- Tier 0/1 zero-dependency purity, `facade.mbt` browser isolation, and `extern "js"` directory scoping (`packages/webbit/browser/` only) are enforced by `python3 scripts/check_purity.py`.
 - On `wasm-gc`, `async test` blocks are reported as `unsupported` and exit `0`; treat `wasm-gc` as gating `moon check --deny-warn` plus all synchronous tests, and run async concurrency/cancellation tests on `native` (and `js` where supported).
 - Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes.

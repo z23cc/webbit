@@ -296,6 +296,8 @@ pub fn build_issues_stack(
   exposure~ : @wb.ExposureMode = Direct,
   allowed_origins~ : Array[String] = ["https://app.example.com"],
   allow_loopback_origins~ : Bool = true,
+  mount_workbench~ : Bool = false,
+  web_asset_js? : Bytes,
 ) -> (@wb.Router[IssueService], @wb.McpServer[IssueService]) {
   let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
   let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
@@ -325,5 +327,8 @@ pub fn build_issues_stack(
     ),
   )
   register_issues_sse_route(router)
+  if mount_workbench {
+    register_issues_workbench(router, app, deps, web_asset_js?)
+  }
   (router, mcp)
 }

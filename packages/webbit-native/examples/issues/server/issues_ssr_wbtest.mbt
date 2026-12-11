@@ -236,7 +236,41 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
   )
   let codes2 = app2.verify(strict=true).map(i => i.code)
   assert_true(codes2.contains("verify.webmcp_secret_schema"))
-  assert_true(codes2.contains("verify.webmcp_missing_field_desc"))
+
+  // 2b. missing field desc on WebMCP op
+  let no_desc_schema : @wb.Schema[@api.PingOutput] = @wb.object(b => {
+    let status = b.req("status", @wb.string(min_len=1), s => s.status)
+    r => { status: r.get(status), }
+  })
+  let bad_no_desc : @wb.OpSpec[
+    @api.PingOutput,
+    @api.PingOutput,
+    @api.IssueError,
+  ] = @wb.OpSpec::new(
+    name="bad_no_desc",
+    summary="Missing field desc",
+    effect=ReadOnly,
+    input=no_desc_schema,
+    output=@api.ping_output_schema(),
+    webmcp=@wb.WebMcpBind::default(),
+    input_samples=[{ status: "ok", }],
+    output_samples=[{ status: "ok", }],
+  )
+  let app2b : @wb.App[Unit] = @wb.App::new()
+  app2b.add(@wb.bind(bad_no_desc, @wb.Policy::public_unit(), (_c, i) => i))
+  assert_true(
+    app2b
+    .verify(strict=true)
+    .map(i => i.code)
+    .contains("verify.webmcp_missing_field_desc"),
+  )
+
+  // 2c. Full Issues Workbench stack passes strict verification with zero issues!
+  let (wb_router, _wb_mcp) = build_issues_stack(
+    mount_workbench=true,
+    web_asset_js=b"console.log('ok')",
+  )
+  assert_eq(wb_router.verify(strict=true), [])
 
   // 3. unrepresentable nested object input on WebMCP op
   let nested_schema : @wb.Schema[NestedBadInput] = @wb.object(b => {

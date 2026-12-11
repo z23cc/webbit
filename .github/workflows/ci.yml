@@ -51,10 +51,12 @@ jobs:
       - name: Run native unit, live TCP & OS-pipe STDIO tests
         run: moon test --target native
 
-      - name: Build examples/issues CLI binary
-        run: moon build --target native
+      - name: Build examples/issues CLI binary (native) and WebMCP bundle (js)
+        run: |
+          moon build --target native
+          moon build --target js
 
-      - name: Verify compiled binary via real OS subprocess (--stdio & --http)
+      - name: Verify compiled binary & WebMCP workbench via real OS subprocess (--stdio & --http --web-asset)
         run: python3 scripts/verify_subprocess.py
 
       - name: Verify pkg.generated.mbti & formatting hygiene
