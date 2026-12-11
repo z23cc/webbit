@@ -37,6 +37,79 @@ fn encode_stdio_error_frame(
 }
 
 ///|
+fn parse_exact_int64_str(s : String) -> Int64? {
+  let trimmed = s.trim().to_owned()
+  if trimmed.length() == 0 {
+    return None
+  }
+  let mut neg = false
+  let mut start = 0
+  if trimmed.has_prefix("-") {
+    neg = true
+    start = 1
+  }
+  if start >= trimmed.length() {
+    return None
+  }
+  let mut acc = 0L
+  let bytes = @utf8.encode(trimmed)
+  for i = start; i < bytes.length(); i = i + 1 {
+    let c = bytes[i].to_int()
+    if c < '0'.to_int() || c > '9'.to_int() {
+      return None
+    }
+    let digit = (c - '0'.to_int()).to_int64()
+    if neg {
+      if acc < (-9_223_372_036_854_775_808L + digit) / 10L {
+        return None
+      }
+      acc = acc * 10L - digit
+    } else {
+      if acc > (9_223_372_036_854_775_807L - digit) / 10L {
+        return None
+      }
+      acc = acc * 10L + digit
+    }
+  }
+  Some(acc)
+}
+
+///|
+fn extract_inline_request_id(parsed : Json) -> @wb.JsonRpcId? {
+  guard parsed is Object(m) else { return None }
+  guard m.get("method") is Some(String(_)) else { return None }
+  match m.get("id") {
+    Some(String(s)) => Some(Str(s))
+    Some(Number(n, repr~)) =>
+      match repr {
+        Some(r) => parse_exact_int64_str(r).map(v => @wb.JsonRpcId::Int(v))
+        None =>
+          if n.trunc() == n &&
+            n >= -9007199254740991.0 &&
+            n <= 9007199254740991.0 {
+            Some(Int(n.to_int64()))
+          } else {
+            None
+          }
+      }
+    _ => None
+  }
+}
+
+///|
+fn[Env] verify_stdio_startup(
+  session : @wb.StdioSession[Env],
+) -> Unit raise RuntimeError {
+  let issues = session.server.app.verify(strict=true)
+  for issue in session.server.verify() {
+    issues.push(issue)
+  }
+  if issues.length() > 0 {
+    raise RuntimeError::StartupVerifyFailed(issues)
+  }
+}
+
+///|
 async fn log_stderr(stderr : &@aio.Writer?, msg : String) -> Unit {
   if stderr is Some(w) {
     w.write(@utf8.encode("[webbit-stdio] \{msg}\n")) catch {
@@ -46,17 +119,27 @@ async fn log_stderr(stderr : &@aio.Writer?, msg : String) -> Unit {
 }
 
 ///|
+priv struct OutgoingFrame {
+  bytes : Bytes
+  done : @async.Queue[Unit]
+}
+
+///|
 /// Serve an MCP `StdioSession` over arbitrary async `reader`/`writer` streams
 /// (e.g. `@stdio.stdin`/`@stdio.stdout` or OS `@pipe.pipe()` pairs in tests):
+/// - Runs mandatory `App::verify(strict=true)` and `McpServer::verify()` before
+///   reading stdin (failing closed with `StartupVerifyFailed`).
 /// - Reads bounded chunks via `read_some(max_len=...)` into `StdioFrameBuffer`.
 /// - Dispatches `notifications/cancelled` immediately on the reader loop via
 ///   `InFlightRegistry::cancel` without blocking behind slow workers.
 /// - Enforces `max_stdio_in_flight` and duplicate-ID rejection via
-///   `InFlightRegistry::try_admit` before spawning worker tasks.
-/// - Serializes every JSON-RPC response frame onto `writer` under a mutex so
-///   concurrent workers never interleave bytes and non-JSON-RPC diagnostics go
-///   exclusively to `stderr`.
-/// - On clean input EOF, drains all already-admitted in-flight workers before returning.
+///   `InFlightRegistry::try_admit` (including inline `initialize` requests).
+/// - Owns a dedicated session writer task so per-request cancellation can NEVER
+///   tear a partially written frame under pipe backpressure, while holding each
+///   request's ID ticket until its frame is completely written and failing the
+///   session cleanly on broken stdout pipes.
+/// - Routes all diagnostics exclusively to `stderr` and drains in-flight workers
+///   cleanly on input EOF.
 pub async fn[Env] serve_stdio_io(
   session : @wb.StdioSession[Env],
   env : Env,
@@ -65,23 +148,25 @@ pub async fn[Env] serve_stdio_io(
   stderr? : &@aio.Writer,
   config~ : StdioServerConfig = StdioServerConfig::new(),
 ) -> Unit {
+  verify_stdio_startup(session)
   let framer = session.frame_buffer()
   let registry = session.in_flight_registry()
-  let write_mu = @async.Mutex()
+  let queue_cap = session.server.config.max_stdio_in_flight + 4
+  let write_queue : @async.Queue[OutgoingFrame?] = @async.Queue(
+    kind=Blocking(queue_cap),
+  )
 
-  let write_frame : async (Bytes) -> Unit = async fn(frame : Bytes) {
-    write_mu.acquire()
-    defer write_mu.release()
-    writer.write(frame)
+  let send_frame : async (Bytes) -> Unit = frame => {
+    let done : @async.Queue[Unit] = @async.Queue(kind=Blocking(1))
+    write_queue.put(Some({ bytes: frame, done, }))
+    let _ = done.get()
   }
 
-  let emit_frame_error : async (@wb.StdioFrameError) -> Unit = async fn(
-    err : @wb.StdioFrameError,
-  ) {
+  let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
         log_stderr(stderr, "rejected oversized STDIO frame (> \{max_bytes} B)")
-        write_frame(
+        send_frame(
           encode_stdio_error_frame(
             None,
             -32600,
@@ -91,7 +176,7 @@ pub async fn[Env] serve_stdio_io(
       }
       InvalidUtf8 => {
         log_stderr(stderr, "rejected invalid UTF-8 STDIO frame")
-        write_frame(
+        send_frame(
           encode_stdio_error_frame(
             None,
             -32700,
@@ -102,95 +187,143 @@ pub async fn[Env] serve_stdio_io(
     }
   }
 
-  @async.with_task_group(group => {
-    let dispatch_line : async (String) -> Unit = async fn(line : String) {
-      match @wb.peek_stdio_line(line) {
-        CancelNotification(target_id) => {
-          let _ = registry.cancel(target_id)
+  @async.with_task_group(session_group => {
+    // Dedicated session-owned writer task: immune to per-request cancellation,
+    // cancelled immediately if the whole session shuts down or writer fails.
+    session_group.spawn_bg(() => {
+      for ;; {
+        match write_queue.get() {
+          None => break
+          Some(item) => {
+            writer.write(item.bytes)
+            item.done.put(())
+          }
         }
-        CancellableRequest(req_id, parsed_json) =>
-          match registry.try_admit(req_id) {
-            Admitted(ticket) => {
-              let cancelled : Ref[Bool] = { val: false, }
-              let task = group.spawn(() => {
-                defer registry.complete(ticket)
-                let step_opt = @async.handle_cancellation(() => {
-                  session.handle_json(env, parsed_json)
-                }) catch {
-                  _ => {
-                    log_stderr(stderr, "internal error handling STDIO request")
-                    Some(
-                      @wb.StdioStep::Write(
-                        encode_stdio_error_frame(
-                          Some(req_id),
-                          -32603,
-                          "Internal error",
+      }
+    })
+
+    // Inner worker group drains all admitted requests on clean EOF BEFORE
+    // signalling the session writer task to exit.
+    @async.with_task_group(worker_group => {
+      let dispatch_line : async (String) -> Unit = line => {
+        match @wb.peek_stdio_line(line) {
+          CancelNotification(target_id) => {
+            let _ = registry.cancel(target_id)
+          }
+          CancellableRequest(req_id, parsed_json) =>
+            match registry.try_admit(req_id) {
+              Admitted(ticket) => {
+                let cancelled : Ref[Bool] = { val: false, }
+                let committed : Ref[Bool] = { val: false, }
+                let task = worker_group.spawn(() => {
+                  defer registry.complete(ticket)
+                  let step_opt = @async.handle_cancellation(() => {
+                    session.handle_json(env, parsed_json)
+                  }) catch {
+                    _ => {
+                      log_stderr(
+                        stderr, "internal error handling STDIO request",
+                      )
+                      Some(
+                        @wb.StdioStep::Write(
+                          encode_stdio_error_frame(
+                            Some(req_id),
+                            -32603,
+                            "Internal error",
+                          ),
                         ),
-                      ),
-                    )
-                  }
-                }
-                match step_opt {
-                  None => ()
-                  Some(Write(frame)) =>
-                    if !cancelled.val && !@async.is_being_cancelled() {
-                      write_frame(frame)
+                      )
                     }
-                  Some(NoOutput) => ()
-                  Some(Cancel(cid)) => {
+                  }
+                  match step_opt {
+                    None => ()
+                    Some(Write(frame)) =>
+                      if !cancelled.val && !@async.is_being_cancelled() {
+                        // Once committed to the session writer, per-request cancel
+                        // must not tear the write or release the ticket prematurely.
+                        committed.val = true
+                        send_frame(frame)
+                      }
+                    Some(NoOutput) => ()
+                    Some(Cancel(cid)) => {
+                      let _ = registry.cancel(cid)
+                    }
+                  }
+                })
+                registry.attach_cancel(ticket, () => {
+                  cancelled.val = true
+                  if !committed.val {
+                    task.cancel()
+                  }
+                })
+              }
+              other =>
+                if session.rejection_frame(req_id, other) is Some(frame) {
+                  send_frame(frame)
+                }
+            }
+          Other(Some(parsed_json)) =>
+            // Keep inline requests (such as `initialize`) ordered sequentially while
+            // still enforcing in-flight ID uniqueness against concurrent workers.
+            match extract_inline_request_id(parsed_json) {
+              Some(req_id) =>
+                match registry.try_admit(req_id) {
+                  Admitted(ticket) => {
+                    defer registry.complete(ticket)
+                    match session.handle_json(env, parsed_json) {
+                      Write(frame) => send_frame(frame)
+                      NoOutput => ()
+                      Cancel(cid) => {
+                        let _ = registry.cancel(cid)
+                      }
+                    }
+                  }
+                  other =>
+                    if session.rejection_frame(req_id, other) is Some(frame) {
+                      send_frame(frame)
+                    }
+                }
+              None =>
+                match session.handle_json(env, parsed_json) {
+                  Write(frame) => send_frame(frame)
+                  NoOutput => ()
+                  Cancel(cid) => {
                     let _ = registry.cancel(cid)
                   }
                 }
-              })
-              registry.attach_cancel(ticket, () => {
-                cancelled.val = true
-                task.cancel()
-              })
             }
-            other =>
-              if session.rejection_frame(req_id, other) is Some(frame) {
-                write_frame(frame)
+          Other(None) =>
+            match session.handle_line(env, line) {
+              Write(frame) => send_frame(frame)
+              NoOutput => ()
+              Cancel(cid) => {
+                let _ = registry.cancel(cid)
               }
-          }
-        Other(Some(parsed_json)) =>
-          // Sequential inline handling keeps `initialize` protocol version updates
-          // ordered before subsequent requests and avoids occupying worker slots.
-          match session.handle_json(env, parsed_json) {
-            Write(frame) => write_frame(frame)
-            NoOutput => ()
-            Cancel(cid) => {
-              let _ = registry.cancel(cid)
             }
-          }
-        Other(None) =>
-          match session.handle_line(env, line) {
-            Write(frame) => write_frame(frame)
-            NoOutput => ()
-            Cancel(cid) => {
-              let _ = registry.cancel(cid)
-            }
-          }
+        }
       }
-    }
 
-    for ;; {
-      match reader.read_some(max_len=config.read_chunk_bytes) {
-        None => break
-        Some(chunk) =>
-          for item in framer.push(chunk) {
-            match item {
-              Ok(line) => dispatch_line(line)
-              Err(frame_err) => emit_frame_error(frame_err)
+      for ;; {
+        match reader.read_some(max_len=config.read_chunk_bytes) {
+          None => break
+          Some(chunk) =>
+            for item in framer.push(chunk) {
+              match item {
+                Ok(line) => dispatch_line(line)
+                Err(frame_err) => emit_frame_error(frame_err)
+              }
             }
-          }
+        }
       }
-    }
 
-    match framer.finish() {
-      Ok(Some(line)) => dispatch_line(line)
-      Ok(None) => ()
-      Err(frame_err) => emit_frame_error(frame_err)
-    }
+      match framer.finish() {
+        Ok(Some(line)) => dispatch_line(line)
+        Ok(None) => ()
+        Err(frame_err) => emit_frame_error(frame_err)
+      }
+    })
+
+    write_queue.put(None)
   })
 }
 

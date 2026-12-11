@@ -1,7 +1,6 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/async",
-  "moonbitlang/async/http" @ahttp,
   "moonbitlang/async/io" @aio,
   "moonbitlang/async/socket",
   "moonbitlang/async/stdio",
@@ -10,6 +9,7 @@ import {
 
 import {
   "moonbitlang/core/json",
+  "moonbitlang/async/http" @ahttp,
   "moonbitlang/async/pipe",
 } for "wbtest"
 

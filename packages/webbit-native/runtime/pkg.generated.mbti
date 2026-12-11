@@ -4,6 +4,8 @@ package "z23cc/webbit_native/runtime"
 import {
   "moonbitlang/async/io",
   "moonbitlang/async/socket",
+  "moonbitlang/core/debug",
+  "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
 }
@@ -18,16 +20,25 @@ pub async fn[Env] serve_stdio(@mcp.StdioSession[Env], Env, config? : StdioServer
 pub async fn[Env] serve_stdio_io(@mcp.StdioSession[Env], Env, &@io.Reader, &@io.Writer, stderr? : &@io.Writer, config? : StdioServerConfig) -> Unit
 
 // Errors
+#derive(Eq, @debug.Debug)
+pub suberror RuntimeError {
+  StartupVerifyFailed(Array[@core.VerifyIssue])
+  SseStreamClosed
+}
 
 // Types and methods
 pub struct HttpServerConfig {
   max_body_bytes : Int32
+  max_header_bytes : Int32
+  max_headers : Int32
   max_connections : Int32?
+  header_timeout_ms : Int32
+  body_timeout_ms : Int32
   read_chunk_bytes : Int32
   dual_stack : Bool?
   reuse_addr : Bool
 }
-pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_connections? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
+pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_header_bytes? : Int32, max_headers? : Int32, max_connections? : Int32?, header_timeout_ms? : Int32, body_timeout_ms? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
 
 pub struct NativeHttpServer[Env] {
   router : @http.Router[Env]
