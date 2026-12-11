@@ -343,16 +343,19 @@ fn finalize_http_response(
   verb : @spec.HttpMethod,
   resp : HttpResponse,
 ) -> HttpResponse {
-  if verb == Head {
-    HttpResponse::empty(resp.status, headers=resp.headers)
-  } else if resp.status == 204 || resp.status == 304 {
+  if resp.status == 204 {
     let headers : Array[(String, String)] = []
     for pair in resp.headers {
-      if pair.0.to_lower() != "content-type" {
+      let lower = pair.0.to_lower()
+      if lower != "content-type" &&
+        lower != "content-length" &&
+        lower != "transfer-encoding" {
         headers.push(pair)
       }
     }
-    HttpResponse::empty(resp.status, headers~)
+    HttpResponse::empty(204, headers~)
+  } else if resp.status == 304 || verb == Head {
+    HttpResponse::empty(resp.status, headers=resp.headers)
   } else {
     resp
   }

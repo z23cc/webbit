@@ -686,7 +686,13 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
       "/ping",
       reason="Explicit HEAD overrides synthesized GET->HEAD and strips body",
       access=Public,
-      handler=(_, _, _, _) => @wb.HttpResponse::text(204, "text/plain", "NEVER"),
+      handler=(_, _, _, _) => {
+        @wb.HttpResponse::text(204, "text/plain", "NEVER", headers=[
+          ("Content-Length", "5"),
+          ("Transfer-Encoding", "chunked"),
+          ("X-Custom", "kept"),
+        ])
+      },
     ),
   )
 
@@ -737,10 +743,15 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
   let head_ping = router.handle(svc, @wb.HttpRequest::new(Head, "/ping"))
   assert_eq(head_ping.status, 204)
   assert_eq(head_ping.body_text(), Some(""))
+  assert_eq(head_ping.header("content-type"), None)
+  assert_eq(head_ping.header("content-length"), None)
+  assert_eq(head_ping.header("transfer-encoding"), None)
+  assert_eq(head_ping.header("x-custom"), Some("kept"))
 
   let head_401 = router.handle(svc, @wb.HttpRequest::new(Head, "/issues"))
   assert_eq(head_401.status, 401)
   assert_eq(head_401.body_text(), Some(""))
+  assert_true(head_401.header("content-type") is Some(_))
 
   let head_404 = router.handle(svc, @wb.HttpRequest::new(Head, "/no-such-path"))
   assert_eq(head_404.status, 404)
