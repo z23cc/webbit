@@ -20,10 +20,11 @@ pub(all) enum SubmitAction {
 fn extract_hidden_csrf_pair(
   pairs : Array[(String, String)],
 ) -> Result[String?, @spec.Fault] {
+  let mut seen = false
   let mut found : String? = None
   for pair in pairs {
     if pair.0 == "_csrf" {
-      if found is Some(_) {
+      if seen {
         return Err(
           @spec.Fault::validation(
             [
@@ -38,6 +39,7 @@ fn extract_hidden_csrf_pair(
           ),
         )
       }
+      seen = true
       let trimmed = pair.1.trim().to_owned()
       if trimmed != "" {
         found = Some(trimmed)
@@ -144,6 +146,15 @@ pub fn[I, O, E] decide_form_submit(
       )
     }
     return NativeSubmit
+  }
+  if spec.effect != ReadOnly && http_bind.verb.is_safe() {
+    return RenderLocalFault(
+      @spec.Fault::forbidden(
+        "non-ReadOnly operation '\{spec.name}' cannot execute over safe HTTP method \{http_bind.verb.as_str()}",
+        code="browser.unsafe_effect_on_safe_method",
+      ),
+      respond_to_agent=agent_invoked,
+    )
   }
 
   let effective_csrf : String? = if http_bind.verb.is_safe() {

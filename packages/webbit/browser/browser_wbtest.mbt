@@ -106,6 +106,11 @@ priv struct ReqArrayIn {
 }
 
 ///|
+priv struct OptArrayIn {
+  tags : Array[String]?
+}
+
+///|
 priv struct NestedQueryIn {
   nested : RenameOut
 }
@@ -490,8 +495,11 @@ test "WebMcpRegistry enforces M7-parity shape gates, exact success_status, W3C c
     is Err(_),
   )
 
-  // Bad base_path (`?`, `#`, `..`, trailing `/`) rejected
-  for bad_base in ["/api?next=/evil", "/api#frag", "/api/../x", "/api/"] {
+  // Bad base_path (`?`, `#`, `..`, `%2e%2e`, trailing `/`) rejected
+  for
+    bad_base in [
+      "/api?next=/evil", "/api#frag", "/api/../x", "/mount/%2e%2e", "/api/",
+    ] {
     assert_true(
       registry.register_server_tool(
         search_op_spec(),
@@ -503,7 +511,8 @@ test "WebMcpRegistry enforces M7-parity shape gates, exact success_status, W3C c
     )
   }
 
-  // 4. Required empty array on GET fails closed in build_op_http_request.
+  // 4. Empty array on GET fails closed for `req`, non-empty `req_default`, AND `opt(Some([]))`,
+  //    while allowing `req_default(..., [])` (provably lossless)!
   let req_arr_schema : @schema.Schema[ReqArrayIn] = @schema.object(b => {
     let tags = b.req("tags", @schema.array(@schema.string(min_len=1)), s => {
       s.tags
@@ -520,9 +529,58 @@ test "WebMcpRegistry enforces M7-parity shape gates, exact success_status, W3C c
     webmcp=@spec.WebMcpBind::default(),
   )
   match build_op_http_request(req_arr_spec, { tags: [], }) {
-    Err(f) => assert_eq(f.code, "browser.unrepresentable_empty_required_array")
-    Ok(_) => fail("expected unrepresentable_empty_required_array on GET")
+    Err(f) => assert_eq(f.code, "browser.unrepresentable_empty_array")
+    Ok(_) => fail("expected unrepresentable_empty_array on required GET array")
   }
+
+  let non_empty_def_schema : @schema.Schema[ReqArrayIn] = @schema.object(b => {
+    let tags = b.req_default(
+      "tags",
+      @schema.array(@schema.string(min_len=1)),
+      ["dflt"],
+      s => s.tags,
+    )
+    r => { tags: r.get(tags), }
+  })
+  let non_empty_def_spec : @spec.OpSpec[ReqArrayIn, RenameOut, Unit] = @spec.OpSpec::new(
+    name="non_empty_def_get",
+    summary="Non-empty default array GET",
+    effect=ReadOnly,
+    input=non_empty_def_schema,
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/tags"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  match build_op_http_request(non_empty_def_spec, { tags: [], }) {
+    Err(f) => assert_eq(f.code, "browser.unrepresentable_empty_array")
+    Ok(_) =>
+      fail(
+        "expected unrepresentable_empty_array on req_default with non-empty default",
+      )
+  }
+
+  let opt_arr_schema : @schema.Schema[OptArrayIn] = @schema.object(b => {
+    let tags = b.opt("tags", @schema.array(@schema.string(min_len=1)), s => {
+      s.tags
+    })
+    r => { tags: r.get(tags), }
+  })
+  let opt_arr_spec : @spec.OpSpec[OptArrayIn, RenameOut, Unit] = @spec.OpSpec::new(
+    name="opt_arr_get",
+    summary="Optional array GET",
+    effect=ReadOnly,
+    input=opt_arr_schema,
+    output=rename_out_schema(),
+    http=@spec.HttpBind::new(Get, "/tags"),
+    webmcp=@spec.WebMcpBind::default(),
+  )
+  match build_op_http_request(opt_arr_spec, { tags: Some([]), }) {
+    Err(f) => assert_eq(f.code, "browser.unrepresentable_empty_array")
+    Ok(_) => fail("expected unrepresentable_empty_array on opt Some([])")
+  }
+  assert_true(
+    build_op_http_request(search_op_spec(), { q: None, tags: [], }) is Ok(_),
+  )
 
   // 5. ClientTool rejects read_only=true + destructive=true contradiction and sync host denial.
   assert_true(
@@ -606,6 +664,24 @@ test "decide_form_submit lifts hidden _csrf, enforces agent WebMCP/secret gates,
       assert_true(respond_to_agent)
     }
     _ => fail("expected InterceptFetch with lifted _csrf header")
+  }
+
+  // 2b. Duplicate _csrf is rejected in BOTH orders ([blank, tok] and [tok, blank])!
+  for
+    dup_pairs in [
+      [("_csrf", ""), ("_csrf", "tok-1"), ("title", "Agent Title")],
+      [("_csrf", "tok-1"), ("_csrf", ""), ("title", "Agent Title")],
+    ] {
+    match
+      decide_form_submit(
+        spec,
+        dup_pairs,
+        path_params=Map([("id", "ISS-1")]),
+        agent_invoked=true,
+      ) {
+      RenderLocalFault(f, ..) => assert_eq(f.code, "input.duplicate_conflict")
+      _ => fail("expected input.duplicate_conflict for duplicate _csrf")
+    }
   }
 
   // 3. Unsafe verb with NO csrf token (neither header nor hidden _csrf):

@@ -53,6 +53,7 @@ extern "js" fn js_install_mock_browser_env() -> Unit =
   #|     removeEventListener: (ev, fn) => {
   #|       if (listeners.has(ev)) listeners.get(ev).delete(fn);
   #|     },
+  #|     setAttribute: (k, v) => formAttrs.set(k, String(v)),
   #|     removeAttribute: (k) => formAttrs.delete(k),
   #|     getAttribute: (k) => (formAttrs.has(k) ? formAttrs.get(k) : null),
   #|     prepend: (c) => {
@@ -321,7 +322,19 @@ test "js target: same-origin mode fetch, FormData _csrf lift, DOM field error cr
   assert_true(after_dispose.contains("\"prevented\":false"))
   assert_true(after_dispose.contains("\"fetchDelta\":0"))
 
-  // Declarative tool name is reusable immediately after dispose_all.
+  // Re-attaching the same mounted form after dispose_all restores WebMCP DOM attributes!
+  let reattached = attach_declarative_form(
+    registry,
+    "form[data-webbit-op='items_rename']",
+    rename_op_spec(),
+    fetcher as &FetchHost,
+    path_params=Map([("id", "ISS-1")]),
+  ).unwrap()
+  assert_true(js_mock_form_has_toolname())
+  reattached.dispose()
+  assert_false(js_mock_form_has_toolname())
+
+  // Declarative tool name is reusable immediately after dispose.
   let imp_handle = registry
     .register_server_tool(rename_op_spec(), fetcher as &FetchHost, csrf_token=() => {
       Some("csrf-js-1")

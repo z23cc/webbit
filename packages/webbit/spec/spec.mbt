@@ -146,6 +146,9 @@ pub fn parse_route_path(path : String) -> Result[Array[RouteSegment], String] {
       }
       segments.push(Param(name))
     } else {
+      if seg == "." || seg == ".." {
+        return Err("route path '\{path}' must not contain dot segment '\{seg}'")
+      }
       for ch in seg {
         if !is_safe_static_segment_char(ch) {
           return Err(

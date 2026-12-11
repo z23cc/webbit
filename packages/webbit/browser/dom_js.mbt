@@ -203,10 +203,22 @@ extern "js" fn js_fetch_json(
   #|     )
   #|     .then(
   #|       (outcome) => {
-  #|         deliverOk(outcome.status, outcome.hasJson, outcome.text);
+  #|         try {
+  #|           deliverOk(outcome.status, outcome.hasJson, outcome.text);
+  #|         } catch (obsErr) {
+  #|           if (typeof console !== "undefined" && typeof console.error === "function") {
+  #|             console.error("webbit/browser observer error:", obsErr);
+  #|           }
+  #|         }
   #|       },
   #|       (err) => {
-  #|         deliverErr(err && err.message ? String(err.message) : String(err));
+  #|         try {
+  #|           deliverErr(err && err.message ? String(err.message) : String(err));
+  #|         } catch (obsErr) {
+  #|           if (typeof console !== "undefined" && typeof console.error === "function") {
+  #|             console.error("webbit/browser observer error:", obsErr);
+  #|           }
+  #|         }
   #|       },
   #|     );
   #| }
@@ -214,6 +226,7 @@ extern "js" fn js_fetch_json(
 ///|
 extern "js" fn js_attach_form_submit(
   selector : String,
+  webmcp_attrs_json : String,
   on_submit : (
     String,
     Bool,
@@ -224,7 +237,7 @@ extern "js" fn js_attach_form_submit(
   on_ok : (() -> Unit) -> Unit,
   on_err : (String) -> Unit,
 ) -> Unit =
-  #| (selector, onSubmit, onOk, onErr) => {
+  #| (selector, webmcpAttrsJson, onSubmit, onOk, onErr) => {
   #|   try {
   #|     const g = typeof globalThis !== "undefined" ? globalThis : null;
   #|     const doc = g && g.document;
@@ -236,6 +249,20 @@ extern "js" fn js_attach_form_submit(
   #|     if (!form || typeof form.addEventListener !== "function") {
   #|       onErr("form element not found for selector: " + selector);
   #|       return;
+  #|     }
+  #|     if (webmcpAttrsJson && typeof form.setAttribute === "function") {
+  #|       const attrs = JSON.parse(webmcpAttrsJson);
+  #|       if (attrs && typeof attrs.toolname === "string") {
+  #|         form.setAttribute("toolname", attrs.toolname);
+  #|         if (typeof attrs.tooldescription === "string") {
+  #|           form.setAttribute("tooldescription", attrs.tooldescription);
+  #|         }
+  #|         if (attrs.toolautosubmit === true) {
+  #|           form.setAttribute("toolautosubmit", "");
+  #|         } else if (typeof form.removeAttribute === "function") {
+  #|           form.removeAttribute("toolautosubmit");
+  #|         }
+  #|       }
   #|     }
   #|     const pointerTopField = (ptr) => {
   #|       if (typeof ptr !== "string" || !ptr.startsWith("/") || ptr.length <= 1) {
@@ -621,11 +648,27 @@ pub fn[I, O, E] attach_declarative_form(
     None => 200
   }
 
+  let webmcp_attrs_json = match spec.webmcp {
+    Some(wm) =>
+      Json::object(
+        Map([
+          ("toolname", Json::string(wm.resolved_name(spec.name))),
+          ("tooldescription", Json::string(wm.title.unwrap_or(spec.summary))),
+          (
+            "toolautosubmit",
+            Json::boolean(wm.auto_submit && spec.effect == ReadOnly),
+          ),
+        ]),
+      ).stringify()
+    None => ""
+  }
+
   let attach_res : Ref[Result[() -> Unit, String]] = {
     val: Err("form submit listener attachment did not complete synchronously"),
   }
   js_attach_form_submit(
     selector,
+    webmcp_attrs_json,
     fn(pairs_json, agent_invoked, prevent_default, finish_agent, render_fault) {
       let pairs = parse_form_pairs_json(pairs_json)
       let decision = decide_form_submit(

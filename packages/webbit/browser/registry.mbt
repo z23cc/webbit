@@ -208,7 +208,7 @@ pub fn WebMcpRegistry::dispose_all(self : WebMcpRegistry) -> Unit {
 ///|
 /// Validate `base_path` as empty or a strict same-origin path prefix:
 /// - Must start with `/`
-/// - No control characters, `?`, `#`, or `\`
+/// - No control characters, `?`, `#`, `\`, or `%` (prevents `%2e%2e` dot-segment normalization drift)
 /// - No empty segments (`//` or trailing `/`) and no `.` or `..` segments
 fn is_safe_same_origin_base(base_path : String) -> Bool {
   if base_path == "" {
@@ -219,7 +219,12 @@ fn is_safe_same_origin_base(base_path : String) -> Bool {
   }
   for ch in base_path {
     let code = ch.to_int()
-    if code < 0x20 || code == 0x7f || ch == '?' || ch == '#' || ch == '\\' {
+    if code < 0x20 ||
+      code == 0x7f ||
+      ch == '?' ||
+      ch == '#' ||
+      ch == '\\' ||
+      ch == '%' {
       return false
     }
   }
@@ -300,16 +305,24 @@ fn json_scalar_to_string(v : Json) -> String? {
 }
 
 ///|
-fn required_schema_fields(input_schema : Json) -> Set[String] {
-  let out : Set[String] = Set([])
-  guard input_schema is Object(m) else { return out }
-  guard m.get("required") is Some(Array(arr)) else { return out }
-  for item in arr {
-    if item is String(name) {
-      out.insert(name)
+/// Return true ONLY when omitting field `key` from a bodyless query string is
+/// provably lossless for an empty array `[]`: i.e., `key` is NOT in `required`
+/// AND its JSON Schema property declares `"default": []`.
+fn property_defaults_to_empty_array(input_schema : Json, key : String) -> Bool {
+  guard input_schema is Object(root) else { return false }
+  if root.get("required") is Some(Array(req_arr)) {
+    for item in req_arr {
+      if item is String(name) && name == key {
+        return false
+      }
     }
   }
-  out
+  guard root.get("properties") is Some(Object(props)) else { return false }
+  guard props.get(key) is Some(Object(pm)) else { return false }
+  match pm.get("default") {
+    Some(Array(def_items)) => def_items.is_empty()
+    _ => false
+  }
 }
 
 ///|
@@ -448,7 +461,7 @@ pub fn[I, O, E] build_op_http_request(
     }
     Ok((http_bind.verb, concrete_path, Some(Json::object(body_map))))
   } else {
-    let required = required_schema_fields(spec.input.json_schema())
+    let input_schema = spec.input.json_schema()
     let query_parts : Array[String] = []
     for k, v in fields {
       if path_keys.contains(k) {
@@ -457,18 +470,19 @@ pub fn[I, O, E] build_op_http_request(
       let enc_k = percent_encode_component(k)
       match v {
         Array(items) => {
-          if items.is_empty() && required.contains(k) {
+          if items.is_empty() &&
+            !property_defaults_to_empty_array(input_schema, k) {
             return Err(
               @spec.Fault::validation(
                 [
                   {
                     pointer: @schema.join_pointer("", k),
-                    code: "browser.unrepresentable_empty_required_array",
-                    message: "required array field '\{k}' cannot be encoded as empty in a URL query string",
+                    code: "browser.unrepresentable_empty_array",
+                    message: "empty array field '\{k}' cannot be encoded losslessly in a URL query string unless it defaults to []",
                   },
                 ],
-                code="browser.unrepresentable_empty_required_array",
-                message="required empty array cannot be represented in URL query string",
+                code="browser.unrepresentable_empty_array",
+                message="empty array cannot be represented losslessly in URL query string",
               ),
             )
           }

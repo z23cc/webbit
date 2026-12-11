@@ -41,12 +41,9 @@ def tokenize_moonbit_for_extern(source: str) -> list[tuple[str, str]]:
             at_line_start = True
             i += 1
             continue
-        # Line comments `//...` and MoonBit multiline raw strings `#|...` / `$|...`
-        if source.startswith("//", i):
-            nl = source.find("\n", i)
-            i = n if nl == -1 else nl
-            continue
-        if at_line_start and (source.startswith("#|", i) or source.startswith("$|", i)):
+        # Line comments `//...` and MoonBit raw-line string literals `#|...` / `$|...`
+        # (valid both at line start and inline after `=` / `,` / `(` etc.).
+        if source.startswith("//", i) or source.startswith("#|", i) or source.startswith("$|", i):
             nl = source.find("\n", i)
             i = n if nl == -1 else nl
             continue
