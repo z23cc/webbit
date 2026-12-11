@@ -659,7 +659,16 @@ pub async fn[Env, I, O, E] TestHarness::http_call(
       None => RawError(resp.status, body_str)
     }
   }
-  if req.verb == Head || resp.status == 204 || resp.body is Empty {
+  if req.verb == Head || resp.status == 204 {
+    if !(resp.body is Empty) {
+      return DecodeError(
+        resp.status,
+        "bodyless HTTP \{resp.status} response unexpectedly carried a non-empty body",
+      )
+    }
+    return EmptyOk(resp.status)
+  }
+  if resp.body is Empty {
     return EmptyOk(resp.status)
   }
   let parsed = try @json.parse(body_str) catch {

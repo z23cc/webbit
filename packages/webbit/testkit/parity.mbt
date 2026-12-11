@@ -616,12 +616,16 @@ pub async fn[Env] check_discovery_privacy(
     Ok(names) => names
     Err(msg) => return Some(TransportError(msg))
   }
-  let mcp_names : Set[String] = Set([])
+  let mcp_direct_names : Set[String] = Set([])
+  let mcp_leaked_names : Set[String] = Set([])
   for n in mcp_names_arr {
-    mcp_names.insert(n)
+    mcp_direct_names.insert(n)
+    mcp_leaked_names.insert(n)
   }
 
-  if mcp_names.contains("webbit_describe_op") {
+  let is_progressive = mcp_direct_names.contains("webbit_describe_op")
+  let mcp_progressive_pairs : Array[(String, String)] = []
+  if is_progressive {
     let desc_id : @mcp.JsonRpcId = Int(2L)
     let desc_resp = harness.mcp_http(
       env,
@@ -669,11 +673,22 @@ pub async fn[Env] check_discovery_privacy(
       sc.get("operations") is Some(Array(ops)) {
       for op_j in ops {
         if op_j is Object(om) {
-          if om.get("op_name") is Some(String(n)) {
-            mcp_names.insert(n)
+          let op_name_opt : String? = match om.get("op_name") {
+            Some(String(n)) => {
+              mcp_leaked_names.insert(n)
+              Some(n)
+            }
+            _ => None
           }
-          if om.get("tool_name") is Some(String(tn)) {
-            mcp_names.insert(tn)
+          let tool_name_opt : String? = match om.get("tool_name") {
+            Some(String(tn)) => {
+              mcp_leaked_names.insert(tn)
+              Some(tn)
+            }
+            _ => None
+          }
+          if op_name_opt is Some(on) && tool_name_opt is Some(tn) {
+            mcp_progressive_pairs.push((on, tn))
           }
           if om.get("fault_catalog") is Some(Array(faults)) {
             for f_j in faults {
@@ -681,7 +696,7 @@ pub async fn[Env] check_discovery_privacy(
                 fm.get("suggested_ops") is Some(Array(sops)) {
                 for s_j in sops {
                   if s_j is String(sn) {
-                    mcp_names.insert(sn)
+                    mcp_leaked_names.insert(sn)
                   }
                 }
               }
@@ -698,7 +713,8 @@ pub async fn[Env] check_discovery_privacy(
     }
   }
 
-  if mcp_names.contains(hidden_name) || mcp_names.contains(hidden_mcp_name) {
+  if mcp_leaked_names.contains(hidden_name) ||
+    mcp_leaked_names.contains(hidden_mcp_name) {
     return Some(PrivacyLeak("anonymous MCP discovery leaked '\{hidden_name}'"))
   }
 
@@ -723,7 +739,12 @@ pub async fn[Env] check_discovery_privacy(
         }
         if pub_meta.mcp is Some(mb) {
           let resolved = mb.resolved_name(pub_n)
-          if !mcp_names.contains(resolved) {
+          let advertised = if is_progressive {
+            mcp_progressive_pairs.contains((pub_n, resolved))
+          } else {
+            mcp_direct_names.contains(resolved)
+          }
+          if !advertised {
             return Some(
               PrivacyLeak(
                 "anonymous MCP discovery omitted public MCP tool '\{resolved}'",

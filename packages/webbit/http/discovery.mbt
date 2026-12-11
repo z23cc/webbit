@@ -264,13 +264,19 @@ pub fn[Env] render_openapi_json(
       op_obj["parameters"] = Json::array(parameters)
     }
 
-    let ok_media : Map[String, Json] = Map([])
-    ok_media["schema"] = op.output_schema
-    let ok_content : Map[String, Json] = Map([])
-    ok_content["application/json"] = Json::object(ok_media)
     let ok_resp : Map[String, Json] = Map([])
-    ok_resp["description"] = Json::string("Success")
-    ok_resp["content"] = Json::object(ok_content)
+    if http.success_status == 204 {
+      ok_resp["description"] = Json::string("No Content")
+    } else if http.verb == Head {
+      ok_resp["description"] = Json::string("Success")
+    } else {
+      let ok_media : Map[String, Json] = Map([])
+      ok_media["schema"] = op.output_schema
+      let ok_content : Map[String, Json] = Map([])
+      ok_content["application/json"] = Json::object(ok_media)
+      ok_resp["description"] = Json::string("Success")
+      ok_resp["content"] = Json::object(ok_content)
+    }
     let responses : Map[String, Json] = Map([])
     responses[http.success_status.to_string()] = Json::object(ok_resp)
     op_obj["responses"] = Json::object(responses)

@@ -345,6 +345,14 @@ fn finalize_http_response(
 ) -> HttpResponse {
   if verb == Head {
     HttpResponse::empty(resp.status, headers=resp.headers)
+  } else if resp.status == 204 || resp.status == 304 {
+    let headers : Array[(String, String)] = []
+    for pair in resp.headers {
+      if pair.0.to_lower() != "content-type" {
+        headers.push(pair)
+      }
+    }
+    HttpResponse::empty(resp.status, headers~)
   } else {
     resp
   }
@@ -622,7 +630,12 @@ async fn[Env] Router::dispatch(
         },
       )
       match res {
-        Ok(out_json) => HttpResponse::json(entry.bind.success_status, out_json)
+        Ok(out_json) =>
+          if entry.bind.success_status == 204 {
+            HttpResponse::empty(204)
+          } else {
+            HttpResponse::json(entry.bind.success_status, out_json)
+          }
         Err(fault) => HttpResponse::problem(fault)
       }
     }

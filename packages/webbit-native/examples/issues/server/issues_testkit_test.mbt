@@ -465,6 +465,49 @@ async test "testkit: Progressive parity, non-object & 204 DELETE parity, shadowe
         "expected 204 DELETE replay parity: \{describe_conformance_failure(f)}",
       )
   }
+  let raw_204 = extra_harness.http(
+    counter,
+    @wb.HttpRequest::new(Delete, "/res/r1", headers=[
+      ("authorization", "Bearer editor-tok"),
+      ("idempotency-key", "del-204-rk-1"),
+    ]),
+  )
+  assert_eq(raw_204.status, 204)
+  assert_true(raw_204.body is Empty)
+  assert_eq(raw_204.header("content-type"), None)
+  let oa_204 = extra_harness.http(
+    counter,
+    @wb.HttpRequest::new(Get, "/openapi.json", headers=[
+      ("authorization", "Bearer editor-tok"),
+    ]),
+  )
+  assert_eq(oa_204.status, 200)
+  let oa_204_json = @json.parse(oa_204.body_text().unwrap())
+  match oa_204_json {
+    Object(doc) =>
+      match doc.get("paths") {
+        Some(Object(paths)) =>
+          match paths.get("/res/{id}") {
+            Some(Object(item)) =>
+              match item.get("delete") {
+                Some(Object(op)) =>
+                  match op.get("responses") {
+                    Some(Object(resps)) =>
+                      match resps.get("204") {
+                        Some(Object(r204)) =>
+                          assert_true(!r204.contains("content"))
+                        _ => abort("expected OpenAPI 204 response object")
+                      }
+                    _ => abort("expected OpenAPI responses object")
+                  }
+                _ => abort("expected OpenAPI delete op")
+              }
+            _ => abort("expected OpenAPI /res/{id} path")
+          }
+        _ => abort("expected OpenAPI paths")
+      }
+    _ => abort("expected OpenAPI root object")
+  }
 
   extra_app.add(@wb.bind(head_spec, @wb.Policy::public_unit(), (_, _) => ()))
   match
