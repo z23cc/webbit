@@ -2,6 +2,7 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/async/fs",
+  "moonbitlang/async/socket",
   "moonbitlang/async/stdio",
   "z23cc/webbit" @wb,
   "z23cc/webbit_native/runtime" @rt,

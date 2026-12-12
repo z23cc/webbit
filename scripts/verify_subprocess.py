@@ -447,6 +447,49 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
         proc.wait(timeout=5)
 
 
+def verify_http_ipv6_noncanonical(bin_path: str) -> None:
+    cmd = [bin_path, "--http", "--addr", "[0:0:0:0:0:0:0:1]:0"]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stderr is not None
+    try:
+        banner = proc.stderr.readline()
+        match = re.search(r"listening on (http://\[::1\]:\d+)", banner)
+        assert match, f"expected canonical IPv6 banner for [0:0:0:0:0:0:0:1]:0, got: {banner!r}"
+        base = match.group(1)
+
+        with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
+            assert resp.status == 200
+            anon_html = resp.read().decode("utf-8")
+            login_csrf = extract_form_csrf(anon_html, "/ui/demo-login")
+
+        req_login = urllib.request.Request(
+            f"{base}/ui/demo-login",
+            data=urllib.parse.urlencode([("_csrf", login_csrf)]).encode("utf-8"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": base,
+                "Sec-Fetch-Site": "same-origin",
+            },
+            method="POST",
+        )
+        try:
+            NO_REDIRECT_OPENER.open(req_login, timeout=5)
+            raise AssertionError("expected 303 See Other from IPv6 /ui/demo-login")
+        except urllib.error.HTTPError as err:
+            assert err.code == 303, f"expected 303 for canonical IPv6 Origin {base}, got {err.code}"
+            assert "sid=editor-cookie" in err.headers.get("Set-Cookie", "")
+        print(f"HTTP IPv6 canonical subprocess OK: {base}")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
 def main() -> None:
     bin_path = sys.argv[1] if len(sys.argv) > 1 else str(DEFAULT_BIN)
     web_js_path = sys.argv[2] if len(sys.argv) > 2 else (str(DEFAULT_WEB_JS) if DEFAULT_WEB_JS.is_file() else None)
@@ -459,6 +502,7 @@ def main() -> None:
     verify_cli_errors(bin_path)
     verify_stdio(bin_path)
     verify_http(bin_path, web_js_path)
+    verify_http_ipv6_noncanonical(bin_path)
 
 
 if __name__ == "__main__":

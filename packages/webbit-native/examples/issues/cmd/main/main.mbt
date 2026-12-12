@@ -65,6 +65,193 @@ fn format_http_origin(host : String, port : Int32) -> String {
 }
 
 ///|
+fn parse_hex_u16(raw : String) -> Int32? {
+  if raw.length() == 0 || raw.length() > 4 {
+    return None
+  }
+  let mut acc = 0
+  for c in raw {
+    let v = if c >= '0' && c <= '9' {
+      c.to_int() - '0'.to_int()
+    } else if c >= 'a' && c <= 'f' {
+      10 + (c.to_int() - 'a'.to_int())
+    } else if c >= 'A' && c <= 'F' {
+      10 + (c.to_int() - 'A'.to_int())
+    } else {
+      return None
+    }
+    acc = (acc << 4) | v
+  }
+  Some(acc)
+}
+
+///|
+fn parse_ipv4_quad_to_groups(raw : String) -> (Int32, Int32)? {
+  let parts : Array[String] = []
+  for part in raw.split(".") {
+    parts.push(part.to_owned())
+  }
+  if parts.length() != 4 {
+    return None
+  }
+  let octs : Array[Int32] = []
+  for p in parts {
+    match parse_non_negative_int32(p) {
+      Some(n) if n >= 0 && n <= 255 => octs.push(n)
+      _ => return None
+    }
+  }
+  Some(((octs[0] << 8) | octs[1], (octs[2] << 8) | octs[3]))
+}
+
+///|
+/// Serialize a bracketed IPv6 literal per WHATWG URL / RFC 5952 (lowercase hex,
+/// no zone suffix, longest run of >=2 zero hextets compressed to `::`).
+fn canonicalize_ipv6_host(bracketed : String) -> String {
+  let chars = bracketed.to_array()
+  if chars.length() < 2 || chars[0] != '[' || chars[chars.length() - 1] != ']' {
+    return bracketed
+  }
+  let inner_buf = StringBuilder()
+  for i = 1; i < chars.length() - 1; i = i + 1 {
+    if chars[i] == '%' {
+      break
+    }
+    inner_buf.write_char(chars[i])
+  }
+  let inner = inner_buf.to_string()
+  let halves : Array[String] = []
+  for h in inner.split("::") {
+    halves.push(h.to_owned())
+  }
+  if halves.length() > 2 {
+    return bracketed
+  }
+  let left_tokens : Array[String] = []
+  if halves[0].length() > 0 {
+    for t in halves[0].split(":") {
+      left_tokens.push(t.to_owned())
+    }
+  }
+  let right_tokens : Array[String] = []
+  if halves.length() == 2 && halves[1].length() > 0 {
+    for t in halves[1].split(":") {
+      right_tokens.push(t.to_owned())
+    }
+  }
+  let left_groups : Array[Int32] = []
+  let right_groups : Array[Int32] = []
+  if halves.length() == 1 {
+    for i = 0; i < left_tokens.length(); i = i + 1 {
+      let tok = left_tokens[i]
+      if i == left_tokens.length() - 1 && tok.contains(".") {
+        match parse_ipv4_quad_to_groups(tok) {
+          Some((hi, lo)) => {
+            left_groups.push(hi)
+            left_groups.push(lo)
+          }
+          None => return bracketed
+        }
+      } else {
+        match parse_hex_u16(tok) {
+          Some(v) => left_groups.push(v)
+          None => return bracketed
+        }
+      }
+    }
+    if left_groups.length() != 8 {
+      return bracketed
+    }
+  } else {
+    for tok in left_tokens {
+      match parse_hex_u16(tok) {
+        Some(v) => left_groups.push(v)
+        None => return bracketed
+      }
+    }
+    for i = 0; i < right_tokens.length(); i = i + 1 {
+      let tok = right_tokens[i]
+      if i == right_tokens.length() - 1 && tok.contains(".") {
+        match parse_ipv4_quad_to_groups(tok) {
+          Some((hi, lo)) => {
+            right_groups.push(hi)
+            right_groups.push(lo)
+          }
+          None => return bracketed
+        }
+      } else {
+        match parse_hex_u16(tok) {
+          Some(v) => right_groups.push(v)
+          None => return bracketed
+        }
+      }
+    }
+    if left_groups.length() + right_groups.length() >= 8 {
+      return bracketed
+    }
+  }
+  let groups : Array[Int32] = []
+  for g in left_groups {
+    groups.push(g)
+  }
+  if halves.length() == 2 {
+    let zeros = 8 - left_groups.length() - right_groups.length()
+    for _i = 0; _i < zeros; _i = _i + 1 {
+      groups.push(0)
+    }
+    for g in right_groups {
+      groups.push(g)
+    }
+  }
+  // Find first longest zero run of length >= 2 (RFC 5952 / WHATWG URL §3.5).
+  let mut best_start = -1
+  let mut best_len = 0
+  let mut i = 0
+  while i < 8 {
+    if groups[i] == 0 {
+      let start = i
+      while i < 8 && groups[i] == 0 {
+        i += 1
+      }
+      let run_len = i - start
+      if run_len >= 2 && run_len > best_len {
+        best_start = start
+        best_len = run_len
+      }
+    } else {
+      i += 1
+    }
+  }
+  let out = StringBuilder()
+  out.write_char('[')
+  let mut idx = 0
+  while idx < 8 {
+    if idx == best_start {
+      out.write_string("::")
+      idx += best_len
+      continue
+    }
+    if idx > 0 && idx != best_start + best_len {
+      out.write_char(':')
+    }
+    out.write_string(groups[idx].to_string(radix=16))
+    idx += 1
+  }
+  out.write_char(']')
+  out.to_string()
+}
+
+///|
+fn canonicalize_host(host : String) -> String {
+  let trimmed = host.trim().to_owned()
+  if trimmed.has_prefix("[") && trimmed.has_suffix("]") {
+    canonicalize_ipv6_host(trimmed)
+  } else {
+    trimmed.to_lower()
+  }
+}
+
+///|
 fn split_addr_host_port(addr : String) -> (String, Int32?) {
   let chars = addr.to_array()
   let mut last_colon : Int32? = None
@@ -83,12 +270,18 @@ fn split_addr_host_port(addr : String) -> (String, Int32?) {
       for i = idx + 1; i < chars.length(); i = i + 1 {
         pb.write_char(chars[i])
       }
-      let host = hb.to_string().trim().to_owned()
+      let host = canonicalize_host(hb.to_string())
       let port_str = pb.to_string().trim().to_owned()
       (host, parse_non_negative_int32(port_str))
     }
-    None => (addr.trim().to_owned(), None)
+    None => (canonicalize_host(addr), None)
   }
+}
+
+///|
+fn normalize_addr_string(addr : String) -> String {
+  let parsed = @socket.Addr::parse(addr) catch { _ => return addr }
+  parsed.to_string()
 }
 
 ///|
@@ -96,7 +289,7 @@ fn derive_http_origins_for_port(addr : String, port : Int32) -> Array[String] {
   if port <= 0 {
     return []
   }
-  let (host, _) = split_addr_host_port(addr)
+  let (host, _) = split_addr_host_port(normalize_addr_string(addr))
   if host == "127.0.0.1" ||
     host == "localhost" ||
     host == "0.0.0.0" ||
@@ -124,24 +317,31 @@ fn derive_http_origins_for_port(addr : String, port : Int32) -> Array[String] {
 
 ///|
 fn derive_default_http_origins(addr : String) -> Array[String] {
-  match split_addr_host_port(addr) {
-    (_, Some(port)) if port > 0 => derive_http_origins_for_port(addr, port)
+  let normalized = normalize_addr_string(addr)
+  match split_addr_host_port(normalized) {
+    (_, Some(port)) if port > 0 =>
+      derive_http_origins_for_port(normalized, port)
     _ => []
   }
 }
 
 ///|
-fn resolve_http_origins(opts : CliOptions, bound_port : Int32) -> Array[String] {
+fn resolve_http_origins(
+  opts : CliOptions,
+  bound_addr_str : String,
+) -> Array[String] {
   if opts.explicit_origins {
     opts.allowed_origins
   } else {
-    derive_http_origins_for_port(opts.addr, bound_port)
+    derive_default_http_origins(bound_addr_str)
   }
 }
 
 ///|
-fn format_listen_url(addr : String, bound_port : Int32) -> String {
-  let (host, _) = split_addr_host_port(addr)
+fn format_listen_url(bound_addr_str : String) -> String {
+  let normalized = normalize_addr_string(bound_addr_str)
+  let (host, port_opt) = split_addr_host_port(normalized)
+  let port = port_opt.unwrap_or(80)
   let display_host = if host == "" || host == "0.0.0.0" {
     "127.0.0.1"
   } else if host == "[::]" {
@@ -149,7 +349,7 @@ fn format_listen_url(addr : String, bound_port : Int32) -> String {
   } else {
     host
   }
-  format_http_origin(display_host, bound_port)
+  format_http_origin(display_host, port)
 }
 
 ///|
@@ -328,7 +528,7 @@ async fn main {
         None => None
       }
       let server = @rt.NativeHttpServer::bind_with(addr=opts.addr, bound_addr => {
-        let origins = resolve_http_origins(opts, bound_addr.port())
+        let origins = resolve_http_origins(opts, bound_addr.to_string())
         let (router, _mcp) = @srv.build_issues_stack(
           exposure~,
           allowed_origins=origins,
@@ -338,7 +538,7 @@ async fn main {
         (router, svc)
       })
       // Emit readiness banner to stderr so scripts can parse the bound URL cleanly.
-      let listen_url = format_listen_url(opts.addr, server.port())
+      let listen_url = format_listen_url(server.addr().to_string())
       write_stderr("webbit-issues listening on \{listen_url}\n")
       server.serve()
     }
