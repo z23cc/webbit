@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end real OS subprocess verification for examples/issues/cmd/main:
-1. --stdio mode: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault -> EOF exit 0.
-2. --http --addr 127.0.0.1:0 --web-asset <web.js> mode:
-   - /llms.txt privacy -> /openapi.json (no /ui/* pollution)
-   - GET / SSR workbench (WebMCP declarative attributes + /assets/web.js module tag)
-   - GET /assets/web.js (200 text/javascript; nosniff)
-   - Zero-JS POST /ui/issues/create (422 HTML inline error + writeOnly no-echo, then 303 PRG + GET / reflects new issue)
+1. CLI hygiene:
+   - --http --web-asset <missing> exits cleanly with rc=1 (no SIGABRT).
+   - --stdio --web-asset <missing> ignores --web-asset and serves MCP cleanly.
+2. --stdio mode: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault -> EOF exit 0.
+3. --http --addr 127.0.0.1:<port> --web-asset <web.js> mode (using real derived loopback Origin):
+   - /llms.txt privacy -> /openapi.json (no /ui/* or /assets/* pollution)
+   - Anonymous GET / serves public sign-in shell ONLY (zero private issue titles leaked)
+   - POST /ui/demo-login with extracted _csrf + real loopback Origin -> 303 + HttpOnly Set-Cookie
+   - Authenticated GET / (with multi-cookie `theme=dark; sid=editor-cookie`) -> 200 private/no-store,
+     WebMCP attrs, zero raw cookie leaked into HTML, and real _csrf extracted from create form
+   - Authenticated GET /?status=closed&limit=0 -> 422 text/html (no silent 200 filter fallback)
+   - GET /assets/web.js -> 200 text/javascript; nosniff
+   - Zero-JS POST /ui/issues/create with extracted _csrf + real loopback Origin:
+     422 HTML inline error + writeOnly no-echo, then 303 PRG + GET / reflects new issue
    - POST /issues JSON -> POST /mcp replay -> forbidden Origin 403
    - POST /exports -> live SSE /exports/{id}/events.
 """
@@ -13,6 +21,7 @@
 import json
 import pathlib
 import re
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -58,11 +67,49 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 NO_REDIRECT_OPENER = urllib.request.build_opener(NoRedirect())
 
 
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def extract_form_csrf(html: str, action: str) -> str:
+    pattern = (
+        rf'<form\b[^>]*action="{re.escape(action)}"[^>]*>(.*?)</form>'
+    )
+    m = re.search(pattern, html, re.DOTALL | re.IGNORECASE)
+    assert m, f"missing form with action={action!r} in HTML"
+    form_body = m.group(1)
+    cm = re.search(
+        r'<input\b[^>]*name="_csrf"[^>]*value="([^"]+)"',
+        form_body,
+        re.IGNORECASE,
+    )
+    assert cm, f"missing non-empty hidden _csrf inside form action={action!r}"
+    return cm.group(1)
+
+
+def verify_cli_errors(bin_path: str) -> None:
+    res = subprocess.run(
+        [bin_path, "--http", "--addr", "127.0.0.1:0", "--web-asset", "/nonexistent/webbit-missing.js"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert res.returncode == 1, f"expected clean exit code 1 (not SIGABRT), got {res.returncode}, stderr={res.stderr!r}"
+    assert "failed to read --web-asset" in res.stderr, res.stderr
+    assert "PanicError" not in res.stderr, res.stderr
+
+
 def verify_stdio(bin_path: str) -> None:
+    # Passing --web-asset pointing to a nonexistent file in --stdio mode MUST be ignored cleanly.
     proc = subprocess.Popen(
         [
             bin_path,
             "--stdio",
+            "--web-asset",
+            "/nonexistent/ignored-in-stdio.js",
             "--subject",
             "agent-cli",
             "--tenant",
@@ -150,10 +197,10 @@ def verify_stdio(bin_path: str) -> None:
     print(f"STDIO subprocess OK: {c1['id']}, tools={len(tool_names)}")
 
 
-def verify_http(bin_path: str, web_js_path: str | None) -> None:
-    cmd = [bin_path, "--http", "--addr", "127.0.0.1:0"]
-    if web_js_path:
-        cmd.extend(["--web-asset", web_js_path])
+def verify_http(bin_path: str, web_js_path: str) -> None:
+    port = find_free_port()
+    addr = f"127.0.0.1:{port}"
+    cmd = [bin_path, "--http", "--addr", addr, "--web-asset", web_js_path]
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -179,10 +226,44 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             assert resp.status == 200 and oa["openapi"].startswith("3.1")
             assert "/ui/issues" not in oa_raw and "/assets/web.js" not in oa_raw
 
-        # 2. SSR Workbench GET / + declarative WebMCP forms + GET /assets/web.js
+        # 2. Anonymous GET / serves ONLY public shell (zero private issue titles leaked!)
+        with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers.get("Content-Type", "")
+            anon_html = resp.read().decode("utf-8")
+            assert "Initial issue" not in anon_html
+            assert "Closed ticket" not in anon_html
+            assert '<script type="module" src="/assets/web.js"></script>' in anon_html
+            login_csrf = extract_form_csrf(anon_html, "/ui/demo-login")
+
+        # 3. Demo sign-in using REAL loopback Origin (`base`) -> 303 + HttpOnly session cookie
+        req_login = urllib.request.Request(
+            f"{base}/ui/demo-login",
+            data=urllib.parse.urlencode([("_csrf", login_csrf)]).encode("utf-8"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": base,
+                "Sec-Fetch-Site": "same-origin",
+            },
+            method="POST",
+        )
+        try:
+            NO_REDIRECT_OPENER.open(req_login, timeout=5)
+            raise AssertionError("expected 303 See Other from /ui/demo-login")
+        except urllib.error.HTTPError as err:
+            assert err.code == 303
+            assert err.headers.get("Location") == "/"
+            set_cookie = err.headers.get("Set-Cookie", "")
+            assert "sid=editor-cookie" in set_cookie and "HttpOnly" in set_cookie
+            session_pair = set_cookie.split(";", 1)[0].strip()
+
+        # Combine with an unrelated cookie to verify semicolon-separated Cookie parsing!
+        cookie_header = f"theme=dark; {session_pair}"
+
+        # 4. Authenticated GET / -> 200 private/no-store, WebMCP forms, zero raw cookie leaked into DOM
         req_page = urllib.request.Request(
             f"{base}/",
-            headers={"Cookie": "sid=editor-cookie"},
+            headers={"Cookie": cookie_header},
             method="GET",
         )
         with urllib.request.urlopen(req_page, timeout=5) as resp:
@@ -193,21 +274,37 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             assert 'toolname="issues_list"' in html and "toolautosubmit" in html
             assert 'toolname="issues_rename"' in html
             assert 'type="password"' in html
-            if web_js_path:
-                assert '<script type="module" src="/assets/web.js"></script>' in html
+            assert "editor-cookie" not in html, "raw session cookie must never appear in HTML"
+            create_csrf = extract_form_csrf(html, "/ui/issues/create")
 
-        if web_js_path:
-            with urllib.request.urlopen(f"{base}/assets/web.js", timeout=5) as resp:
-                assert resp.status == 200
-                assert "text/javascript" in resp.headers.get("Content-Type", "")
-                assert resp.headers.get("X-Content-Type-Options") == "nosniff"
-                js_body = resp.read()
-                assert len(js_body) > 100
+        # 5. Invalid filter query returns 422 text/html (never silent 200 fallback!)
+        req_bad_filter = urllib.request.Request(
+            f"{base}/?status=closed&limit=0",
+            headers={"Cookie": cookie_header},
+            method="GET",
+        )
+        try:
+            NO_REDIRECT_OPENER.open(req_bad_filter, timeout=5)
+            raise AssertionError("expected 422 HTML for invalid filter limit=0")
+        except urllib.error.HTTPError as err:
+            assert err.code == 422
+            assert "text/html" in err.headers.get("Content-Type", "")
+            bad_filter_html = err.read().decode("utf-8")
+            assert 'aria-invalid="true"' in bad_filter_html
 
-        # 3. Zero-JS POST /ui/issues/create: 422 HTML inline error + password no-echo
+        # 6. GET /assets/web.js returns compiled JS bundle with nosniff
+        with urllib.request.urlopen(f"{base}/assets/web.js", timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/javascript" in resp.headers.get("Content-Type", "")
+            assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+            js_body = resp.read()
+            assert len(js_body) > 100
+
+        # 7. Zero-JS POST /ui/issues/create with EXTRACTED _csrf + REAL loopback Origin:
+        #    422 HTML inline error + password no-echo
         bad_form = urllib.parse.urlencode(
             [
-                ("_csrf", "csrf-for-sid=editor-cookie"),
+                ("_csrf", create_csrf),
                 ("title", "x"),
                 ("audit_token", "top-secret-audit-pw"),
             ]
@@ -217,8 +314,8 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             data=bad_form,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Cookie": "sid=editor-cookie",
-                "Origin": "https://app.example.com",
+                "Cookie": cookie_header,
+                "Origin": base,
                 "Sec-Fetch-Site": "same-origin",
             },
             method="POST",
@@ -233,10 +330,11 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             assert 'aria-invalid="true"' in err_html
             assert "top-secret-audit-pw" not in err_html
 
-        # 4. Zero-JS POST /ui/issues/create: 303 See Other PRG + GET / reflects new issue
+        # 8. Zero-JS POST /ui/issues/create with EXTRACTED _csrf + REAL loopback Origin:
+        #    303 See Other PRG + GET / reflects new issue
         ok_form = urllib.parse.urlencode(
             [
-                ("_csrf", "csrf-for-sid=editor-cookie"),
+                ("_csrf", create_csrf),
                 ("title", "Zero-JS Workbench Issue"),
                 ("tags", "ssr"),
             ]
@@ -246,8 +344,8 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             data=ok_form,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Cookie": "sid=editor-cookie",
-                "Origin": "https://app.example.com",
+                "Cookie": cookie_header,
+                "Origin": base,
                 "Sec-Fetch-Site": "same-origin",
             },
             method="POST",
@@ -263,7 +361,7 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             updated_html = resp.read().decode("utf-8")
             assert "Zero-JS Workbench Issue" in updated_html
 
-        # 5. JSON REST POST /issues + Streamable HTTP POST /mcp idempotency replay
+        # 9. JSON REST POST /issues + Streamable HTTP POST /mcp idempotency replay
         req_create = urllib.request.Request(
             f"{base}/issues",
             data=json.dumps({"title": "CI HTTP issue", "tags": ["http"]}).encode("utf-8"),
@@ -350,7 +448,7 @@ def verify_http(bin_path: str, web_js_path: str | None) -> None:
             assert ": keep-alive" in sse_wire
 
         print(
-            f"HTTP subprocess OK: {base}, ssr_workbench=ok, web_js={bool(web_js_path)}, "
+            f"HTTP subprocess OK: {base}, ssr_workbench=ok, web_js=True, "
             f"replayed={created_http['id']}, sse={exp_id}"
         )
     finally:
@@ -367,6 +465,7 @@ def main() -> None:
     if web_js_path is None or not pathlib.Path(web_js_path).is_file():
         print(f"Web JS bundle not found: {DEFAULT_WEB_JS} (run `moon build --target js` first)", file=sys.stderr)
         sys.exit(1)
+    verify_cli_errors(bin_path)
     verify_stdio(bin_path)
     verify_http(bin_path, web_js_path)
 

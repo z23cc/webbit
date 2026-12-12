@@ -53,6 +53,45 @@ pub fn DemoAuth::new() -> DemoAuth {
 }
 
 ///|
+/// Extract a named cookie value from one or more `Cookie` request headers
+/// (properly splitting `;`-delimited pairs and trimming outer whitespace).
+pub fn extract_cookie_value(
+  cookie_headers : Array[String],
+  name : String,
+) -> String? {
+  for header in cookie_headers {
+    for part in header.split(";") {
+      let trimmed = part.trim().to_owned()
+      if trimmed == "" {
+        continue
+      }
+      let chars = trimmed.to_array()
+      let mut eq_idx : Int32? = None
+      for i = 0; i < chars.length(); i = i + 1 {
+        if chars[i] == '=' {
+          eq_idx = Some(i)
+          break
+        }
+      }
+      if eq_idx is Some(idx) {
+        let kb = StringBuilder()
+        for i = 0; i < idx; i = i + 1 {
+          kb.write_char(chars[i])
+        }
+        if kb.to_string().trim().to_owned() == name {
+          let vb = StringBuilder()
+          for i = idx + 1; i < chars.length(); i = i + 1 {
+            vb.write_char(chars[i])
+          }
+          return Some(vb.to_string().trim().to_owned())
+        }
+      }
+    }
+  }
+  None
+}
+
+///|
 pub impl @wb.Authenticator for DemoAuth with fn authenticate(_self, input) {
   if input.header("authorization") is Some(auth_val) {
     if auth_val == "Bearer editor-tok" {
@@ -81,16 +120,24 @@ pub impl @wb.Authenticator for DemoAuth with fn authenticate(_self, input) {
     }
     return Invalid(@wb.PolicyError::Unauthenticated("invalid bearer token"))
   }
-  if input.header("cookie") is Some(cookie_val) {
-    if cookie_val == "sid=editor-cookie" {
-      return Authenticated(
-        @wb.Identity::new(subject="human-carol", tenant="acme", scopes=[
-          "issues:read", "issues:write",
-        ]),
-        via=Cookie,
-      )
+  let cookie_headers = input.headers_all("cookie")
+  if cookie_headers.length() > 0 {
+    match extract_cookie_value(cookie_headers, "sid") {
+      Some("editor-cookie") =>
+        return Authenticated(
+          @wb.Identity::new(subject="human-carol", tenant="acme", scopes=[
+            "issues:read", "issues:write",
+          ]),
+          via=Cookie,
+        )
+      Some(_) =>
+        return Invalid(
+          @wb.PolicyError::Unauthenticated("invalid session cookie"),
+        )
+      None =>
+        // Other unrelated cookies (e.g. theme=dark) without `sid` are anonymous.
+        return Anonymous
     }
-    return Invalid(@wb.PolicyError::Unauthenticated("invalid session cookie"))
   }
   Anonymous
 }

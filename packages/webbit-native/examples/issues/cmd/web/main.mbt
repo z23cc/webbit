@@ -27,6 +27,30 @@ fn ui_summary_schema() -> @schema.Schema[UiSummaryOut] {
 }
 
 ///|
+/// Read the target issue `{id}` dynamically from the rendered `<form>` action
+/// attribute (`/ui/issues/{id}/rename`) instead of hardcoding `"ISS-1"`.
+extern "js" fn js_read_rename_target_id(selector : String) -> String =
+  #| (selector) => {
+  #|   try {
+  #|     const g = typeof globalThis !== "undefined" ? globalThis : null;
+  #|     const doc = g && g.document;
+  #|     if (!doc || typeof doc.querySelector !== "function") return "";
+  #|     const form = doc.querySelector(selector);
+  #|     if (!form) return "";
+  #|     const action =
+  #|       typeof form.getAttribute === "function"
+  #|         ? form.getAttribute("action")
+  #|         : form.action;
+  #|     if (typeof action !== "string") return "";
+  #|     const m = action.match(/^\/ui\/issues\/([^/?#]+)\/rename$/);
+  #|     if (!m || !m[1]) return "";
+  #|     return decodeURIComponent(m[1]);
+  #|   } catch (_e) {
+  #|     return "";
+  #|   }
+  #| }
+
+///|
 fn main {
   let host = @browser.BrowserModelContextHost::new()
   let registry = @browser.WebMcpRegistry::new(
@@ -46,16 +70,20 @@ fn main {
     attached += 1
   }
 
-  if @browser.attach_declarative_form(
-      registry,
-      "form[data-webbit-op='issues_rename']",
-      @api.rename_issue_spec(),
-      fetcher as &@browser.FetchHost,
-      path_params=Map([("id", "ISS-1")]),
-      enhance_human_submit=false,
-    )
-    is Ok(_) {
-    attached += 1
+  let rename_selector = "form[data-webbit-op='issues_rename']"
+  let rename_id = js_read_rename_target_id(rename_selector)
+  if rename_id != "" {
+    if @browser.attach_declarative_form(
+        registry,
+        rename_selector,
+        @api.rename_issue_spec(),
+        fetcher as &@browser.FetchHost,
+        path_params=Map([("id", rename_id)]),
+        enhance_human_submit=false,
+      )
+      is Ok(_) {
+      attached += 1
+    }
   }
 
   if registry.is_available() {

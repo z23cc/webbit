@@ -14,7 +14,7 @@ An agent-first Web framework for MoonBit (`moonc v1.0.0-rc2`), organized as a du
   - `html/`: Zero-dep multi-target XSS-safe `Html` 5-primitive builder (`text`, `el` with raw-text/active tag blocking & URL/`srcset` allowlist, `fragment`, `raw_trusted`), declarative WebMCP `render_op_form` (runtime fail-closed `auto_submit`/`secret` gates, recursive `writeOnly` password no-echo, RFC 6901 `Fault.field_errors` + `Fault.pointer` inline alignment, disjoint role-prefixed HTML IDs), `render_document`, `page_route`, and `form_action_route`.
   - `browser/`: Zero-dep W3C WebMCP (`document.modelContext.registerTool(tool, { signal })`) & progressive-enhancement bridge — pure multi-target `ModelContextHost`, `FetchHost`, `WebMcpRegistry` (`register_server_tool`, `register_client_tool`, `dispose_all`, W3C `consequentialHint`), `build_op_http_request`, and `decide_form_submit`, plus a thin `js`-only `extern "js"` skin (`BrowserModelContextHost`, same-origin `mode: "same-origin"` `BrowserFetchHost`, `attach_declarative_form`).
   - `testkit/`: Zero-port, zero-dependency testing harness (`VirtualClock`, `TestHarness[Env]`, strongly typed `call`/`http_call`/`mcp_http_call`/`mcp_stdio_call`/`page_get`/`form_post`, HTML-parser `check_webmcp_form_contract`, SSE `drain_body`, and three-transport replay/security/privacy conformance checks).
-- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` runtime and examples (`supported_targets = "+native"`).
+- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` runtime (`supported_targets = "+native"`) and multi-target `examples/issues/` (`issues_api_spec/` multi-target, `server/` + `cmd/main/` `+native`, `cmd/web/` `+js`).
   - `runtime/`: native HTTP/1.1 TCP adapter (`NativeHttpServer` / `serve_http`) and bounded concurrent STDIO MCP runner (`serve_stdio` / `serve_stdio_io`).
   - `examples/issues/`: end-to-end 7-op issue tracker + SSE export + SSR/WebMCP workbench (`issues_api_spec/`, `server/`, dual-mode native CLI `cmd/main/`, and shared-contract `+js` browser bundle `cmd/web/`).
 
@@ -41,11 +41,13 @@ python3 scripts/verify_subprocess.py
 ## Local Chrome WebMCP Manual Smoke Checklist
 
 1. Launch Chrome with experimental WebMCP enabled (`chrome://flags/#enable-webmcp-testing`), or any UA exposing `document.modelContext`.
-2. Start the server with `--http --addr 127.0.0.1:8080 --allowed-origin http://127.0.0.1:8080 --web-asset ...`.
+2. Start the server with `--http --addr 127.0.0.1:8080 --web-asset _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js` (by default `--addr 127.0.0.1:8080` derives trusted loopback origins `http://127.0.0.1:8080` and `http://localhost:8080`; pass `--allowed-origin` to override).
 3. Open `http://127.0.0.1:8080/` and verify:
-   - Declarative forms `issues_list` (`toolautosubmit`) and `issues_rename` are discovered without duplicate `toolname` errors.
+   - Anonymous visitors see only the public sign-in shell (zero private issues exposed).
+   - Click **Sign in as Demo Editor (human-carol)** (`POST /ui/demo-login`, sets `HttpOnly; SameSite=Lax` cookie `sid=editor-cookie` and redirects `303` to `/`).
+   - Declarative forms `issues_list` (`toolautosubmit`) and `issues_rename` are discovered without duplicate `toolname` errors, and no raw cookie value appears in HTML.
    - `issues_create` renders `audit_token` as `type="password"` (never exposed to WebMCP, never echoed on `422` validation failure).
-   - With JS disabled, submitting `Create Issue` returns `422 text/html` inline errors on short titles and `303 See Other` PRG on valid titles.
-   - With JS enabled, `/assets/web.js` loads cleanly (`200 text/javascript`), registers `issues_ui_summary` when `document.modelContext` is present, and degrades cleanly otherwise.
+   - With JS disabled, submitting `Create Issue` returns `422 text/html` inline errors on short titles and `303 See Other` PRG on valid titles; invalid filter query `/?status=closed&limit=0` returns `422 text/html`.
+   - With JS enabled, `/assets/web.js` loads cleanly (`200 text/javascript`), dynamically reads the rename target `{id}` from the rendered form's `action`, registers `issues_ui_summary` when `document.modelContext` is present, and degrades cleanly otherwise.
 
 See `AGENTS.md` for canonical authoring patterns and the required 3-target verification loop.

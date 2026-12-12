@@ -12,12 +12,16 @@ struct CliOptions {
   mode : RunMode
   addr : String
   allowed_origins : Array[String]
+  explicit_origins : Bool
   progressive_threshold : Int32?
   web_asset : String?
   subject : String
   tenant : String
   scopes : Array[String]
 }
+
+///|
+extern "C" fn exit_process(code : Int32) -> Unit = "exit"
 
 ///|
 fn parse_non_negative_int32(raw : String) -> Int32? {
@@ -49,6 +53,38 @@ fn parse_scopes_csv(raw : String) -> Array[String] {
     }
   }
   out
+}
+
+///|
+fn derive_default_http_origins(addr : String) -> Array[String] {
+  let chars = addr.to_array()
+  let mut last_colon : Int32? = None
+  for i = 0; i < chars.length(); i = i + 1 {
+    if chars[i] == ':' {
+      last_colon = Some(i)
+    }
+  }
+  if last_colon is Some(idx) {
+    let hb = StringBuilder()
+    for i = 0; i < idx; i = i + 1 {
+      hb.write_char(chars[i])
+    }
+    let pb = StringBuilder()
+    for i = idx + 1; i < chars.length(); i = i + 1 {
+      pb.write_char(chars[i])
+    }
+    let host = hb.to_string().trim().to_owned()
+    let port_str = pb.to_string().trim().to_owned()
+    if parse_non_negative_int32(port_str) is Some(port) && port > 0 {
+      if host == "127.0.0.1" || host == "localhost" {
+        return ["http://127.0.0.1:\{port}", "http://localhost:\{port}"]
+      }
+      if host != "" {
+        return ["http://\{host}:\{port}"]
+      }
+    }
+  }
+  ["https://app.example.com"]
 }
 
 ///|
@@ -135,15 +171,17 @@ fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
     }
   }
 
-  let effective_origins = if allowed_origins.length() > 0 {
+  let explicit_origins = allowed_origins.length() > 0
+  let effective_origins = if explicit_origins {
     allowed_origins
   } else {
-    ["https://app.example.com"]
+    derive_default_http_origins(addr)
   }
   Ok({
     mode,
     addr,
     allowed_origins: effective_origins,
+    explicit_origins,
     progressive_threshold,
     web_asset,
     subject,
@@ -156,7 +194,7 @@ fn parse_cli_args(args : Array[String]) -> Result[CliOptions, String] {
 fn usage_text() -> String {
   let buf = StringBuilder()
   buf.write_string(
-    "webbit-issues — Reference agent-first HTTP + MCP server\n\n",
+    "webbit-issues — Reference agent-first HTTP + SSR/WebMCP + MCP server\n\n",
   )
   buf.write_string("Usage:\n")
   buf.write_string(
@@ -166,7 +204,7 @@ fn usage_text() -> String {
     "  webbit-issues --stdio [--subject ID] [--tenant ID] [--scopes a,b] [--progressive-threshold N]\n\n",
   )
   buf.write_string(
-    "HTTP mode serves REST (/ping, /issues, /exports, SSE), /llms.txt, /openapi.json, and Streamable HTTP POST /mcp.\n",
+    "HTTP mode serves the SSR/WebMCP workbench (GET /, POST /ui/demo-login, POST /ui/issues/*, optional GET /assets/web.js), REST (/ping, /issues, /exports, SSE), /llms.txt, /openapi.json, and Streamable HTTP POST /mcp.\n",
   )
   buf.write_string(
     "STDIO mode serves MCP JSON-RPC 2.0 on stdin/stdout with diagnostics written strictly to stderr.\n",
@@ -192,7 +230,8 @@ async fn main {
     Ok(o) => o
     Err(msg) => {
       write_stderr("error: \{msg}\n\n\{usage_text()}")
-      abort(msg)
+      exit_process(2)
+      return
     }
   }
   if opts.mode == Help {
@@ -204,37 +243,44 @@ async fn main {
     Some(n) => Progressive(threshold=n)
     None => Direct
   }
-  let web_asset_js : Bytes? = match opts.web_asset {
-    Some(path) => {
-      let data = @fs.read_file(path) catch {
-        err => {
-          write_stderr("error: failed to read --web-asset '\{path}': \{err}\n")
-          abort("failed to read --web-asset")
-        }
-      }
-      Some(data.binary())
-    }
-    None => None
-  }
-
-  let (router, mcp) = @srv.build_issues_stack(
-    exposure~,
-    allowed_origins=opts.allowed_origins,
-    mount_workbench=true,
-    web_asset_js?,
-  )
   let svc = @srv.IssueService::new()
 
   match opts.mode {
     Http => {
+      let web_asset_js : Bytes? = match opts.web_asset {
+        Some(path) => {
+          let data = @fs.read_file(path) catch {
+            err => {
+              write_stderr(
+                "error: failed to read --web-asset '\{path}': \{err}\n",
+              )
+              exit_process(1)
+              return
+            }
+          }
+          Some(data.binary())
+        }
+        None => None
+      }
+      let (router, _mcp) = @srv.build_issues_stack(
+        exposure~,
+        allowed_origins=opts.allowed_origins,
+        mount_workbench=true,
+        web_asset_js?,
+      )
       let server = @rt.NativeHttpServer::bind(router, svc, addr=opts.addr)
-      // Emit readiness banner to stderr so scripts can parse the ephemeral port cleanly.
+      // Emit readiness banner to stderr so scripts can parse the bound port cleanly.
       write_stderr(
         "webbit-issues listening on http://127.0.0.1:\{server.port()}\n",
       )
       server.serve()
     }
     Stdio => {
+      let (_router, mcp) = @srv.build_issues_stack(
+        exposure~,
+        allowed_origins=opts.allowed_origins,
+        mount_workbench=false,
+      )
       let identity = @wb.Identity::new(
         subject=opts.subject,
         tenant=opts.tenant,
