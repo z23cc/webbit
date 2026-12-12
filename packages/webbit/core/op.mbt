@@ -178,14 +178,28 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
               "dynamic map root input on \{http.verb.as_str()} route cannot be represented as typed URL query parameters",
             )
           }
-          for
-            bad_field in spec.input.unrepresentable_query_properties(
-              path_params,
-            ) {
+          let errors = spec.input.query_errors(path_params)
+          for (field, code) in errors {
+            let hint = if code == "verify.query_empty_array_unrepresentable" {
+              "use POST, default to [] or require at least one item"
+            } else {
+              "use POST or a lossless scalar representation"
+            }
             push_issue(
-              "verify.unrepresentable_query_field",
-              "field '\{bad_field}' on \{http.verb.as_str()} route cannot be represented as a URL query parameter",
+              code,
+              "field '\{field}' on \{http.verb.as_str()} cannot be represented in a query: \{hint}",
             )
+          }
+          if errors.is_empty() && !spec.input.is_dynamic_map() {
+            for index, sample in spec.input_samples {
+              if spec.input.roundtrips_via_query(sample, path_params)
+                is Err(msg) {
+                push_issue(
+                  "verify.query_roundtrip_mismatch",
+                  "\{http.verb.as_str()} sample \{index}: \{msg}",
+                )
+              }
+            }
           }
         }
       }

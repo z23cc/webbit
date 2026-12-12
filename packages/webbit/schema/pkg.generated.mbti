@@ -14,6 +14,10 @@ pub fn boolean(desc? : String) -> Schema[Bool]
 
 pub fn coerce_form_pairs(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, Array[FieldError]]
 
+pub fn coerce_query_pairs(Array[(String, String)], @json.Json) -> (Map[String, @json.Json], Array[FieldError])
+
+pub fn coerce_url_scalar(String, @json.Json?, String) -> Result[@json.Json, FieldError]
+
 pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double]
 
 pub fn empty_object(desc? : String) -> Schema[Unit]
@@ -41,6 +45,8 @@ pub fn[S] object((ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError, st
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> Schema[String]
 
 pub fn unwrap_nullable_schema(@json.Json) -> @json.Json
+
+pub fn url_scalar(@json.Json) -> String?
 
 // Errors
 pub(all) suberror ReaderError {
@@ -83,9 +89,12 @@ pub fn[T] Schema::has_scalar_property(Self[T], String) -> Bool
 pub fn[T] Schema::is_dynamic_map(Self[T]) -> Bool
 pub fn[T] Schema::is_object(Self[T]) -> Bool
 pub fn[T] Schema::json_schema(Self[T]) -> @json.Json
+pub fn[T] Schema::query_errors(Self[T], @set.Set[String]) -> Array[(String, String)]
+pub fn[T] Schema::query_pairs(Self[T], Map[String, @json.Json], @set.Set[String]) -> Result[Array[(String, String)], FieldError]
 pub fn[T] Schema::redact(Self[T], T) -> @json.Json
 pub fn[T] Schema::refine(Self[T], code~ : String, message~ : String, (T) -> Bool) -> Self[T]
 pub fn[T : Eq] Schema::roundtrips_via_form(Self[T], T, @set.Set[String]) -> Result[Unit, String]
+pub fn[T : Eq] Schema::roundtrips_via_query(Self[T], T, @set.Set[String]) -> Result[Unit, String]
 pub fn[T] Schema::secret(Self[T]) -> Self[T]
 pub fn[T] Schema::unrepresentable_query_properties(Self[T], @set.Set[String]) -> Array[String]
 pub fn[T] Schema::unrepresentable_webmcp_properties(Self[T], @set.Set[String]) -> Array[String]

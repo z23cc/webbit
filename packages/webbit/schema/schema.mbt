@@ -114,8 +114,8 @@ pub fn[T] Schema::has_scalar_property(self : Schema[T], name : String) -> Bool {
 }
 
 ///|
-/// Return true if a JSON Schema property (unwrapping `nullable`) can be bound
-/// losslessly from URL query parameters (scalar or array of scalar).
+/// Check query scalar and array shapes. Use `Schema::query_errors` to
+/// additionally check the omission semantics of a complete declaration.
 pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
   let unwrapped = unwrap_nullable_schema(prop_json)
   guard unwrapped is Object(m) else { return false }
@@ -127,7 +127,7 @@ pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
     Some(String("array")) =>
       match m.get("items") {
         Some(item_json) =>
-          match unwrap_nullable_schema(item_json) {
+          match item_json {
             Object(im) =>
               match im.get("type") {
                 Some(String("string"))
@@ -220,18 +220,7 @@ pub fn[T] Schema::unrepresentable_query_properties(
   self : Schema[T],
   excluded : Set[String],
 ) -> Array[String] {
-  let bad : Array[String] = []
-  guard self.declaration.force().json is Object(m) else { return bad }
-  guard m.get("properties") is Some(Object(props)) else { return bad }
-  for k, v in props {
-    if excluded.contains(k) {
-      continue
-    }
-    if !is_query_bindable_schema(v) {
-      bad.push(k)
-    }
-  }
-  bad
+  self.query_errors(excluded).map(pair => pair.0)
 }
 
 ///|

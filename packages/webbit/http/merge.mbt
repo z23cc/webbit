@@ -46,110 +46,10 @@ pub fn is_json_content_type(content_type : String) -> Bool {
 }
 
 ///|
-fn is_strict_decimal_int(raw : String) -> Bool {
-  let mut first = true
-  let mut has_digit = false
-  for ch in raw {
-    if first && ch == '-' {
-      first = false
-      continue
-    }
-    first = false
-    if ch < '0' || ch > '9' {
-      return false
-    }
-    has_digit = true
-  }
-  has_digit
-}
-
-///|
 fn prop_schema(input_schema : Json, key : String) -> Json? {
   guard input_schema is Object(m) else { return None }
   guard m.get("properties") is Some(Object(props)) else { return None }
   props.get(key)
-}
-
-///|
-fn coerce_scalar(
-  raw : String,
-  schema_opt : Json?,
-  pointer : String,
-) -> Result[Json, @schema.FieldError] {
-  let effective_schema = match schema_opt {
-    Some(s) => Some(@schema.unwrap_nullable_schema(s))
-    None => None
-  }
-  let ty = match effective_schema {
-    Some(Object(m)) => m.get("type")
-    _ => None
-  }
-  match ty {
-    Some(String("integer")) => {
-      if !is_strict_decimal_int(raw) {
-        return Err({
-          pointer,
-          code: "type.expected_integer",
-          message: "expected decimal integer parameter",
-        })
-      }
-      try @string.parse_int(raw) catch {
-        _ =>
-          Err({
-            pointer,
-            code: "type.expected_integer",
-            message: "expected decimal integer parameter",
-          })
-      } noraise {
-        i => Ok(Json::number(i.to_double()))
-      }
-    }
-    Some(String("number")) =>
-      try @string.parse_double(raw) catch {
-        _ =>
-          Err({
-            pointer,
-            code: "type.expected_number",
-            message: "expected number parameter",
-          })
-      } noraise {
-        n =>
-          if n.is_nan() || n.is_inf() {
-            Err({
-              pointer,
-              code: "number.not_finite",
-              message: "expected finite number parameter",
-            })
-          } else {
-            Ok(Json::number(n))
-          }
-      }
-    Some(String("boolean")) =>
-      match raw {
-        "true" => Ok(Json::boolean(true))
-        "false" => Ok(Json::boolean(false))
-        _ =>
-          Err({
-            pointer,
-            code: "type.expected_boolean",
-            message: "expected boolean ('true' or 'false')",
-          })
-      }
-    _ => Ok(Json::string(raw))
-  }
-}
-
-///|
-fn is_array_schema(schema_opt : Json?) -> Json? {
-  let unwrapped = match schema_opt {
-    Some(s) => Some(@schema.unwrap_nullable_schema(s))
-    None => None
-  }
-  match unwrapped {
-    Some(Object(m)) if m.get("type") == Some(Json::string("array")) =>
-      m.get("items")
-    _ => None
-  }
 }
 
 ///|
@@ -234,64 +134,29 @@ fn merge_http_input(
     }
   }
 
-  let grouped_query : Map[String, Array[String]] = Map([])
-  for pair in req.query {
-    match grouped_query.get(pair.0) {
-      Some(arr) => arr.push(pair.1)
-      None => grouped_query[pair.0] = [pair.1]
-    }
+  let (query, query_errors) = @schema.coerce_query_pairs(
+    req.query,
+    input_schema,
+  )
+  for e in query_errors {
+    errs.push(e)
   }
-
-  for k, vals in grouped_query {
-    let ptr = @schema.join_pointer("", k)
-    let pschema = prop_schema(input_schema, k)
-    let coerced : Json? = match is_array_schema(pschema) {
-      Some(item_schema) => {
-        let items : Array[Json] = []
-        for idx, raw_v in vals {
-          let elem_ptr = @schema.join_pointer(ptr, idx.to_string())
-          match coerce_scalar(raw_v, Some(item_schema), elem_ptr) {
-            Ok(jv) => items.push(jv)
-            Err(e) => errs.push(e)
-          }
-        }
-        Some(Json::array(items))
-      }
-      None =>
-        if vals.length() > 1 {
-          errs.push({
-            pointer: ptr,
-            code: "input.duplicate_conflict",
-            message: "duplicate scalar query parameter '\{k}'",
-          })
-          None
-        } else {
-          match coerce_scalar(vals[0], pschema, ptr) {
-            Ok(jv) => Some(jv)
-            Err(e) => {
-              errs.push(e)
-              None
-            }
-          }
-        }
-    }
-    if coerced is Some(jv) {
-      match merged.get(k) {
-        Some(existing) if existing != jv =>
-          errs.push({
-            pointer: ptr,
-            code: "input.duplicate_conflict",
-            message: "conflicting values for '\{k}' across query and body",
-          })
-        _ => merged[k] = jv
-      }
+  for k, jv in query {
+    match merged.get(k) {
+      Some(existing) if existing != jv =>
+        errs.push({
+          pointer: @schema.join_pointer("", k),
+          code: "input.duplicate_conflict",
+          message: "conflicting values for '\{k}' across query and body",
+        })
+      _ => merged[k] = jv
     }
   }
 
   for k, raw_v in path_params {
     let ptr = @schema.join_pointer("", k)
     let pschema = prop_schema(input_schema, k)
-    match coerce_scalar(raw_v, pschema, ptr) {
+    match @schema.coerce_url_scalar(raw_v, pschema, ptr) {
       Err(e) => errs.push(e)
       Ok(jv) =>
         match merged.get(k) {

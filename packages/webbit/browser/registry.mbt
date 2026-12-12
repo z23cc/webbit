@@ -237,48 +237,6 @@ fn percent_encode_component(raw : String) -> String {
 }
 
 ///|
-fn json_scalar_to_string(v : Json) -> String? {
-  match v {
-    String(s) => Some(s)
-    True => Some("true")
-    False => Some("false")
-    Number(n, ..) =>
-      if n.is_nan() || n.is_inf() {
-        None
-      } else {
-        let i = n.to_int()
-        if i.to_double() == n {
-          Some(i.to_string())
-        } else {
-          Some(n.to_string())
-        }
-      }
-    _ => None
-  }
-}
-
-///|
-/// Return true ONLY when omitting field `key` from a bodyless query string is
-/// provably lossless for an empty array `[]`: i.e., `key` is NOT in `required`
-/// AND its JSON Schema property declares `"default": []`.
-fn property_defaults_to_empty_array(input_schema : Json, key : String) -> Bool {
-  guard input_schema is Object(root) else { return false }
-  if root.get("required") is Some(Array(req_arr)) {
-    for item in req_arr {
-      if item is String(name) && name == key {
-        return false
-      }
-    }
-  }
-  guard root.get("properties") is Some(Object(props)) else { return false }
-  guard props.get(key) is Some(Object(pm)) else { return false }
-  match pm.get("default") {
-    Some(Array(def_items)) => def_items.is_empty()
-    _ => false
-  }
-}
-
-///|
 /// Project a typed `OpSpec` input value onto its same-origin HTTP `(verb, url, body?)`
 /// matching `webbit/http`'s `merge_http_input` wire contract:
 /// - `{param}` segments are percent-encoded strictly (rejecting empty, `.`, or `..`).
@@ -353,7 +311,7 @@ pub fn[I, O, E] build_op_http_request(
         path_keys.insert(param)
         let raw_val = match fields.get(param) {
           Some(v) =>
-            match json_scalar_to_string(v) {
+            match @schema.url_scalar(v) {
               Some(s) => s
               None =>
                 return Err(
@@ -414,64 +372,23 @@ pub fn[I, O, E] build_op_http_request(
     }
     Ok((http_bind.verb, concrete_path, Some(Json::object(body_map))))
   } else {
-    let input_schema = spec.input.json_schema()
-    let query_parts : Array[String] = []
-    for k, v in fields {
-      if path_keys.contains(k) {
-        continue
-      }
-      let enc_k = percent_encode_component(k)
-      match v {
-        Array(items) => {
-          if items.is_empty() &&
-            !property_defaults_to_empty_array(input_schema, k) {
-            return Err(
-              @spec.Fault::validation(
-                [
-                  {
-                    pointer: @schema.join_pointer("", k),
-                    code: "browser.unrepresentable_empty_array",
-                    message: "empty array field '\{k}' cannot be encoded losslessly in a URL query string unless it defaults to []",
-                  },
-                ],
-                code="browser.unrepresentable_empty_array",
-                message="empty array cannot be represented losslessly in URL query string",
-              ),
-            )
-          }
-          for item in items {
-            match json_scalar_to_string(item) {
-              Some(s) =>
-                query_parts.push("\{enc_k}=\{percent_encode_component(s)}")
-              None =>
-                return Err(
-                  @spec.Fault::validation([
-                    {
-                      pointer: @schema.join_pointer("", k),
-                      code: "browser.unrepresentable_query_param",
-                      message: "query array field '\{k}' contains non-scalar or non-finite item",
-                    },
-                  ]),
-                )
-            }
-          }
+    let query_parts = match spec.input.query_pairs(fields, path_keys) {
+      Err(e) => {
+        let code = if e.code == "query.empty_array" {
+          "browser.unrepresentable_empty_array"
+        } else {
+          "browser.unrepresentable_query_param"
         }
-        other =>
-          match json_scalar_to_string(other) {
-            Some(s) =>
-              query_parts.push("\{enc_k}=\{percent_encode_component(s)}")
-            None =>
-              return Err(
-                @spec.Fault::validation([
-                  {
-                    pointer: @schema.join_pointer("", k),
-                    code: "browser.unrepresentable_query_param",
-                    message: "query field '\{k}' cannot be encoded as a URL query parameter",
-                  },
-                ]),
-              )
-          }
+        return Err(
+          @spec.Fault::validation([{ ..e, code, }], code~, message=e.message),
+        )
       }
+      Ok(pairs) =>
+        pairs.map(pair => {
+          percent_encode_component(pair.0) +
+          "=" +
+          percent_encode_component(pair.1)
+        })
     }
     let full_url = if query_parts.is_empty() {
       concrete_path
@@ -666,14 +583,24 @@ fn[I, O, E] validate_server_tool_spec(
       }
     }
   }
-  let uses_body = http_bind.verb == Post ||
-    http_bind.verb == Put ||
-    http_bind.verb == Patch
-  if !uses_body {
-    let bad_query = spec.input.unrepresentable_query_properties(path_params)
-    if !bad_query.is_empty() {
+  for
+    (direction, errors) in [
+      ("input", spec.input.default_errors()),
+      ("output", spec.output.default_errors()),
+    ] {
+    if !errors.is_empty() {
+      let (ptr, code) = errors[0]
       return Err(
-        "operation '\{spec.name}' has non-query-representable field '\{bad_query[0]}' on \{http_bind.verb.as_str()} route",
+        "verify.invalid_default: \{spec.name} \{direction} \{ptr} (\{code})",
+      )
+    }
+  }
+  if http_bind.verb != Post && http_bind.verb != Put && http_bind.verb != Patch {
+    let errors = spec.input.query_errors(path_params)
+    if !errors.is_empty() {
+      let (field, code) = errors[0]
+      return Err(
+        "\{code}: operation '\{spec.name}' cannot represent field '\{field}' on \{http_bind.verb.as_str()} route",
       )
     }
   }

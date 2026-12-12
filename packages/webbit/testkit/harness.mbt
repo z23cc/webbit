@@ -350,26 +350,6 @@ pub fn percent_encode_segment(raw : String) -> String {
 }
 
 ///|
-fn json_scalar_to_wire_string(val : Json) -> String? {
-  match val {
-    String(s) => Some(s)
-    True => Some("true")
-    False => Some("false")
-    Number(n, repr~) =>
-      match repr {
-        Some(r) => Some(r)
-        None =>
-          if n.trunc() == n && n >= -2147483648.0 && n <= 2147483647.0 {
-            Some(n.to_int().to_string())
-          } else {
-            Some(n.to_string())
-          }
-      }
-    _ => None
-  }
-}
-
-///|
 fn merge_singleton_header(
   headers : Array[(String, String)],
   lower_name : String,
@@ -477,7 +457,7 @@ pub fn[I, O, E] build_http_request(
         path_keys.insert(name)
         match props.get(name) {
           Some(v) =>
-            match json_scalar_to_wire_string(v) {
+            match @schema.url_scalar(v) {
               Some(s) => {
                 if s == "" || s == "." || s == ".." {
                   return Err(
@@ -531,75 +511,9 @@ pub fn[I, O, E] build_http_request(
       ),
     )
   } else {
-    let query : Array[(String, String)] = []
-    let reconstructed : Map[String, Json] = Map([])
-    let omitted_keys : Array[String] = []
-    for k, v in props {
-      if path_keys.contains(k) {
-        reconstructed[k] = v
-        continue
-      }
-      match v {
-        Null => omitted_keys.push(k)
-        Array(items) =>
-          if items.length() == 0 {
-            omitted_keys.push(k)
-          } else {
-            let arr_vals : Array[Json] = []
-            for item in items {
-              match json_scalar_to_wire_string(item) {
-                Some(s) => {
-                  query.push((k, s))
-                  arr_vals.push(item)
-                }
-                None =>
-                  return Err(
-                    "query array parameter '\{k}' on '\{spec.name}' contains non-scalar element",
-                  )
-              }
-            }
-            reconstructed[k] = Json::array(arr_vals)
-          }
-        other =>
-          match json_scalar_to_wire_string(other) {
-            Some(s) => {
-              query.push((k, s))
-              reconstructed[k] = other
-            }
-            None =>
-              return Err(
-                "query parameter '\{k}' on '\{spec.name}' cannot represent non-scalar value",
-              )
-          }
-      }
-    }
-    if omitted_keys.length() > 0 {
-      match
-        (
-          spec.input.decode(Json::object(reconstructed)),
-          spec.input.decode(encoded),
-        ) {
-        (Ok(decoded_omitted), Ok(_)) =>
-          if spec.input.encode(decoded_omitted) != encoded {
-            let names = omitted_keys.join(", ")
-            return Err(
-              "query parameters [\{names}] on '\{spec.name}' cannot be represented losslessly in URL query strings",
-            )
-          }
-        (Err(errs_omitted), Err(errs_encoded)) =>
-          if errs_omitted != errs_encoded {
-            let names = omitted_keys.join(", ")
-            return Err(
-              "query parameters [\{names}] on '\{spec.name}' alter validation errors when omitted from URL query strings",
-            )
-          }
-        _ => {
-          let names = omitted_keys.join(", ")
-          return Err(
-            "query parameters [\{names}] on '\{spec.name}' cannot be omitted without altering validation outcome",
-          )
-        }
-      }
+    let query = match spec.input.query_pairs(props, path_keys) {
+      Ok(pairs) => pairs
+      Err(e) => return Err("\{spec.name} \{e.pointer}: \{e.message}")
     }
     Ok(
       @http.HttpRequest::new(

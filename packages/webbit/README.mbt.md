@@ -107,6 +107,25 @@ reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
 entry point. Keep the shared spec free of native and DOM dependencies.
 
+## URL query inputs
+
+For methods other than POST, PUT and PATCH, Webbit projects non-path fields
+into query parameters. Repeated keys preserve order. For an array of strings,
+`?tags=` supplies one empty string, and `?tags=null` supplies the string
+`"null"`. Neither spelling clears a filter.
+
+A missing key can represent only one of `null` and `[]`. Choose a matching
+`req_default` when omission has that meaning. For example, a list can
+default to `[]`, or a nullable list with `min_items=1` can default to `None`.
+Use a JSON body if both states are valid, if the field distinguishes absence
+from explicit null, or if list elements can be null.
+
+Validation checks the declaration even when all examples have nonempty
+values. `verify.query_empty_array_unrepresentable` indicates a lost empty
+list. `verify.unrepresentable_query_field` covers other unsupported shapes
+or nulls. `verify.query_roundtrip_mismatch` identifies the method, zero-based
+sample index and failing field on a sample conversion.
+
 ## Defaults and output contracts
 
 `req_default` freezes the encoded value when you construct the schema. Each
