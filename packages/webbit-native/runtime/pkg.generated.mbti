@@ -49,6 +49,7 @@ pub struct NativeHttpServer[Env] {
 }
 pub fn[Env] NativeHttpServer::addr(Self[Env]) -> @socket.Addr
 pub async fn[Env] NativeHttpServer::bind(@http.Router[Env], Env, addr? : String, config? : HttpServerConfig) -> Self[Env]
+pub async fn[Env] NativeHttpServer::bind_with(addr? : String, config? : HttpServerConfig, (@socket.Addr) -> (@http.Router[Env], Env)) -> Self[Env]
 pub fn[Env] NativeHttpServer::close(Self[Env]) -> Unit
 pub fn[Env] NativeHttpServer::port(Self[Env]) -> Int32
 pub async fn[Env] NativeHttpServer::serve(Self[Env]) -> Unit

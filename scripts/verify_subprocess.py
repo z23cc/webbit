@@ -4,7 +4,7 @@
    - --http --web-asset <missing> exits cleanly with rc=1 (no SIGABRT).
    - --stdio --web-asset <missing> ignores --web-asset and serves MCP cleanly.
 2. --stdio mode: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault -> EOF exit 0.
-3. --http --addr 127.0.0.1:<port> --web-asset <web.js> mode (using real derived loopback Origin):
+3. --http --addr 127.0.0.1:0 --web-asset <web.js> mode (ephemeral port + derived loopback Origin):
    - /llms.txt privacy -> /openapi.json (no /ui/* or /assets/* pollution)
    - Anonymous GET / serves public sign-in shell ONLY (zero private issue titles leaked)
    - POST /ui/demo-login with extracted _csrf + real loopback Origin -> 303 + HttpOnly Set-Cookie
@@ -21,7 +21,6 @@
 import json
 import pathlib
 import re
-import socket
 import subprocess
 import sys
 import urllib.error
@@ -65,12 +64,6 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 NO_REDIRECT_OPENER = urllib.request.build_opener(NoRedirect())
-
-
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 def extract_form_csrf(html: str, action: str) -> str:
@@ -198,9 +191,7 @@ def verify_stdio(bin_path: str) -> None:
 
 
 def verify_http(bin_path: str, web_js_path: str) -> None:
-    port = find_free_port()
-    addr = f"127.0.0.1:{port}"
-    cmd = [bin_path, "--http", "--addr", addr, "--web-asset", web_js_path]
+    cmd = [bin_path, "--http", "--addr", "127.0.0.1:0", "--web-asset", web_js_path]
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -211,9 +202,9 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
     assert proc.stderr is not None
     try:
         banner = proc.stderr.readline()
-        match = re.search(r"http://127\.0\.0\.1:(\d+)", banner)
+        match = re.search(r"listening on (http://[^\s]+)", banner)
         assert match, f"missing listen banner on stderr, got: {banner!r}"
-        base = f"http://127.0.0.1:{match.group(1)}"
+        base = match.group(1)
 
         # 1. Discovery privacy & non-pollution by SSR workbench routes
         with urllib.request.urlopen(f"{base}/llms.txt", timeout=5) as resp:

@@ -7,6 +7,7 @@ test "parse_cli_args supports --http, --stdio, ephemeral --addr, origins, scopes
       assert_eq(opts.allowed_origins, [
         "http://127.0.0.1:8080", "http://localhost:8080",
       ])
+      assert_eq(opts.explicit_origins, false)
       assert_eq(opts.progressive_threshold, None)
       assert_eq(opts.web_asset, None)
     }
@@ -21,11 +22,43 @@ test "parse_cli_args supports --http, --stdio, ephemeral --addr, origins, scopes
       assert_eq(opts.mode, Http)
       assert_eq(opts.addr, "127.0.0.1:0")
       assert_eq(opts.allowed_origins, ["https://ui.local"])
+      assert_eq(opts.explicit_origins, true)
+      assert_eq(resolve_http_origins(opts, 54321), ["https://ui.local"])
       assert_eq(opts.progressive_threshold, Some(5))
       assert_eq(opts.web_asset, Some("/tmp/web.js"))
     }
     Err(e) => abort(e)
   }
+  match parse_cli_args(["--http", "--addr", "127.0.0.1:0"]) {
+    Ok(opts) => {
+      assert_eq(opts.explicit_origins, false)
+      assert_eq(opts.allowed_origins, [])
+      assert_eq(resolve_http_origins(opts, 54321), [
+        "http://127.0.0.1:54321", "http://localhost:54321",
+      ])
+      assert_eq(format_listen_url(opts.addr, 54321), "http://127.0.0.1:54321")
+    }
+    Err(e) => abort(e)
+  }
+  match parse_cli_args(["--http", "--addr", "127.0.0.1:80"]) {
+    Ok(opts) => {
+      assert_eq(opts.allowed_origins, ["http://127.0.0.1", "http://localhost"])
+      assert_eq(resolve_http_origins(opts, 80), [
+        "http://127.0.0.1", "http://localhost",
+      ])
+      assert_eq(format_listen_url(opts.addr, 80), "http://127.0.0.1")
+    }
+    Err(e) => abort(e)
+  }
+  assert_eq(derive_http_origins_for_port("0.0.0.0:80", 80), [
+    "http://127.0.0.1", "http://localhost",
+  ])
+  assert_eq(derive_http_origins_for_port("example.local:80", 80), [
+    "http://example.local",
+  ])
+  assert_eq(derive_http_origins_for_port("[::1]:8080", 8080), [
+    "http://[::1]:8080", "http://localhost:8080",
+  ])
   match
     parse_cli_args([
       "--stdio", "--subject", "agent-cli", "--tenant", "acme", "--scopes", "issues:read, issues:write",

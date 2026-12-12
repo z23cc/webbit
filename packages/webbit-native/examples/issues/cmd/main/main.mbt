@@ -56,7 +56,16 @@ fn parse_scopes_csv(raw : String) -> Array[String] {
 }
 
 ///|
-fn derive_default_http_origins(addr : String) -> Array[String] {
+fn format_http_origin(host : String, port : Int32) -> String {
+  if port == 80 {
+    "http://\{host}"
+  } else {
+    "http://\{host}:\{port}"
+  }
+}
+
+///|
+fn split_addr_host_port(addr : String) -> (String, Int32?) {
   let chars = addr.to_array()
   let mut last_colon : Int32? = None
   for i = 0; i < chars.length(); i = i + 1 {
@@ -64,27 +73,83 @@ fn derive_default_http_origins(addr : String) -> Array[String] {
       last_colon = Some(i)
     }
   }
-  if last_colon is Some(idx) {
-    let hb = StringBuilder()
-    for i = 0; i < idx; i = i + 1 {
-      hb.write_char(chars[i])
-    }
-    let pb = StringBuilder()
-    for i = idx + 1; i < chars.length(); i = i + 1 {
-      pb.write_char(chars[i])
-    }
-    let host = hb.to_string().trim().to_owned()
-    let port_str = pb.to_string().trim().to_owned()
-    if parse_non_negative_int32(port_str) is Some(port) && port > 0 {
-      if host == "127.0.0.1" || host == "localhost" {
-        return ["http://127.0.0.1:\{port}", "http://localhost:\{port}"]
+  match last_colon {
+    Some(idx) => {
+      let hb = StringBuilder()
+      for i = 0; i < idx; i = i + 1 {
+        hb.write_char(chars[i])
       }
-      if host != "" {
-        return ["http://\{host}:\{port}"]
+      let pb = StringBuilder()
+      for i = idx + 1; i < chars.length(); i = i + 1 {
+        pb.write_char(chars[i])
       }
+      let host = hb.to_string().trim().to_owned()
+      let port_str = pb.to_string().trim().to_owned()
+      (host, parse_non_negative_int32(port_str))
     }
+    None => (addr.trim().to_owned(), None)
   }
-  ["https://app.example.com"]
+}
+
+///|
+fn derive_http_origins_for_port(addr : String, port : Int32) -> Array[String] {
+  if port <= 0 {
+    return []
+  }
+  let (host, _) = split_addr_host_port(addr)
+  if host == "127.0.0.1" ||
+    host == "localhost" ||
+    host == "0.0.0.0" ||
+    host == "" {
+    return [
+      format_http_origin("127.0.0.1", port),
+      format_http_origin("localhost", port),
+    ]
+  }
+  if host == "[::1]" {
+    return [
+      format_http_origin("[::1]", port),
+      format_http_origin("localhost", port),
+    ]
+  }
+  if host == "[::]" {
+    return [
+      format_http_origin("[::1]", port),
+      format_http_origin("127.0.0.1", port),
+      format_http_origin("localhost", port),
+    ]
+  }
+  [format_http_origin(host, port)]
+}
+
+///|
+fn derive_default_http_origins(addr : String) -> Array[String] {
+  match split_addr_host_port(addr) {
+    (_, Some(port)) if port > 0 => derive_http_origins_for_port(addr, port)
+    _ => []
+  }
+}
+
+///|
+fn resolve_http_origins(opts : CliOptions, bound_port : Int32) -> Array[String] {
+  if opts.explicit_origins {
+    opts.allowed_origins
+  } else {
+    derive_http_origins_for_port(opts.addr, bound_port)
+  }
+}
+
+///|
+fn format_listen_url(addr : String, bound_port : Int32) -> String {
+  let (host, _) = split_addr_host_port(addr)
+  let display_host = if host == "" || host == "0.0.0.0" {
+    "127.0.0.1"
+  } else if host == "[::]" {
+    "[::1]"
+  } else {
+    host
+  }
+  format_http_origin(display_host, bound_port)
 }
 
 ///|
@@ -262,17 +327,19 @@ async fn main {
         }
         None => None
       }
-      let (router, _mcp) = @srv.build_issues_stack(
-        exposure~,
-        allowed_origins=opts.allowed_origins,
-        mount_workbench=true,
-        web_asset_js?,
-      )
-      let server = @rt.NativeHttpServer::bind(router, svc, addr=opts.addr)
-      // Emit readiness banner to stderr so scripts can parse the bound port cleanly.
-      write_stderr(
-        "webbit-issues listening on http://127.0.0.1:\{server.port()}\n",
-      )
+      let server = @rt.NativeHttpServer::bind_with(addr=opts.addr, bound_addr => {
+        let origins = resolve_http_origins(opts, bound_addr.port())
+        let (router, _mcp) = @srv.build_issues_stack(
+          exposure~,
+          allowed_origins=origins,
+          mount_workbench=true,
+          web_asset_js?,
+        )
+        (router, svc)
+      })
+      // Emit readiness banner to stderr so scripts can parse the bound URL cleanly.
+      let listen_url = format_listen_url(opts.addr, server.port())
+      write_stderr("webbit-issues listening on \{listen_url}\n")
       server.serve()
     }
     Stdio => {

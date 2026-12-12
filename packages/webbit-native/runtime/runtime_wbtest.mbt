@@ -965,3 +965,40 @@ async test "serve_stdio_io: saturating inline output queue under stalled stdout 
   assert_true(got_backpressure)
   assert_eq(env.calls, 1)
 }
+
+///|
+async test "NativeHttpServer::bind_with exposes bound ephemeral port to builder and enforces startup verify" {
+  let seen_port : Ref[Int32] = { val: 0, }
+  let server = NativeHttpServer::bind_with(addr="127.0.0.1:0", bound_addr => {
+    seen_port.val = bound_addr.port()
+    let (router, _) = build_runtime_test_stack()
+    (router, RtEnv::new())
+  })
+  defer server.close()
+  assert_true(seen_port.val > 0)
+  assert_eq(seen_port.val, server.port())
+
+  let mut failed_verify = false
+  let _ = NativeHttpServer::bind_with(addr="127.0.0.1:0", _ => {
+    let broken_app : @wb.App[RtEnv] = @wb.App::new()
+    let broken_router = @wb.Router::new(broken_app)
+    let raw = @wb.RawRoute::new(
+      Get,
+      "/dup",
+      reason="intentional collision for startup verify test",
+      access=Public,
+      handler=(_, _, _, _) => @wb.HttpResponse::text(200, "text/plain", "a"),
+    )
+    broken_router.raw_route(raw)
+    broken_router.raw_route(raw)
+    (broken_router, RtEnv::new())
+  }) catch {
+    StartupVerifyFailed(issues) => {
+      assert_true(issues.length() > 0)
+      failed_verify = true
+      server
+    }
+    err => raise err
+  }
+  assert_true(failed_verify)
+}

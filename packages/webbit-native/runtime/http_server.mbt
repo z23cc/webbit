@@ -1163,6 +1163,37 @@ pub async fn[Env] NativeHttpServer::bind(
 }
 
 ///|
+/// Bind the listening TCP socket first (so ephemeral `:0` ports resolve to a real
+/// bound address), build the `(Router, Env)` pair from that bound `@socket.Addr`,
+/// and enforce `Router::verify(strict=true)` fail-closed before returning.
+/// Closes the bound socket automatically if `build` or verification raises.
+pub async fn[Env] NativeHttpServer::bind_with(
+  addr~ : String = "127.0.0.1:8080",
+  config~ : HttpServerConfig = HttpServerConfig::new(),
+  build : (@socket.Addr) -> (@wb.Router[Env], Env),
+) -> NativeHttpServer[Env] {
+  let parsed_addr = @socket.Addr::parse(addr)
+  let tcp_server = @socket.TcpServer(
+    parsed_addr,
+    dual_stack?=config.dual_stack,
+    reuse_addr=config.reuse_addr,
+  )
+  errdefer tcp_server.close()
+  let (router, env) = build(tcp_server.addr)
+  verify_router_startup(router)
+  {
+    router,
+    env,
+    config,
+    tcp_server,
+    shutdown_flag: { val: false, },
+    accept_task: { val: None, },
+    idle_waiters: Map([]),
+    next_waiter_id: { val: 1L, },
+  }
+}
+
+///|
 pub fn[Env] NativeHttpServer::addr(
   self : NativeHttpServer[Env],
 ) -> @socket.Addr {
