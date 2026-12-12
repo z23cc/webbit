@@ -150,10 +150,15 @@ test "decode_mcp_rpc_response enforces JSON-RPC correlation and handles non-obje
     decode_mcp_rpc_response(wire_none, Int(1L), nullable_obj),
     ToolOk(None),
   )
-  let wire_some = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"value\\\":\\\"ok\\\"}\"}],\"structuredContent\":{\"value\":\"ok\"},\"isError\":false}}"
+  let wire_some = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"value\\\":\\\"ok\\\"}\"}],\"structuredContent\":{\"value\":{\"value\":\"ok\"}},\"isError\":false}}"
   assert_eq(
     decode_mcp_rpc_response(wire_some, Int(1L), nullable_obj),
     ToolOk(Some({ value: "ok", })),
+  )
+  let unwrapped_some = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"value\\\":\\\"ok\\\"}\"}],\"structuredContent\":{\"value\":\"ok\"},\"isError\":false}}"
+  assert_true(
+    decode_mcp_rpc_response(unwrapped_some, Int(1L), nullable_obj)
+    is DecodeError(_),
   )
 }
 

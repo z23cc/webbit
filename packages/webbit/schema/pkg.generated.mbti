@@ -38,6 +38,8 @@ pub fn join_pointer(String, String) -> String
 
 pub fn json_contains_write_only(@json.Json) -> Bool
 
+pub fn json_schema_is_object(@json.Json) -> Bool
+
 pub fn[T] map(Schema[T], min_keys? : Int32, max_keys? : Int32, desc? : String) -> Schema[Map[String, T]]
 
 pub fn[T] nullable(Schema[T], desc? : String) -> Schema[T?]

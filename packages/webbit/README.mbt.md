@@ -126,6 +126,23 @@ list. `verify.unrepresentable_query_field` covers other unsupported shapes
 or nulls. `verify.query_roundtrip_mismatch` identifies the method, zero-based
 sample index and failing field on a sample conversion.
 
+## MCP structured results
+
+For direct tools, read `outputSchema` and `_meta.webbit_output_mode` on the
+tool descriptor. In progressive mode, read each operation's `output_schema`
+and `_meta.webbit_output_mode` from `webbit_describe_op`. The generic
+`webbit_call_op` can return different object shapes for different operations.
+
+- `object` means the entire `structuredContent` is the business object.
+  This includes dictionaries and records whose only property is `value`.
+- `value` means read `structuredContent.value` exactly once. A nullable record
+  always uses this mode. An absent record gives `{"value":null}`, while a
+  present record with a null `value` gives `{"value":{"value":null}}`.
+
+Check `isError` before reading a result. Successful text content still
+serializes the business JSON directly. Clients that inferred wrapping from
+the presence of a `value` property must switch to the declared mode.
+
 ## Defaults and output contracts
 
 `req_default` freezes the encoded value when you construct the schema. Each

@@ -168,6 +168,29 @@ fn parse_rpc_id(raw : Json) -> JsonRpcId? {
 }
 
 ///|
+fn copy_json(value : Json) -> Json {
+  value.transform(Replacer((_, v) => Some(v)))
+}
+
+///|
+/// Independent `structuredContent` schema for `op`, projected by the same
+/// `McpOutputMode` that `tool_ok_result` uses.
+fn mcp_output_schema(op : @core.OpMeta) -> (Json, @core.McpOutputMode) {
+  let mode = @core.McpOutputMode::of_output_schema(op.output_schema)
+  let business = copy_json(op.output_schema)
+  let schema = match mode {
+    Object => business
+    Value => fixed_object_schema([("value", business)])
+  }
+  (schema, mode)
+}
+
+///|
+fn output_mode_meta(mode : @core.McpOutputMode) -> Json {
+  Json::object(Map([("webbit_output_mode", Json::string(mode.label()))]))
+}
+
+///|
 fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
   guard op.mcp is Some(mcp) else { return None }
   let tool_name = mcp.resolved_name(op.name)
@@ -178,12 +201,27 @@ fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
   ann["idempotentHint"] = Json::boolean(op.idempotent)
   ann["openWorldHint"] = Json::boolean(false)
 
+  let (output_schema, mode) = mcp_output_schema(op)
   let obj : Map[String, Json] = Map([])
   obj["name"] = Json::string(tool_name)
   obj["description"] = Json::string(op.summary)
-  obj["inputSchema"] = op.input_schema
+  obj["inputSchema"] = copy_json(op.input_schema)
+  obj["outputSchema"] = output_schema
   obj["annotations"] = Json::object(ann)
+  obj["_meta"] = output_mode_meta(mode)
   Some(Json::object(obj))
+}
+
+///|
+fn fixed_object_schema(properties : Array[(String, Json)]) -> Json {
+  Json::object(
+    Map([
+      ("type", Json::string("object")),
+      ("properties", Json::object(Map::from_array(properties))),
+      ("required", Json::array(properties.map(p => Json::string(p.0)))),
+      ("additionalProperties", Json::boolean(false)),
+    ]),
+  )
 }
 
 ///|
@@ -206,6 +244,21 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
         ),
       ),
       ("inputSchema", empty_obj_schema),
+      (
+        "outputSchema",
+        fixed_object_schema([
+          (
+            "toolsets",
+            Json::object(
+              Map([
+                ("type", Json::string("array")),
+                ("items", Json::object(Map([("type", Json::string("string"))]))),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+      ("_meta", output_mode_meta(Object)),
       (
         "annotations",
         Json::object(
@@ -253,6 +306,21 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
           ]),
         ),
       ),
+      (
+        "outputSchema",
+        fixed_object_schema([
+          (
+            "operations",
+            Json::object(
+              Map([
+                ("type", Json::string("array")),
+                ("items", Json::object(Map([("type", Json::string("object"))]))),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+      ("_meta", output_mode_meta(Object)),
       (
         "annotations",
         Json::object(
@@ -315,6 +383,8 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
           ]),
         ),
       ),
+      // The exact shape and read mode of each target come from webbit_describe_op.
+      ("outputSchema", Json::object(Map([("type", Json::string("object"))]))),
       (
         "annotations",
         Json::object(
@@ -333,10 +403,10 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
 }
 
 ///|
-fn tool_ok_result(payload : Json) -> Json {
-  let structured = match payload {
-    Object(_) => payload
-    other => Json::object(Map([("value", other)]))
+fn tool_ok_result(payload : Json, mode : @core.McpOutputMode) -> Json {
+  let structured = match mode {
+    Object => payload
+    Value => Json::object(Map([("value", payload)]))
   }
   let text_block = Json::object(
     Map([
@@ -636,6 +706,7 @@ fn[Env] McpServer::handle_progressive_describe(
       Mutating => "mutating"
       Destructive => "destructive"
     }
+    let (output_schema, mode) = mcp_output_schema(op)
     ops_json.push(
       Json::object(
         Map([
@@ -645,8 +716,10 @@ fn[Env] McpServer::handle_progressive_describe(
           ("summary", Json::string(op.summary)),
           ("effect", Json::string(effect_str)),
           ("idempotent", Json::boolean(op.idempotent)),
-          ("input_schema", op.input_schema),
+          ("input_schema", copy_json(op.input_schema)),
+          ("output_schema", output_schema),
           ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
+          ("_meta", output_mode_meta(mode)),
         ]),
       ),
     )
@@ -662,7 +735,7 @@ async fn[Env] McpServer::handle_progressive_call(
   args : Map[String, Json],
   fallback_replay_key : String?,
   deps : @core.RuntimeDeps,
-) -> Result[Json, @spec.Fault] {
+) -> Result[(Json, @core.McpOutputMode), @spec.Fault] {
   for k, _ in args {
     if k != "tool_name" && k != "arguments" && k != "idempotency_key" {
       return Err(
@@ -759,7 +832,7 @@ async fn[Env] McpServer::handle_progressive_call(
     None => @core.RequestMeta::default()
   }
   match
-    self.app.invoke_mcp_tool(
+    self.app.invoke_mcp_tool_with_shape(
       target_tool,
       env,
       principal,
@@ -886,13 +959,13 @@ async fn[Env] McpServer::handle_tools_call(
         Map([("toolsets", Json::array(toolsets.map(s => Json::string(s))))]),
       )
       emit_meta_trace(deps, tool_name, principal, true)
-      return Response(jsonrpc_ok(id, tool_ok_result(payload)))
+      return Response(jsonrpc_ok(id, tool_ok_result(payload, Object)))
     }
     if tool_name == "webbit_describe_op" {
       return match self.handle_progressive_describe(args_map, principal) {
         Ok(payload) => {
           emit_meta_trace(deps, tool_name, principal, true)
-          Response(jsonrpc_ok(id, tool_ok_result(payload)))
+          Response(jsonrpc_ok(id, tool_ok_result(payload, Object)))
         }
         Err(fault) => {
           emit_meta_trace(
@@ -909,9 +982,9 @@ async fn[Env] McpServer::handle_tools_call(
     if tool_name == "webbit_call_op" {
       return match
         self.handle_progressive_call(env, principal, args_map, replay_key, deps) {
-        Ok(payload) => {
+        Ok((payload, mode)) => {
           emit_meta_trace(deps, tool_name, principal, true)
-          Response(jsonrpc_ok(id, tool_ok_result(payload)))
+          Response(jsonrpc_ok(id, tool_ok_result(payload, mode)))
         }
         Err(fault) => {
           emit_meta_trace(
@@ -939,7 +1012,7 @@ async fn[Env] McpServer::handle_tools_call(
     None => @core.RequestMeta::default()
   }
   match
-    self.app.invoke_mcp_tool(
+    self.app.invoke_mcp_tool_with_shape(
       tool_name,
       env,
       principal,
@@ -949,7 +1022,8 @@ async fn[Env] McpServer::handle_tools_call(
     ) {
     None =>
       Response(jsonrpc_err(Some(id), -32602, "unknown MCP tool '\{tool_name}'"))
-    Some(Ok(out_json)) => Response(jsonrpc_ok(id, tool_ok_result(out_json)))
+    Some(Ok((out_json, mode))) =>
+      Response(jsonrpc_ok(id, tool_ok_result(out_json, mode)))
     Some(Err(fault)) => Response(jsonrpc_ok(id, tool_fault_result(fault)))
   }
 }

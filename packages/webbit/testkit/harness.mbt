@@ -665,10 +665,24 @@ fn build_progressive_tools_call_envelope(
 }
 
 ///|
-fn expected_structured_content(payload : Json) -> Json {
-  match payload {
-    Object(_) => payload
-    other => Json::object(Map([("value", other)]))
+/// Read the business JSON out of `structuredContent` using only the declared
+/// output schema; the returned value never decides the shape.
+fn[O] read_structured_content(
+  structured : Json?,
+  output : @schema.Schema[O],
+) -> Result[Json, String] {
+  guard structured is Some(Object(sc)) else {
+    return Err("MCP tool result missing object structuredContent")
+  }
+  if output.is_object() {
+    return Ok(Json::object(sc))
+  }
+  match sc.get("value") {
+    Some(v) if sc.length() == 1 => Ok(v)
+    _ =>
+      Err(
+        "MCP structuredContent for a non-object output must be exactly {\"value\": ...}",
+      )
   }
 }
 
@@ -756,13 +770,17 @@ fn[O] decode_mcp_rpc_response(
     }
   }
 
-  let payload_json = try @json.parse(text_payload) catch {
+  let payload_json = match
+    read_structured_content(res.get("structuredContent"), output_schema) {
+    Ok(v) => v
+    Err(msg) => return DecodeError(msg)
+  }
+  let text_json = try @json.parse(text_payload) catch {
     _ => return DecodeError("MCP TextContent payload is not valid JSON")
   } noraise {
     v => v
   }
-  let expected_sc = expected_structured_content(payload_json)
-  if res.get("structuredContent") != Some(expected_sc) {
+  if text_json != payload_json {
     return DecodeError(
       "MCP structuredContent did not match serialized TextContent payload",
     )

@@ -483,11 +483,57 @@ pub async fn[Env] App::invoke_mcp_tool(
   deps~ : RuntimeDeps = RuntimeDeps::default(),
   req~ : RequestMeta = RequestMeta::default(),
 ) -> Result[Json, @spec.Fault]? {
-  match self.ops_by_mcp.get(tool_name) {
-    Some(op) =>
-      Some(
-        (op.call_erased)(env, principal, () => Ok(raw_json), deps, () => Ok(req)),
-      )
-    None => None
+  self
+  .invoke_mcp_tool_with_shape(tool_name, env, principal, raw_json, deps~, req~)
+  .map(res => res.map(pair => pair.0))
+}
+
+///|
+/// How an MCP tool's business JSON maps onto `structuredContent`, decided only
+/// by the declared output schema, never by the returned value.
+#derive(Debug, Eq)
+pub(all) enum McpOutputMode {
+  /// The declaration guarantees an object root; it is returned as-is.
+  Object
+  /// Any other root (including `nullable(object)`) is wrapped as `{"value": ...}`.
+  Value
+}
+
+///|
+/// Select the wire representation from the declared business output schema.
+pub fn McpOutputMode::of_output_schema(output_schema : Json) -> McpOutputMode {
+  if @schema.json_schema_is_object(output_schema) {
+    Object
+  } else {
+    Value
   }
+}
+
+///|
+/// Wire label published as `_meta.webbit_output_mode`.
+pub fn McpOutputMode::label(self : McpOutputMode) -> String {
+  match self {
+    Object => "object"
+    Value => "value"
+  }
+}
+
+///|
+/// Like `invoke_mcp_tool`, but resolves the tool once and fixes its declared
+/// `McpOutputMode` before dispatch, returning it with the business JSON.
+pub async fn[Env] App::invoke_mcp_tool_with_shape(
+  self : App[Env],
+  tool_name : String,
+  env : Env,
+  principal : Principal?,
+  raw_json : Json,
+  deps~ : RuntimeDeps = RuntimeDeps::default(),
+  req~ : RequestMeta = RequestMeta::default(),
+) -> Result[(Json, McpOutputMode), @spec.Fault]? {
+  guard self.ops_by_mcp.get(tool_name) is Some(op) else { return None }
+  let mode = McpOutputMode::of_output_schema(op.meta.output_schema)
+  let res = (op.call_erased)(env, principal, () => Ok(raw_json), deps, () => {
+    Ok(req)
+  })
+  Some(res.map(out => (out, mode)))
 }

@@ -44,7 +44,14 @@ pub fn[T] Schema::redact(self : Schema[T], value : T) -> Json {
 ///|
 /// Return true when the root JSON Schema has `"type": "object"`.
 pub fn[T] Schema::is_object(self : Schema[T]) -> Bool {
-  match self.declaration.force().json {
+  json_schema_is_object(self.declaration.force().json)
+}
+
+///|
+/// Return true when a JSON Schema description guarantees an object root
+/// (`"type": "object"`). `nullable(object)` (`anyOf`) is not an object root.
+pub fn json_schema_is_object(node : Json) -> Bool {
+  match node {
     Object(m) => m.get("type") == Some(Json::string("object"))
     _ => false
   }
