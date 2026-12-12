@@ -201,6 +201,8 @@ pub struct Router[Env] {
 }
 
 ///|
+/// Construct a Sans-IO `Router[Env]` wrapping `app` with an optional ingress
+/// `authenticator` and `RouterConfig[Env]`.
 pub fn[Env] Router::new(
   app : @core.App[Env],
   authenticator? : &@core.Authenticator,

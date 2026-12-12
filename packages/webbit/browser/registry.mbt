@@ -11,6 +11,7 @@ pub struct ToolDescriptor {
 }
 
 ///|
+/// Construct a `ToolDescriptor` describing a browser-exposed WebMCP tool.
 pub fn ToolDescriptor::new(
   name~ : String,
   description~ : String,
@@ -84,6 +85,7 @@ pub struct ToolHandle {
 }
 
 ///|
+/// Idempotently unregister this tool or declarative form listener and free its name.
 pub fn ToolHandle::dispose(self : ToolHandle) -> Unit {
   if !self.disposed.val {
     self.disposed.val = true
@@ -92,6 +94,7 @@ pub fn ToolHandle::dispose(self : ToolHandle) -> Unit {
 }
 
 ///|
+/// Return `true` after `dispose()` (or `registry.dispose_all()`) has run.
 pub fn ToolHandle::is_disposed(self : ToolHandle) -> Bool {
   self.disposed.val
 }
@@ -109,6 +112,7 @@ pub struct WebMcpRegistry {
 }
 
 ///|
+/// Create a `WebMcpRegistry` bound to the given `ModelContextHost`.
 pub fn WebMcpRegistry::new(host : &ModelContextHost) -> WebMcpRegistry {
   {
     host,
@@ -120,6 +124,7 @@ pub fn WebMcpRegistry::new(host : &ModelContextHost) -> WebMcpRegistry {
 }
 
 ///|
+/// Return `true` when the underlying browser or test host exposes WebMCP.
 pub fn WebMcpRegistry::is_available(self : WebMcpRegistry) -> Bool {
   self.host.is_available()
 }

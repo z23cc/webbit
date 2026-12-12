@@ -9,6 +9,7 @@ pub struct ReplayScope {
 }
 
 ///|
+/// Construct a typed `ReplayScope` isolating replays by `(tenant, subject, op_name, key)`.
 pub fn ReplayScope::new(
   tenant~ : String,
   subject~ : String,
@@ -29,6 +30,7 @@ pub struct ReplayLease {
 }
 
 ///|
+/// Construct a `ReplayLease` owned by an `IdempotencyStore` with an opaque lock `token`.
 pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> ReplayLease {
   { scope, token, }
 }
@@ -42,6 +44,7 @@ pub struct StoredReplay {
 }
 
 ///|
+/// Construct a `StoredReplay` pairing a canonical input `digest_sha256` with its JSON `output`.
 pub fn StoredReplay::new(
   digest_sha256~ : String,
   output~ : Json,
@@ -50,6 +53,7 @@ pub fn StoredReplay::new(
 }
 
 ///|
+/// Atomic outcome returned by `IdempotencyStore::begin`.
 #derive(Debug, Eq)
 pub(all) enum BeginReplay {
   Claimed(ReplayLease)
@@ -117,6 +121,7 @@ pub struct MemoryIdempotencyStore {
 }
 
 ///|
+/// Create a `MemoryIdempotencyStore` driven by an explicit monotonic millisecond clock `now_ms`.
 pub fn MemoryIdempotencyStore::new(
   now_ms~ : () -> Int64,
 ) -> MemoryIdempotencyStore {

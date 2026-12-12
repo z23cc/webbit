@@ -13,6 +13,7 @@ pub struct MemoryBodySink {
 }
 
 ///|
+/// Create an empty `MemoryBodySink`.
 pub fn MemoryBodySink::new() -> MemoryBodySink {
   { chunks: [], flushes: 0, }
 }
@@ -28,6 +29,7 @@ pub impl BodySink for MemoryBodySink with fn flush(self) {
 }
 
 ///|
+/// Decode and concatenate all captured chunks as UTF-8 text (lossy on invalid bytes).
 pub fn MemoryBodySink::to_text(self : MemoryBodySink) -> String {
   let buf = StringBuilder()
   for chunk in self.chunks {
@@ -57,6 +59,7 @@ pub struct SseEvent {
 }
 
 ///|
+/// Construct an `SseEvent` with `data` and optional `event`, `id`, and `retry_ms` fields.
 pub fn SseEvent::new(
   data : String,
   event? : String,
@@ -100,6 +103,8 @@ fn normalize_sse_newlines(s : String) -> String {
 }
 
 ///|
+/// Encode this `SseEvent` into UTF-8 SSE wire bytes, stripping CR/LF/NUL from
+/// single-line headers and splitting multi-line `data:` safely.
 pub fn SseEvent::encode(self : SseEvent) -> Bytes {
   let buf = StringBuilder()
   if self.id is Some(id) {
@@ -141,6 +146,7 @@ pub struct HttpRequest {
 }
 
 ///|
+/// Construct an `HttpRequest` normalizing header names to lowercase.
 pub fn HttpRequest::new(
   verb : @spec.HttpMethod,
   path : String,
@@ -153,6 +159,8 @@ pub fn HttpRequest::new(
 }
 
 ///|
+/// Construct an `HttpRequest` with a UTF-8 JSON `payload`, adding
+/// `content-type: application/json` if not already supplied in `headers`.
 pub fn HttpRequest::json(
   verb : @spec.HttpMethod,
   path : String,
@@ -182,6 +190,7 @@ pub fn HttpRequest::json(
 }
 
 ///|
+/// Return the first request header value matching `name` (case-insensitive).
 pub fn HttpRequest::header(self : HttpRequest, name : String) -> String? {
   let key = name.to_lower()
   for pair in self.headers {
@@ -193,6 +202,7 @@ pub fn HttpRequest::header(self : HttpRequest, name : String) -> String? {
 }
 
 ///|
+/// Return all request header values matching `name` (case-insensitive) in wire order.
 pub fn HttpRequest::headers_all(
   self : HttpRequest,
   name : String,
@@ -208,6 +218,7 @@ pub fn HttpRequest::headers_all(
 }
 
 ///|
+/// Decode the request `body` as strict UTF-8, returning `None` on invalid UTF-8.
 pub fn HttpRequest::body_text(self : HttpRequest) -> String? {
   try @utf8.decode(self.body) catch {
     _ => None
@@ -217,6 +228,7 @@ pub fn HttpRequest::body_text(self : HttpRequest) -> String? {
 }
 
 ///|
+/// Project this request into a read-only `@core.AuthInput` for ingress authentication.
 pub fn HttpRequest::to_auth_input(self : HttpRequest) -> @core.AuthInput {
   @core.AuthInput::new(self.verb, self.path, self.headers)
 }
@@ -230,6 +242,7 @@ pub struct HttpResponse {
 }
 
 ///|
+/// Construct an `HttpResponse` with explicit `status`, `body`, and `headers`.
 pub fn HttpResponse::new(
   status : Int32,
   body : Body,
@@ -239,6 +252,7 @@ pub fn HttpResponse::new(
 }
 
 ///|
+/// Construct a bodyless `HttpResponse` (e.g. `204 No Content`, `202 Accepted`).
 pub fn HttpResponse::empty(
   status : Int32,
   headers~ : Array[(String, String)] = [],
@@ -247,6 +261,7 @@ pub fn HttpResponse::empty(
 }
 
 ///|
+/// Construct a binary `HttpResponse` with the given `content_type` and `Bytes` body.
 pub fn HttpResponse::bytes(
   status : Int32,
   content_type : String,
@@ -261,6 +276,7 @@ pub fn HttpResponse::bytes(
 }
 
 ///|
+/// Construct a UTF-8 text `HttpResponse` with the given `content_type`.
 pub fn HttpResponse::text(
   status : Int32,
   content_type : String,
@@ -275,6 +291,7 @@ pub fn HttpResponse::text(
 }
 
 ///|
+/// Construct a JSON `HttpResponse` with `Content-Type: application/json; charset=utf-8`.
 pub fn HttpResponse::json(
   status : Int32,
   payload : Json,
@@ -372,6 +389,7 @@ pub fn HttpResponse::sse(
 }
 
 ///|
+/// Return the first response header value matching `name` (case-insensitive).
 pub fn HttpResponse::header(self : HttpResponse, name : String) -> String? {
   let key = name.to_lower()
   for pair in self.headers {
@@ -399,11 +417,13 @@ pub fn HttpResponse::body_text(self : HttpResponse) -> String? {
 }
 
 ///|
+/// Format an `HttpMethod` as its uppercase wire string (delegates to `HttpMethod::as_str`).
 pub fn verb_to_string(verb : @spec.HttpMethod) -> String {
   verb.as_str()
 }
 
 ///|
+/// Return `true` for RFC 9110 unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`).
 pub fn is_unsafe_method(verb : @spec.HttpMethod) -> Bool {
   !verb.is_safe()
 }

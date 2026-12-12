@@ -18,6 +18,7 @@ pub struct StdioFrameBuffer {
 }
 
 ///|
+/// Create a `StdioFrameBuffer` enforcing `max_frame_bytes` (clamped to `>= 1`).
 pub fn StdioFrameBuffer::new(
   max_frame_bytes~ : Int32 = 1_048_576,
 ) -> StdioFrameBuffer {
@@ -199,6 +200,7 @@ pub struct InFlightRegistry {
 }
 
 ///|
+/// Create an `InFlightRegistry` capping concurrent STDIO requests to `max_in_flight` (`>= 1`).
 pub fn InFlightRegistry::new(max_in_flight~ : Int32 = 64) -> InFlightRegistry {
   let limit = if max_in_flight <= 0 { 1 } else { max_in_flight }
   { max_in_flight: limit, entries: Map([]), next_gen: 1L, }
@@ -278,6 +280,7 @@ pub fn InFlightRegistry::cancel(
 }
 
 ///|
+/// Return the number of currently occupied in-flight request slots.
 pub fn InFlightRegistry::len(self : InFlightRegistry) -> Int32 {
   self.entries.length()
 }

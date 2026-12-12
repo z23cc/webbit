@@ -11,6 +11,7 @@ pub struct TraceEvent {
 }
 
 ///|
+/// Construct a `TraceEvent` recording an operation invocation outcome.
 pub fn TraceEvent::new(
   op_name~ : String,
   subject? : String,
@@ -23,16 +24,19 @@ pub fn TraceEvent::new(
 }
 
 ///|
+/// Sink interface receiving redacted `TraceEvent` records after every invocation.
 pub(open) trait TraceSink {
   fn emit(Self, TraceEvent) -> Unit
 }
 
 ///|
+/// In-memory `TraceSink` capturing emitted `TraceEvent` records for tests and inspection.
 pub struct MemoryTraceSink {
   events : Array[TraceEvent]
 }
 
 ///|
+/// Create an empty `MemoryTraceSink`.
 pub fn MemoryTraceSink::new() -> MemoryTraceSink {
   { events: [], }
 }

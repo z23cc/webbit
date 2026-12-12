@@ -10,6 +10,8 @@ pub struct DiscoveryConfig {
 }
 
 ///|
+/// Construct a `DiscoveryConfig` controlling `/llms.txt` budget (`llms_max_chars`)
+/// and OpenAPI 3.1 service metadata.
 pub fn DiscoveryConfig::new(
   title~ : String = "Webbit Service",
   version~ : String = "0.1.0",

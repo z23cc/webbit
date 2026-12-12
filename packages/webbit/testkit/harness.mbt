@@ -14,6 +14,7 @@ pub struct FaultView {
 }
 
 ///|
+/// Project a `@spec.Fault` into a transport-neutral `FaultView`.
 pub fn FaultView::from_fault(f : @spec.Fault) -> FaultView {
   {
     code: f.code,
@@ -41,6 +42,8 @@ fn json_exact_int32(v : Json) -> Int32? {
 }
 
 ///|
+/// Strictly parse an RFC 9457 Problem Details or MCP `_meta.webbit_fault` JSON
+/// payload into a `FaultView`, returning `None` if any recovery field is malformed.
 pub fn FaultView::from_json(raw : Json) -> FaultView? {
   guard raw is Object(m) else { return None }
   guard m.get("code") is Some(String(code)) else { return None }
@@ -126,6 +129,7 @@ pub(all) enum CallOutcome[O] {
 }
 
 ///|
+/// Extract a `FaultView` when this call returned `Fault(_)`.
 pub fn[O] CallOutcome::fault_view(self : CallOutcome[O]) -> FaultView? {
   match self {
     Fault(f) => Some(FaultView::from_fault(f))
@@ -146,6 +150,7 @@ pub(all) enum HttpCallOutcome[O] {
 }
 
 ///|
+/// Extract a `FaultView` when this HTTP call returned `HttpFault(_)`.
 pub fn[O] HttpCallOutcome::fault_view(self : HttpCallOutcome[O]) -> FaultView? {
   match self {
     HttpFault(_, fv, _) => Some(fv)
@@ -166,6 +171,7 @@ pub(all) enum McpCallOutcome[O] {
 }
 
 ///|
+/// Extract a `FaultView` when this MCP call returned `ToolFault(_)` or an HTTP problem `HttpError(_)`.
 pub fn[O] McpCallOutcome::fault_view(self : McpCallOutcome[O]) -> FaultView? {
   match self {
     ToolFault(fv, _) => Some(fv)
@@ -189,6 +195,8 @@ pub struct TestHarness[Env] {
 }
 
 ///|
+/// Assemble a zero-port `TestHarness[Env]` sharing one `VirtualClock`,
+/// `MemoryIdempotencyStore`, and `MemoryTraceSink` across HTTP, MCP HTTP, and STDIO.
 pub fn[Env] TestHarness::new(
   app : @core.App[Env],
   authenticator? : &@core.Authenticator,

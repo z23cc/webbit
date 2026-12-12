@@ -24,6 +24,8 @@ pub struct RawRoute[Env] {
 }
 
 ///|
+/// Register a general authenticated non-Op HTTP route (e.g. SSE stream, static
+/// asset, or HTML page) with a mandatory `reason` checked by `Router::verify`.
 pub fn[Env] RawRoute::new(
   verb : @spec.HttpMethod,
   path : String,

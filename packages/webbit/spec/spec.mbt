@@ -18,6 +18,7 @@ pub(all) enum Effect {
 }
 
 ///|
+/// Standard HTTP/1.1 request methods supported by `webbit` routing and discovery.
 #derive(Debug, Eq, Hash)
 pub(all) enum HttpMethod {
   Get
@@ -30,6 +31,7 @@ pub(all) enum HttpMethod {
 }
 
 ///|
+/// Return `true` for RFC 9110 safe methods (`GET`, `HEAD`, `OPTIONS`).
 pub fn HttpMethod::is_safe(self : HttpMethod) -> Bool {
   match self {
     Get | Head | Options => true
@@ -38,6 +40,7 @@ pub fn HttpMethod::is_safe(self : HttpMethod) -> Bool {
 }
 
 ///|
+/// Format the HTTP method as its canonical uppercase wire token (e.g. `"POST"`).
 pub fn HttpMethod::as_str(self : HttpMethod) -> String {
   match self {
     Get => "GET"
@@ -228,6 +231,8 @@ pub struct HttpBind {
 }
 
 ///|
+/// Construct an `HttpBind` mapping an operation to `(verb, path)` with an
+/// optional `success_status` (default `200`).
 pub fn HttpBind::new(
   verb : HttpMethod,
   path : String,
@@ -246,16 +251,19 @@ pub struct McpBind {
 }
 
 ///|
+/// Bind an operation to MCP using its `OpSpec.name` as the tool name.
 pub fn McpBind::default(title? : String) -> McpBind {
   { tool_name: None, title, }
 }
 
 ///|
+/// Bind an operation to MCP under an explicit wire-safe `tool_name`.
 pub fn McpBind::named(tool_name : String, title? : String) -> McpBind {
   { tool_name: Some(tool_name), title, }
 }
 
 ///|
+/// Resolve the effective MCP tool name, falling back to `op_name`.
 pub fn McpBind::resolved_name(self : McpBind, op_name : String) -> String {
   self.tool_name.unwrap_or(op_name)
 }
@@ -272,6 +280,7 @@ pub struct WebMcpBind {
 }
 
 ///|
+/// Opt an operation into Browser WebMCP using its `OpSpec.name` as the tool name.
 pub fn WebMcpBind::default(
   title? : String,
   auto_submit~ : Bool = false,
@@ -280,6 +289,7 @@ pub fn WebMcpBind::default(
 }
 
 ///|
+/// Opt an operation into Browser WebMCP under an explicit wire-safe `tool_name`.
 pub fn WebMcpBind::named(
   tool_name : String,
   title? : String,
@@ -289,11 +299,13 @@ pub fn WebMcpBind::named(
 }
 
 ///|
+/// Resolve the effective WebMCP tool name, falling back to `op_name`.
 pub fn WebMcpBind::resolved_name(self : WebMcpBind, op_name : String) -> String {
   self.tool_name.unwrap_or(op_name)
 }
 
 ///|
+/// Semantic error class mapping 1:1 to standard HTTP status codes.
 #derive(Debug, Eq)
 pub(all) enum FaultCategory {
   Validation
@@ -349,6 +361,7 @@ fn Fault::make(
 }
 
 ///|
+/// Map this fault's `category` to its canonical HTTP status code (`422`, `401`, etc.).
 pub fn Fault::http_status(self : Fault) -> Int32 {
   match self.category {
     Validation => 422
@@ -364,6 +377,7 @@ pub fn Fault::http_status(self : Fault) -> Int32 {
 }
 
 ///|
+/// Construct a `422 Validation` fault carrying RFC 6901 `field_errors`.
 pub fn Fault::validation(
   field_errors : Array[@schema.FieldError],
   code~ : String = "input.invalid",
@@ -388,6 +402,7 @@ pub fn Fault::validation(
 }
 
 ///|
+/// Construct a `401 Unauthorized` fault when credentials are missing or invalid.
 pub fn Fault::unauthorized(
   message : String,
   code~ : String = "auth.unauthorized",
@@ -401,6 +416,7 @@ pub fn Fault::unauthorized(
 }
 
 ///|
+/// Construct a `403 Forbidden` fault when an authenticated caller lacks permission.
 pub fn Fault::forbidden(
   message : String,
   code~ : String = "auth.forbidden",
@@ -414,6 +430,7 @@ pub fn Fault::forbidden(
 }
 
 ///|
+/// Construct a `405 MethodNotAllowed` fault listing the permitted HTTP verbs.
 pub fn Fault::method_not_allowed(allowed : Array[HttpMethod]) -> Fault {
   let allow_val = allowed.map(HttpMethod::as_str).join(", ")
   Fault::make(
@@ -425,6 +442,7 @@ pub fn Fault::method_not_allowed(allowed : Array[HttpMethod]) -> Fault {
 }
 
 ///|
+/// Construct a `409 Conflict` fault for domain/version conflicts or in-flight replays.
 pub fn Fault::conflict(
   code~ : String,
   message~ : String,
@@ -447,6 +465,7 @@ pub fn Fault::conflict(
 }
 
 ///|
+/// Construct a `404 NotFound` fault with optional recovery `hint` and `suggested_ops`.
 pub fn Fault::not_found(
   code~ : String,
   message~ : String,
@@ -465,6 +484,7 @@ pub fn Fault::not_found(
 }
 
 ///|
+/// Construct a retryable `429 RateLimited` fault with backoff guidance (`retry_after_ms`).
 pub fn Fault::rate_limited(
   message : String,
   retry_after_ms~ : Int32 = 1000,
@@ -482,6 +502,7 @@ pub fn Fault::rate_limited(
 }
 
 ///|
+/// Construct a retryable `503 Transient` fault for temporary upstream/storage failures.
 pub fn Fault::transient(
   code~ : String,
   message~ : String,
@@ -499,6 +520,7 @@ pub fn Fault::transient(
 }
 
 ///|
+/// Construct a `500 Internal` fault for unexpected server-side failures.
 pub fn Fault::internal(
   message : String,
   code~ : String = "internal.error",
@@ -674,6 +696,8 @@ pub struct OpSpec[I, O, E] {
 }
 
 ///|
+/// Define a pure multi-target `OpSpec[I, O, E]` contract shared across HTTP,
+/// MCP, WebMCP, and typed `App::call` / `TestHarness` invocations.
 pub fn[I, O, E] OpSpec::new(
   name~ : String,
   toolset~ : String = "default",

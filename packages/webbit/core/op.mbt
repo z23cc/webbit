@@ -1,4 +1,5 @@
 ///|
+/// Static contract violation reported by `App::verify`, `Router::verify`, or `McpServer::verify`.
 #derive(Debug, Eq)
 pub struct VerifyIssue {
   op_name : String
@@ -7,6 +8,7 @@ pub struct VerifyIssue {
 }
 
 ///|
+/// Construct a `VerifyIssue` identifying an offending `op_name`, diagnostic `code`, and `message`.
 pub fn VerifyIssue::new(
   op_name~ : String,
   code~ : String,
@@ -42,11 +44,13 @@ pub struct RuntimeDeps {
 }
 
 ///|
+/// Construct empty `RuntimeDeps` with no idempotency store, no trace sink, and a 24h replay TTL.
 pub fn RuntimeDeps::default() -> RuntimeDeps {
   { idempotency: None, trace: None, replay_ttl_ms: 86_400_000, }
 }
 
 ///|
+/// Construct `RuntimeDeps` wiring optional `idempotency`, `trace`, and `replay_ttl_ms` (default 24h).
 pub fn RuntimeDeps::new(
   idempotency? : &IdempotencyStore,
   trace? : &TraceSink,
@@ -63,11 +67,13 @@ pub struct RequestMeta {
 }
 
 ///|
+/// Construct empty `RequestMeta` with no idempotency replay key.
 pub fn RequestMeta::default() -> RequestMeta {
   { replay_key: None, }
 }
 
 ///|
+/// Construct `RequestMeta` with an optional client-supplied `replay_key`.
 pub fn RequestMeta::new(replay_key? : String) -> RequestMeta {
   { replay_key, }
 }
@@ -87,6 +93,7 @@ pub struct Op[Env] {
 }
 
 ///|
+/// Return the read-only `OpMeta` descriptor for this erased operation.
 pub fn[Env] Op::meta(self : Op[Env]) -> OpMeta {
   self.meta
 }

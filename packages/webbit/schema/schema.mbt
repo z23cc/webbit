@@ -10,11 +10,13 @@ pub struct Schema[T] {
 }
 
 ///|
+/// Return the Draft 2020-12 JSON Schema representation for this schema.
 pub fn[T] Schema::json_schema(self : Schema[T]) -> Json {
   self.json_schema_value
 }
 
 ///|
+/// Decode raw JSON into `T`, accumulating all validation failures with RFC 6901 pointers.
 pub fn[T] Schema::decode(
   self : Schema[T],
   raw : Json,
@@ -23,11 +25,13 @@ pub fn[T] Schema::decode(
 }
 
 ///|
+/// Encode a typed value `T` into its canonical wire JSON representation.
 pub fn[T] Schema::encode(self : Schema[T], value : T) -> Json {
   (self.encode_value)(value)
 }
 
 ///|
+/// Encode `value` into trace-safe JSON with every `secret` field replaced by `"[REDACTED]"`.
 pub fn[T] Schema::redact(self : Schema[T], value : T) -> Json {
   (self.redact_value)(value)
 }
@@ -42,6 +46,7 @@ pub fn[T] Schema::is_object(self : Schema[T]) -> Bool {
 }
 
 ///|
+/// Recursively inspect a JSON Schema node for any `"writeOnly": true` marker.
 pub fn json_contains_write_only(node : Json) -> Bool {
   match node {
     Object(m) => {
@@ -287,6 +292,7 @@ fn merge_schema_meta(
 }
 
 ///|
+/// Attach or override the JSON Schema `"description"` metadata for this schema.
 pub fn[T] Schema::describe(self : Schema[T], description : String) -> Schema[T] {
   {
     ..self,
@@ -300,6 +306,8 @@ pub fn[T] Schema::describe(self : Schema[T], description : String) -> Schema[T] 
 }
 
 ///|
+/// Mark this schema as secret: sets `"writeOnly": true`, strips nested `"default"`
+/// metadata to prevent accidental leakage, and redacts values to `"[REDACTED]"`.
 pub fn[T] Schema::secret(self : Schema[T]) -> Schema[T] {
   {
     ..self,
@@ -314,6 +322,8 @@ pub fn[T] Schema::secret(self : Schema[T]) -> Schema[T] {
 }
 
 ///|
+/// Attach a post-decode predicate that rejects decoded values failing `pred`
+/// with a `FieldError` carrying `code` and `message` at the current pointer.
 pub fn[T] Schema::refine(
   self : Schema[T],
   code~ : String,

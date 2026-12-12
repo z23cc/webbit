@@ -20,6 +20,7 @@ pub struct ServerInfo {
 }
 
 ///|
+/// Construct a `ServerInfo` payload reported in MCP `initialize` responses.
 pub fn ServerInfo::new(
   name~ : String = "webbit-mcp",
   version~ : String = "0.1.0",
@@ -121,6 +122,7 @@ pub(all) enum JsonRpcId {
 }
 
 ///|
+/// Serialize a `JsonRpcId` back to JSON, preserving exact 64-bit integer repr.
 pub fn JsonRpcId::to_json(self : JsonRpcId) -> Json {
   match self {
     Str(s) => Json::string(s)
@@ -146,6 +148,7 @@ pub struct McpServer[Env] {
 }
 
 ///|
+/// Create a Sans-IO `McpServer[Env]` wrapping `app` with optional `McpConfig`.
 pub fn[Env] McpServer::new(
   app : @core.App[Env],
   config~ : McpConfig = McpConfig::new(),

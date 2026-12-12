@@ -9,6 +9,8 @@ fn base_type_map(ty : String, desc : String?) -> Map[String, Json] {
 }
 
 ///|
+/// Bidirectional UTF-8 string schema with optional Unicode char-length bounds
+/// and leading/trailing whitespace trimming (`trim=true`).
 pub fn string(
   min_len? : Int32,
   max_len? : Int32,
@@ -58,6 +60,8 @@ pub fn string(
 }
 
 ///|
+/// Bidirectional exact signed 32-bit integer schema rejecting fractional,
+/// non-finite, or out-of-range JSON numbers.
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32] {
   let obj = base_type_map("integer", desc)
   if min is Some(n) {
@@ -99,6 +103,7 @@ pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32] {
 }
 
 ///|
+/// Bidirectional finite IEEE-754 double schema with optional inclusive bounds.
 pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
   let obj = base_type_map("number", desc)
   if min is Some(n) {
@@ -134,6 +139,7 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
 }
 
 ///|
+/// Bidirectional JSON boolean schema.
 pub fn boolean(desc? : String) -> Schema[Bool] {
   let obj = base_type_map("boolean", desc)
   {
@@ -228,6 +234,8 @@ pub fn[T] nullable(inner : Schema[T], desc? : String) -> Schema[T?] {
 }
 
 ///|
+/// Bidirectional homogeneous JSON array schema with optional item count bounds
+/// and indexed RFC 6901 error pointers (`/field/0`, ...).
 pub fn[T] array(
   item : Schema[T],
   min_items? : Int32,

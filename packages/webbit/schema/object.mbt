@@ -28,6 +28,8 @@ pub struct ObjectBuilder[S] {
 }
 
 ///|
+/// Declare a required object property backed by `schema` and getter `get`.
+/// Set `secret=true` to mark `"writeOnly": true` and redact values in traces.
 pub fn[S, A] ObjectBuilder::req(
   self : ObjectBuilder[S],
   name : String,
@@ -204,11 +206,14 @@ pub fn[S, A] ObjectBuilder::opt(
 }
 
 ///|
+/// Single-pass reader passed to an `object(...)` constructor closure to fetch
+/// each field's cached decoded value via `r.get(key)`.
 pub struct ObjectReader {
   priv base_ptr : String
 }
 
 ///|
+/// Error raised by `ObjectReader::get` when a required field failed decoding.
 pub(all) suberror ReaderError {
   FieldDecodeFailed(Array[FieldError])
 }

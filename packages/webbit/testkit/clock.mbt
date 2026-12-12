@@ -5,11 +5,13 @@ pub struct VirtualClock {
 }
 
 ///|
+/// Create a `VirtualClock` initialized at `start_ms` (default `1_000L`).
 pub fn VirtualClock::new(start_ms~ : Int64 = 1_000L) -> VirtualClock {
   { current_ms: start_ms, }
 }
 
 ///|
+/// Return the current virtual timestamp in milliseconds.
 pub fn VirtualClock::now(self : VirtualClock) -> Int64 {
   self.current_ms
 }

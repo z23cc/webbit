@@ -18,6 +18,8 @@ pub struct Identity {
 }
 
 ///|
+/// Construct an `Identity` with `subject`, optional `tenant` (default `"default"`),
+/// and granted `scopes`.
 pub fn Identity::new(
   subject~ : String,
   tenant~ : String = "default",
@@ -68,6 +70,7 @@ pub struct AuthInput {
 }
 
 ///|
+/// Build an `AuthInput` normalizing header names to lowercase for lookup.
 pub fn AuthInput::new(
   verb : @spec.HttpMethod,
   path : String,
@@ -78,6 +81,7 @@ pub fn AuthInput::new(
 }
 
 ///|
+/// Return the first header value matching `name` (case-insensitive).
 pub fn AuthInput::header(self : AuthInput, name : String) -> String? {
   let key = name.to_lower()
   for pair in self.headers {
@@ -89,6 +93,7 @@ pub fn AuthInput::header(self : AuthInput, name : String) -> String? {
 }
 
 ///|
+/// Return all header values matching `name` (case-insensitive) in wire order.
 pub fn AuthInput::headers_all(self : AuthInput, name : String) -> Array[String] {
   let key = name.to_lower()
   let out : Array[String] = []
@@ -118,6 +123,7 @@ pub struct Principal {
 }
 
 ///|
+/// Construct a `Principal` authenticated via a non-ambient `Bearer` token.
 pub fn Principal::from_bearer(identity : Identity) -> Principal {
   {
     subject: identity.subject,
@@ -128,6 +134,7 @@ pub fn Principal::from_bearer(identity : Identity) -> Principal {
 }
 
 ///|
+/// Construct a `Principal` authenticated via a session cookie AFTER CSRF verification.
 pub fn Principal::from_cookie_csrf_verified(identity : Identity) -> Principal {
   {
     subject: identity.subject,
@@ -138,6 +145,7 @@ pub fn Principal::from_cookie_csrf_verified(identity : Identity) -> Principal {
 }
 
 ///|
+/// Construct a `Principal` representing the local STDIO MCP launcher identity.
 pub fn Principal::from_stdio_launcher(
   subject~ : String,
   tenant~ : String = "default",

@@ -10,6 +10,7 @@ pub struct RawRouteDecl {
 }
 
 ///|
+/// Construct a `RawRouteDecl` declaring a non-Op HTTP route for `App::verify`.
 pub fn RawRouteDecl::new(
   verb : @spec.HttpMethod,
   path : String,
@@ -29,11 +30,13 @@ pub struct App[Env] {
 }
 
 ///|
+/// Create an empty `App[Env]` registry.
 pub fn[Env] App::new() -> App[Env] {
   { ops: [], ops_by_name: Map([]), ops_by_mcp: Map([]), raw_routes: [], }
 }
 
 ///|
+/// Register a type-erased operation constructed via `bind(spec, policy, handler)`.
 pub fn[Env] App::add(self : App[Env], op : Op[Env]) -> Unit {
   self.ops.push(op)
   if !self.ops_by_name.contains(op.meta.name) {
@@ -48,6 +51,8 @@ pub fn[Env] App::add(self : App[Env], op : Op[Env]) -> Unit {
 }
 
 ///|
+/// Record a `RawRouteDecl` so `App::verify` checks path collisions and non-empty
+/// escape-hatch reasons against registered operations.
 pub fn[Env] App::register_raw_decl(
   self : App[Env],
   decl : RawRouteDecl,
@@ -138,6 +143,7 @@ fn is_reserved_path(path : String) -> Bool {
 }
 
 ///|
+/// Return `true` when `name` is a valid 1..64-char ASCII `[A-Za-z0-9_-]` MCP/WebMCP tool name.
 pub fn is_wire_safe_tool_name(name : String) -> Bool {
   if name.length() == 0 || name.length() > 64 {
     return false

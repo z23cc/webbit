@@ -484,6 +484,7 @@ extern "js" fn js_attach_form_submit(
 pub struct BrowserModelContextHost {}
 
 ///|
+/// Create a `BrowserModelContextHost` bound to the current browser document.
 pub fn BrowserModelContextHost::new() -> BrowserModelContextHost {
   BrowserModelContextHost::{ }
 }
@@ -546,6 +547,7 @@ pub impl ModelContextHost for BrowserModelContextHost with fn register(
 pub struct BrowserFetchHost {}
 
 ///|
+/// Create a strict same-origin `BrowserFetchHost` backed by browser `fetch()`.
 pub fn BrowserFetchHost::new() -> BrowserFetchHost {
   BrowserFetchHost::{ }
 }
