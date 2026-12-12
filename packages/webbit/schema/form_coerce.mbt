@@ -329,17 +329,45 @@ fn form_text_control_loses(raw : String) -> Bool {
 }
 
 ///|
+/// A number input clears invalid or non-finite text before FormData sees it.
+/// The empty string is a valid blank control, including an array placeholder.
+pub fn form_number_control_accepts(raw : String) -> Bool {
+  if raw == "" {
+    return true
+  }
+  guard raw =~ re"^-?([0-9]+([.][0-9]+)?|[.][0-9]+)([eE][+\-]?[0-9]+)?$" else {
+    return false
+  }
+  try @string.parse_double(raw) catch {
+    _ => false
+  } noraise {
+    n => !n.is_inf() && !n.is_nan()
+  }
+}
+
+///|
 /// The pairs that the controls rendered for `rows` submit, or the pointer of the
 /// first row its control cannot hold. Array `rows` include their placeholder row.
 fn form_control_pairs(
   key : String,
   prop_schema : Json?,
   rows : Array[String],
+  draft~ : Bool = false,
 ) -> Result[Array[(String, String)], FieldError] {
   let ptr = join_pointer("", key)
-  let is_array = form_array_item_schema(prop_schema) is Some(_)
+  let item = form_array_item_schema(prop_schema)
+  let is_array = item is Some(_)
+  let numeric = match (if is_array { item } else { prop_schema }) {
+    Some(s) =>
+      match unwrap_nullable_schema(s) {
+        { "type": String("integer" | "number"), .. } => true
+        _ => false
+      }
+    None => false
+  }
   for idx, raw in rows {
-    if form_text_control_loses(raw) {
+    if form_text_control_loses(raw) ||
+      (!draft && numeric && !form_number_control_accepts(raw)) {
       let at = if is_array { join_pointer(ptr, idx.to_string()) } else { ptr }
       return Err(form_prefill_fault(at))
     }
@@ -393,13 +421,15 @@ fn form_business_rows(
   key : String,
   prop_schema : Json,
   explicit : Array[String]?,
+  recode : (Json) -> Json?,
 ) -> Result[Array[String]?, FieldError] {
   let ptr = join_pointer("", key)
   let default_val = form_prop_default(prop_schema)
   let is_array = form_array_item_schema(Some(prop_schema)) is Some(_)
   // The value the caller means, and the rows that display it.
   let (expected, shown) : (Json, Array[String]) = match explicit {
-    Some(rows) =>
+    // Zero scalar rows mean missing. A supplied empty array is a real value.
+    Some(rows) if is_array || !rows.is_empty() =>
       match form_array_item_schema(Some(prop_schema)) {
         Some(item_schema) => {
           let items : Array[Json] = []
@@ -417,9 +447,6 @@ fn form_business_rows(
           (Json::array(items), rows)
         }
         None => {
-          if rows.is_empty() {
-            return Ok(None)
-          }
           if rows.length() > 1 {
             return Err(form_prefill_fault(ptr))
           }
@@ -429,7 +456,7 @@ fn form_business_rows(
           }
         }
       }
-    None =>
+    _ =>
       match default_val {
         None | Some(Null) => return Ok(None)
         Some(Array(items)) => {
@@ -452,6 +479,9 @@ fn form_business_rows(
           }
       }
   }
+  if is_array && shown.search_by(s => s == "") is Some(idx) {
+    return Err(form_prefill_fault(join_pointer(ptr, idx.to_string())))
+  }
   let display = if is_array { [..shown, ""] } else { shown }
   let pairs = match form_control_pairs(key, Some(prop_schema), display) {
     Ok(p) => p
@@ -466,7 +496,10 @@ fn form_business_rows(
     Some(v) => Some(v)
     None => default_val
   }
-  match effective {
+  // A rejected value cannot silently commit. Keep it editable, but check
+  // the canonical wire value of every field the decoder would accept.
+  let canonical = effective.map(v => recode(v).unwrap_or(v))
+  match canonical {
     Some(actual) if form_json_same(expected, actual) => Ok(Some(display))
     Some(Array(actual)) if expected is Array(wanted) && submitted is Some(_) => {
       let mut idx = 0
@@ -496,14 +529,18 @@ fn form_business_rows(
 ///
 /// Arrays get a blank row unless the draft already ends in one. Secret
 /// fields and `skip` keys (route path parameters) never echo a value.
-pub fn form_prefill_rows(
-  input_schema : Json,
+pub fn[T] form_prefill_rows(
+  input : Schema[T],
   values : Map[String, Array[String]],
   draft~ : Bool = false,
   skip~ : Set[String] = Set([]),
 ) -> Result[Map[String, Array[String]], FieldError] {
   let out : Map[String, Array[String]] = Map([])
-  guard input_schema is Object(m) && m.get("properties") is Some(Object(props)) else {
+  let declaration = input.declaration.force()
+  let input_schema = declaration.json
+  guard input_schema is Object(m) &&
+    m.get("properties") is Some(Object(props)) &&
+    declaration.recode_fields is Some(codecs) else {
     return Ok(out)
   }
   for key, prop_schema in props {
@@ -521,13 +558,19 @@ pub fn form_prefill_rows(
       if is_array && (rows.is_empty() || rows[rows.length() - 1] != "") {
         rows.push("")
       }
-      if form_control_pairs(key, Some(prop_schema), rows) is Err(e) {
+      if form_control_pairs(key, Some(prop_schema), rows, draft=true) is Err(e) {
         return Err(e)
       }
       out[key] = rows
     } else {
       match
-        form_business_rows(input_schema, key, prop_schema, values.get(key)) {
+        form_business_rows(
+          input_schema,
+          key,
+          prop_schema,
+          values.get(key),
+          codecs[key],
+        ) {
         Ok(Some(rows)) => out[key] = rows
         Ok(None) => out[key] = blank
         Err(e) => return Err(e)
@@ -583,7 +626,7 @@ pub fn[T : Eq] Schema::roundtrips_via_form(
       Ok(control_pairs) => pairs.append(control_pairs)
       Err(e) =>
         return Err(
-          "field '\{e.pointer}' cannot be shown unchanged in its form control (CR, LF, or NUL)",
+          "field '\{e.pointer}' cannot be shown unchanged in its form control",
         )
     }
   }

@@ -26,7 +26,9 @@ pub fn[T : Eq + @json.ToJson + @json.FromJson] enum_str(Array[(String, T)], desc
 
 pub fn escape_pointer_token(String) -> String
 
-pub fn form_prefill_rows(@json.Json, Map[String, Array[String]], draft? : Bool, skip? : @set.Set[String]) -> Result[Map[String, Array[String]], FieldError]
+pub fn form_number_control_accepts(String) -> Bool
+
+pub fn[T] form_prefill_rows(Schema[T], Map[String, Array[String]], draft? : Bool, skip? : @set.Set[String]) -> Result[Map[String, Array[String]], FieldError]
 
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32]
 

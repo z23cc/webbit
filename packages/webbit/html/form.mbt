@@ -169,6 +169,23 @@ fn push_field_error(
 }
 
 ///|
+fn form_input_type(
+  ty : String,
+  secret : Bool,
+  draft : Bool,
+  value : String,
+) -> String {
+  if secret {
+    "password"
+  } else if (ty == "integer" || ty == "number") &&
+    (!draft || @schema.form_number_control_accepts(value)) {
+    "number"
+  } else {
+    "text"
+  }
+}
+
+///|
 /// Render an accessible, XSS-safe, progressively-enhanced HTML `<form>` directly
 /// from an `OpSpec[I, O, E]`.
 ///
@@ -386,7 +403,7 @@ pub fn[I, O, E] render_op_form(
     rendered_props.insert(prop_name)
   }
   let prefill = match
-    @schema.form_prefill_rows(input_schema, values, draft~, skip=path_params) {
+    @schema.form_prefill_rows(spec.input, values, draft~, skip=path_params) {
     Ok(rows) => rows
     Err(fe) =>
       return Err(
@@ -522,15 +539,9 @@ pub fn[I, O, E] render_op_form(
         Object(im) => schema_json_string(im, "type").unwrap_or("string")
         _ => "string"
       }
-      let input_type = if write_only {
-        "password"
-      } else if item_ty == "integer" || item_ty == "number" {
-        "number"
-      } else {
-        "text"
-      }
       let fs_children : Array[Html] = [el("legend", children=[text(prop_name)])]
       let render_item_input = fn(idx : Int32, val : String) -> Html {
+        let input_type = form_input_type(item_ty, write_only, draft, val)
         let attrs : Array[(String, String)] = [
           ("type", input_type),
           ("id", "\{safe_prefix}item-\{idx}-\{encoded_prop}"),
@@ -541,7 +552,7 @@ pub fn[I, O, E] render_op_form(
         } else {
           attrs.push(("value", val))
         }
-        if !write_only {
+        if input_type == "number" {
           if item_ty == "integer" {
             attrs.push(("step", "1"))
           } else if item_ty == "number" {
@@ -659,20 +670,14 @@ pub fn[I, O, E] render_op_form(
               el("select", attrs=control_attrs, children=options),
             )
           } else {
-            let input_type = if write_only {
-              "password"
-            } else if ty == "integer" || ty == "number" {
-              "number"
-            } else {
-              "text"
-            }
+            let input_type = form_input_type(ty, write_only, draft, single_val)
             control_attrs.push(("type", input_type))
             if write_only {
               control_attrs.push(("autocomplete", "off"))
             } else if single_val != "" {
               control_attrs.push(("value", single_val))
             }
-            if !write_only {
+            if input_type == "number" {
               if ty == "integer" {
                 control_attrs.push(("step", "1"))
               } else if ty == "number" {

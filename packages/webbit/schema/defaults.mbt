@@ -38,6 +38,9 @@ fn[S] object_defaults(fields : Array[RegisteredField[S]]) -> ((Json) -> Json)? {
 priv struct Declaration {
   json : Json
   errors : Array[(String, String)]
+  // A partially filled form cannot decode the entire object. Keep its field
+  // codecs with the declaration so transformations such as trim are visible.
+  recode_fields : Map[String, (Json) -> Json?]?
 }
 
 ///|
@@ -74,7 +77,11 @@ fn[T] Schema::declare_field(
         }
     }
   }
-  { json: merge_schema_meta(child.json, desc, false, published), errors, }
+  {
+    ..child,
+    json: merge_schema_meta(child.json, desc, false, published),
+    errors,
+  }
 }
 
 ///|

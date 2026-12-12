@@ -24,12 +24,13 @@ fn prefill_input_schema(
 
 ///|
 test "F2 schema business prefill rejects empty values lost on submit" {
-  let schema = prefill_input_schema(["open"]).json_schema()
+  let schema = prefill_input_schema(["open"])
   let cases : Array[(String, Array[String], String)] = [
     ("note", [""], "/note"),
     ("label", [""], "/label"),
     ("tags", [], "/tags"),
     ("tags", ["a", ""], "/tags/1"),
+    ("tags", [""], "/tags/0"),
   ]
   for entry in cases {
     let (key, rows, pointer) = entry
@@ -42,10 +43,13 @@ test "F2 schema business prefill rejects empty values lost on submit" {
 
 ///|
 test "F2 schema business prefill uses defaults and checks array default controls" {
-  let schema = prefill_input_schema(["open", "review"]).json_schema()
+  let schema = prefill_input_schema(["open", "review"])
   let business = @schema.form_prefill_rows(schema, Map([])).unwrap()
   assert_eq(business.get("label"), Some(["N/A"]))
   assert_eq(business.get("tags"), Some(["open", "review", ""]))
+
+  let no_scalar_row = @schema.form_prefill_rows(schema, Map([("label", [])])).unwrap()
+  assert_eq(no_scalar_row, business)
 
   let explicit = @schema.form_prefill_rows(
     schema,
@@ -54,7 +58,7 @@ test "F2 schema business prefill uses defaults and checks array default controls
   assert_eq(explicit.get("label"), Some(["explicit"]))
   assert_eq(explicit.get("tags"), Some(["ready", ""]))
 
-  let bad_default = prefill_input_schema(["East\nWing"]).json_schema()
+  let bad_default = prefill_input_schema(["East\nWing"])
   guard @schema.form_prefill_rows(bad_default, Map([])) is Err(f) else {
     fail("expected the first default array item to be rejected")
   }
@@ -63,7 +67,7 @@ test "F2 schema business prefill uses defaults and checks array default controls
 
 ///|
 test "F2 schema draft keeps raw rows and leaves defaults absent" {
-  let schema = prefill_input_schema(["open"]).json_schema()
+  let schema = prefill_input_schema(["open"])
   let cases : Array[(Array[String], Array[String])] = [
     ([], [""]),
     (["a", ""], ["a", ""]),
@@ -85,12 +89,14 @@ test "F2 schema draft keeps raw rows and leaves defaults absent" {
 
 ///|
 test "F2 select values must survive the form transport" {
-  let doc : Json = {
-    "type": "object",
-    "properties": {
-      "region": { "type": "string", "enum": ["East\nWing", "East"] },
-    },
-  }
+  let doc : @schema.Schema[String] = @schema.object(b => {
+    let region = b.req(
+      "region",
+      @schema.enum_str([("East\nWing", "a"), ("East", "b")]),
+      s => s,
+    )
+    r => r.get(region)
+  })
   for draft in [true, false] {
     guard @schema.form_prefill_rows(
         doc,

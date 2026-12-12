@@ -156,6 +156,14 @@ async test "F2 workbench keeps the GET filter form with a trailing blank draft t
   )
   assert_eq(response.status, 200)
   let html = response.body_text().unwrap()
+  assert_true(
+    html
+    .split("<input ")
+    .any(row => {
+      let attrs = row.split(">").next().unwrap()
+      attrs.contains("name=\"limit\"") && attrs.contains("value=\"20\"")
+    }),
+  )
   assert_true(html.contains("toolname=\"issues_list\""))
   assert_true(
     html.contains("id=\"filter-item-0-tags\" name=\"tags\" value=\"x\""),

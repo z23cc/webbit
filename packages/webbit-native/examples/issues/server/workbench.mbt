@@ -215,7 +215,7 @@ fn render_workbench_page(
       rename_children.push(
         @wb.el("p", attrs=[("class", "webbit-replace-note")], children=[
           @wb.text(
-            "The stored title has line breaks or characters a single-line field cannot show. Type a replacement title, or abandon to keep it unchanged.",
+            "This form cannot save the stored title unchanged. Type a replacement title, or abandon to keep it unchanged.",
           ),
         ]),
       )
@@ -281,6 +281,7 @@ async fn load_authorized_issues(
   svc : IssueService,
   principal : @wb.Principal?,
   deps : @wb.RuntimeDeps,
+  focus_id? : String,
 ) -> Array[@api.IssueView] {
   match
     app.call(
@@ -290,7 +291,16 @@ async fn load_authorized_issues(
       principal?,
       deps~,
     ) {
-    Ok(out) => out.items
+    Ok(out) =>
+      // A filtered selection can be beyond the first unfiltered page. Only
+      // look it up after the app has granted this principal issue-list access.
+      if focus_id is Some(id) &&
+        !out.items.iter().any(item => item.id == id) &&
+        svc.issues.get(id) is Some(item) {
+        [..out.items, item]
+      } else {
+        out.items
+      }
     Err(_) => []
   }
 }
@@ -303,7 +313,7 @@ async fn load_authorized_issues(
 ///
 /// Authorization & privacy invariants:
 /// - Anonymous `GET /` serves only a public sign-in shell (zero private issues exposed).
-/// - Authenticated issue lists are populated EXCLUSIVELY via authorized `app.call(list_issues_spec)`.
+/// - The issue list and any off-page replacement target require a successful `app.call(list_issues_spec)`.
 /// - Invalid filter query parameters return `422 text/html` preserving submitted values.
 /// - CSRF tokens are opaque session-associated strings, never embedding raw `Cookie` headers.
 pub fn register_issues_workbench(
@@ -384,6 +394,10 @@ pub fn register_issues_workbench(
                 deps~,
               ) {
               Ok(out) => {
+                // Show the applied limit even when a link omitted the field.
+                if !filter_values.contains("limit") {
+                  filter_values["limit"] = [filter_input.limit.to_string()]
+                }
                 let html = render_workbench_page(
                   out.items,
                   csrf_opt,
@@ -482,7 +496,13 @@ pub fn register_issues_workbench(
         let csrf_opt = workbench_csrf_for(req)
         let values = @wb.form_pairs_to_values(pairs)
         let render_err = async fn(f : @wb.Fault) -> @wb.HttpResponse {
-          let visible = load_authorized_issues(app, svc, principal, deps)
+          let visible = load_authorized_issues(
+            app,
+            svc,
+            principal,
+            deps,
+            focus_id=id,
+          )
           let html = render_workbench_page(
             visible,
             csrf_opt,

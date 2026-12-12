@@ -10,6 +10,7 @@ priv struct RegisteredField[S] {
   name : String
   required : Bool
   field_declaration : () -> Declaration
+  recode : (Json) -> Json?
   snapshot : Json?
   fill_defaults : ((Json) -> Json)?
   write_encode : (S, Map[String, Json]) -> Unit
@@ -82,6 +83,7 @@ fn[S, A] ObjectBuilder::required_field(
         field_declaration: () => effective.declare_field(desc, snapshot),
         snapshot,
         fill_defaults: effective.fill_defaults,
+        recode: raw => effective.recode(raw),
         write_encode: fn(parent, out) {
           out[name] = (effective.encode_value)(get(parent))
         },
@@ -139,6 +141,7 @@ pub fn[S, A] ObjectBuilder::opt(
         field_declaration: () => effective.declare_field(desc, None),
         snapshot: None,
         fill_defaults: effective.fill_defaults,
+        recode: raw => effective.recode(raw),
         write_encode: fn(parent, out) {
           if get(parent) is Some(v) {
             out[name] = (effective.encode_value)(v)
@@ -250,6 +253,14 @@ fn check_unknown_keys(
 }
 
 ///|
+fn[A] Schema::recode(self : Schema[A], raw : Json) -> Json? {
+  match self.decode(raw) {
+    Ok(value) => Some(self.encode(value))
+    Err(_) => None
+  }
+}
+
+///|
 /// Canonical bidirectional object schema constructor for any field count.
 pub fn[S] object(
   spec : (ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError,
@@ -261,14 +272,20 @@ pub fn[S] object(
   {
     declaration: Lazy(() => {
       let errors : Array[(String, String)] = []
+      let codecs = Map([])
       let entries = collected.map(f => {
+        codecs[f.name] = f.recode
         let field = (f.field_declaration)()
         for err in field.errors {
           errors.push((join_pointer("", f.name) + err.0, err.1))
         }
         (f.name, f.required, field.json)
       })
-      { json: build_object_json_schema(entries, strict, desc), errors, }
+      {
+        json: build_object_json_schema(entries, strict, desc),
+        errors,
+        recode_fields: Some(codecs),
+      }
     }),
     fill_defaults: object_defaults(collected),
     decode_at: fn(raw, pointer) {

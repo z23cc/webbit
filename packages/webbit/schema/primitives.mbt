@@ -1,4 +1,9 @@
 ///|
+fn primitive_declaration(obj : Map[String, Json]) -> Lazy[Declaration] {
+  Lazy::ready({ json: Json::object(obj), errors: [], recode_fields: None, })
+}
+
+///|
 fn base_type_map(ty : String, desc : String?) -> Map[String, Json] {
   let obj : Map[String, Json] = Map([])
   obj["type"] = Json::string(ty)
@@ -25,7 +30,7 @@ pub fn string(
     obj["maxLength"] = Json::number(n.to_double())
   }
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is String(s) else {
@@ -72,7 +77,7 @@ pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32] {
     obj["maximum"] = Json::number(n.to_double())
   }
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Number(n, ..) else {
@@ -115,7 +120,7 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
     obj["maximum"] = Json::number(n)
   }
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Number(n, ..) else {
@@ -146,7 +151,7 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
 pub fn boolean(desc? : String) -> Schema[Bool] {
   let obj = base_type_map("boolean", desc)
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       match raw {
@@ -193,7 +198,7 @@ pub fn[T : Eq + ToJson + @json.FromJson] enum_str(
     Json::object(Map([]))
   }
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is String(s) else {
@@ -417,7 +422,7 @@ pub fn empty_object(desc? : String) -> Schema[Unit] {
   obj["properties"] = Json::empty_object()
   obj["additionalProperties"] = Json::boolean(false)
   {
-    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    declaration: primitive_declaration(obj),
     fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Object(m) else {
