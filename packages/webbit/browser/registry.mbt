@@ -4,7 +4,7 @@
 pub struct ToolDescriptor {
   name : String
   description : String
-  input_schema : Json
+  input_schema : @json.Json
   read_only : Bool
   idempotent : Bool
   destructive : Bool
@@ -134,58 +134,6 @@ pub fn WebMcpRegistry::active_tool_names(
     out.push(name)
   }
   out
-}
-
-///|
-/// Reserve a declarative `<form toolname="...">` name in this document so
-/// imperative registrations cannot collide with it.
-pub fn WebMcpRegistry::reserve_declarative_name(
-  self : WebMcpRegistry,
-  name : String,
-) -> Result[Unit, String] {
-  if !@core.is_wire_safe_tool_name(name) {
-    return Err("declarative WebMCP tool name '\{name}' is not wire-safe")
-  }
-  if self.active_names.contains(name) || self.declared_form_names.contains(name) {
-    return Err(
-      "duplicate WebMCP tool name '\{name}' in document (already registered)",
-    )
-  }
-  self.declared_form_names.insert(name)
-  Ok(())
-}
-
-///|
-pub fn WebMcpRegistry::release_declarative_name(
-  self : WebMcpRegistry,
-  name : String,
-) -> Unit {
-  self.declared_form_names.remove(name)
-}
-
-///|
-/// Track an attached declarative form handle inside this registry so
-/// `dispose_all()` removes its listener, clears its DOM tool exposure, and
-/// releases its reserved name cleanly on logout / tenant switch.
-pub fn WebMcpRegistry::track_declarative_handle(
-  self : WebMcpRegistry,
-  reserved_name : String?,
-  cleanup : () -> Unit,
-) -> ToolHandle {
-  let reg_id = self.next_reg_id
-  self.next_reg_id += 1
-  let handle : ToolHandle = {
-    disposed: { val: false, },
-    dispose_fn: fn() {
-      self.handles.remove(reg_id)
-      if reserved_name is Some(n) {
-        self.declared_form_names.remove(n)
-      }
-      cleanup()
-    },
-  }
-  self.handles[reg_id] = handle
-  handle
 }
 
 ///|
@@ -571,17 +519,6 @@ pub fn parse_fault_json(status : Int32, raw_opt : Json?) -> @spec.Fault {
         message="HTTP \{status} transient server error",
       )
     Internal => @spec.Fault::internal("HTTP \{status} internal server error")
-  }
-}
-
-///|
-/// Parse a UTF-8 JSON string into `Json?` without raising (shared helper for
-/// JS FFI bridges and pure tests).
-pub fn parse_json_opt(raw : String) -> Json? {
-  try @json.parse(raw) catch {
-    _ => None
-  } noraise {
-    v => Some(v)
   }
 }
 

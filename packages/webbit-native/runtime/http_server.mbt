@@ -77,21 +77,11 @@ fn hex_nibble(b : Byte) -> Int32? {
 
 ///|
 fn encode_hex_int(n : Int32) -> String {
-  if n == 0 {
-    return "0"
+  if n <= 0 {
+    "0"
+  } else {
+    n.to_string(radix=16)
   }
-  let digits = "0123456789abcdef".to_array()
-  let rev : Array[Char] = []
-  let mut v = n
-  while v > 0 {
-    rev.push(digits[v & 0xF])
-    v = v >> 4
-  }
-  let buf = StringBuilder()
-  for i = rev.length() - 1; i >= 0; i = i - 1 {
-    buf.write_char(rev[i])
-  }
-  buf.to_string()
 }
 
 ///|

@@ -356,4 +356,15 @@ test "js target: same-origin mode fetch, FormData _csrf lift, DOM field error cr
   assert_eq(reg_errs.length(), 1)
   assert_true(reg_errs[0].contains("NotAllowedError"))
   js_mock_set_deny_mode("none")
+
+  // Declarative name reservation + tracked handle cleanup via dispose_all.
+  let mut decl_cleaned = false
+  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
+  let decl_handle = registry.track_declarative_handle(Some("decl_form"), fn() {
+    decl_cleaned = true
+  })
+  registry.dispose_all()
+  assert_true(decl_handle.is_disposed())
+  assert_true(decl_cleaned)
+  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
 }

@@ -147,7 +147,7 @@ pub(all) enum McpAuthOutcome {
 /// Configuration for `Router[Env]` including single ownership of `RuntimeDeps`,
 /// trusted browser origins for Cookie CSRF, discovery mounts, and optional `/mcp`.
 pub struct RouterConfig[Env] {
-  trusted_origins : Array[String]
+  priv trusted_origins : Array[String]
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
@@ -160,6 +160,7 @@ pub struct RouterConfig[Env] {
 }
 
 ///|
+/// Build a `RouterConfig[Env]` with defensive copying of `trusted_origins`.
 pub fn[Env] RouterConfig::new(
   trusted_origins~ : Array[String] = [],
   discovery~ : DiscoveryConfig = DiscoveryConfig::new(),
@@ -172,7 +173,21 @@ pub fn[Env] RouterConfig::new(
     HttpRequest,
   ) -> HttpResponse,
 ) -> RouterConfig[Env] {
-  { trusted_origins, discovery, deps, mount_discovery, mcp_handler, }
+  {
+    trusted_origins: trusted_origins.copy(),
+    discovery,
+    deps,
+    mount_discovery,
+    mcp_handler,
+  }
+}
+
+///|
+/// Return a defensive copy of the configured trusted browser origins.
+pub fn[Env] RouterConfig::trusted_origins(
+  self : RouterConfig[Env],
+) -> Array[String] {
+  self.trusted_origins.copy()
 }
 
 ///|

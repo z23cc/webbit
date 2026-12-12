@@ -1,4 +1,164 @@
 ///|
+#derive(Debug, Eq)
+struct RenameIssueInput {
+  id : String
+  title : String
+  audit_token : String?
+}
+
+///|
+#derive(Debug, Eq)
+struct IssueView {
+  id : String
+  title : String
+  revision : Int32
+}
+
+///|
+#derive(Debug, Eq)
+struct PingOutput {
+  status : String
+}
+
+///|
+#derive(Debug, Eq)
+suberror RenameIssueError {
+  TitleTaken(title~ : String)
+  NotFound(id~ : String)
+}
+
+///|
+impl @wb.IntoFault for RenameIssueError with fn fault(self) {
+  match self {
+    TitleTaken(title~) =>
+      @wb.Fault::conflict(
+        code="title_taken",
+        message="title '\{title}' is already used by another issue",
+        pointer="/title",
+        retryable=false,
+        hint="Choose another title or inspect existing titles via issues_list.",
+        suggested_ops=["issues_list"],
+      )
+    NotFound(id~) =>
+      @wb.Fault::not_found(
+        code="issue_not_found",
+        message="issue '\{id}' was not found",
+        pointer="/id",
+        hint="Verify the issue id via issues_list.",
+        suggested_ops=["issues_list"],
+      )
+  }
+}
+
+///|
+fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
+  @wb.object(desc="Rename an existing issue", b => {
+    let id = b.req(
+      "id",
+      @wb.string(min_len=1, trim=true),
+      s => s.id,
+      desc="Target issue identifier",
+    )
+    let title = b.req(
+      "title",
+      @wb.string(min_len=3, max_len=120, trim=true),
+      s => s.title,
+      desc="Replacement issue title",
+    )
+    let audit_token = b.opt(
+      "audit_token",
+      @wb.string(min_len=4),
+      s => s.audit_token,
+      desc="Optional sensitive audit token",
+      secret=true,
+    )
+    r => {
+      id: r.get(id),
+      title: r.get(title),
+      audit_token: r.get(audit_token),
+    }
+  })
+}
+
+///|
+fn issue_view_schema() -> @wb.Schema[IssueView] {
+  @wb.object(desc="Issue snapshot", b => {
+    let id = b.req("id", @wb.string(min_len=1), s => s.id)
+    let title = b.req("title", @wb.string(min_len=1), s => s.title)
+    let revision = b.req("revision", @wb.int(min=1), s => s.revision)
+    r => { id: r.get(id), title: r.get(title), revision: r.get(revision), }
+  })
+}
+
+///|
+fn ping_output_schema() -> @wb.Schema[PingOutput] {
+  @wb.object(desc="Service liveness response", b => {
+    let status = b.req("status", @wb.string(min_len=1), s => s.status)
+    r => { status: r.get(status), }
+  })
+}
+
+///|
+fn rename_issue_spec() -> @wb.OpSpec[
+  RenameIssueInput,
+  IssueView,
+  RenameIssueError,
+] {
+  @wb.OpSpec::new(
+    name="issues_rename",
+    toolset="issues",
+    summary="Rename an existing issue owned by the caller's tenant",
+    effect=Mutating,
+    idempotent=false,
+    input=rename_issue_input_schema(),
+    output=issue_view_schema(),
+    http=@wb.HttpBind::new(Patch, "/issues/{id}"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[
+      { id: "ISS-1", title: "Fix validation pointer", audit_token: None, },
+    ],
+    output_samples=[
+      { id: "ISS-1", title: "Fix validation pointer", revision: 2, },
+    ],
+    error_samples=[TitleTaken(title="Existing"), NotFound(id="ISS-999")],
+  )
+}
+
+///|
+fn list_issues_spec() -> @wb.OpSpec[Unit, IssueView, RenameIssueError] {
+  @wb.OpSpec::new(
+    name="issues_list",
+    toolset="issues",
+    summary="List visible issues for the caller's tenant",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=issue_view_schema(),
+    http=@wb.HttpBind::new(Get, "/issues"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[()],
+    output_samples=[{ id: "ISS-1", title: "Initial title", revision: 1, }],
+  )
+}
+
+///|
+fn ping_spec() -> @wb.OpSpec[Unit, PingOutput, RenameIssueError] {
+  @wb.OpSpec::new(
+    name="system_ping",
+    toolset="system",
+    summary="Check service liveness",
+    effect=ReadOnly,
+    idempotent=true,
+    input=@wb.empty_object(),
+    output=ping_output_schema(),
+    http=@wb.HttpBind::new(Get, "/ping"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[()],
+    output_samples=[{ status: "ok", }],
+  )
+}
+
+///|
 struct FakeRepo {
   titles : Map[String, String]
   mut revision : Int32
@@ -49,8 +209,8 @@ fn editor_policy() -> @wb.Policy[FakeRepo, EditCap] {
 ///|
 async fn handle_rename(
   cap : EditCap,
-  input : @api.RenameIssueInput,
-) -> @api.IssueView raise @api.RenameIssueError {
+  input : RenameIssueInput,
+) -> IssueView raise RenameIssueError {
   if cap.repo.slow_ms > 0 {
     let mut completed = false
     defer (if !completed { cap.repo.cleanup_ran = true })
@@ -58,11 +218,11 @@ async fn handle_rename(
     completed = true
   }
   guard cap.repo.titles.get(input.id) is Some(_) else {
-    raise @api.RenameIssueError::NotFound(id=input.id)
+    raise RenameIssueError::NotFound(id=input.id)
   }
   for k, existing in cap.repo.titles {
     if k != input.id && existing == input.title {
-      raise @api.RenameIssueError::TitleTaken(title=input.title)
+      raise RenameIssueError::TitleTaken(title=input.title)
     }
   }
   cap.repo.titles[input.id] = input.title
@@ -75,27 +235,24 @@ async fn handle_rename(
 ///|
 fn build_app() -> @wb.App[FakeRepo] {
   let app : @wb.App[FakeRepo] = @wb.App::new()
-  app.add(@wb.bind(@api.rename_issue_spec(), editor_policy(), handle_rename))
+  app.add(@wb.bind(rename_issue_spec(), editor_policy(), handle_rename))
   app.add(
-    @wb.bind(
-      @api.list_issues_spec(),
-      @wb.Policy::require_scopes(["issues:read"]),
-      (_, _) => { id: "ISS-1", title: "Initial title", revision: 1, },
-    ),
+    @wb.bind(list_issues_spec(), @wb.Policy::require_scopes(["issues:read"]), (
+      _,
+      _,
+    ) => { id: "ISS-1", title: "Initial title", revision: 1, }),
   )
   app.add(
-    @wb.bind(@api.ping_spec(), @wb.Policy::public_unit(), (_, _) => {
-      status: "ok",
-    }),
+    @wb.bind(ping_spec(), @wb.Policy::public_unit(), (_, _) => { status: "ok", }),
   )
-  let http_only_spec : @wb.OpSpec[Unit, @api.PingOutput, @api.RenameIssueError] = @wb.OpSpec::new(
+  let http_only_spec : @wb.OpSpec[Unit, PingOutput, RenameIssueError] = @wb.OpSpec::new(
     name="internal_metrics",
     toolset="admin",
     summary="HTTP-only operational metrics",
     effect=ReadOnly,
     idempotent=true,
     input=@wb.empty_object(),
-    output=@api.ping_output_schema(),
+    output=ping_output_schema(),
     http=@wb.HttpBind::new(Get, "/internal/metrics"),
     input_samples=[()],
     output_samples=[{ status: "ok", }],
@@ -138,7 +295,7 @@ test "App::verify validates clean app and catches P0/P1 contract violations" {
   assert_eq(good.verify(strict=true), [])
 
   let bad : @wb.App[FakeRepo] = @wb.App::new()
-  let scalar_bad : @wb.OpSpec[String, String, @api.RenameIssueError] = @wb.OpSpec::new(
+  let scalar_bad : @wb.OpSpec[String, String, RenameIssueError] = @wb.OpSpec::new(
     name="bad_scalar",
     summary="Scalar input should be rejected for HTTP/MCP",
     effect=ReadOnly,
@@ -153,11 +310,11 @@ test "App::verify validates clean app and catches P0/P1 contract violations" {
     name="unbound_op",
     summary="Unbound path parameter and dangling suggested op",
     effect=Mutating,
-    input=@api.rename_issue_input_schema(),
-    output=@api.issue_view_schema(),
+    input=rename_issue_input_schema(),
+    output=issue_view_schema(),
     http=@wb.HttpBind::new(Patch, "/issues/{missing_param}"),
     mcp=@wb.McpBind::named("webbit_call_op"),
-    error_samples=[@api.RenameIssueError::TitleTaken(title="dup")],
+    error_samples=[RenameIssueError::TitleTaken(title="dup")],
   )
   bad.add(@wb.bind(unbound_param, editor_policy(), handle_rename))
 
@@ -165,8 +322,8 @@ test "App::verify validates clean app and catches P0/P1 contract violations" {
     name="dup_a",
     summary="First route",
     effect=Mutating,
-    input=@api.rename_issue_input_schema(),
-    output=@api.issue_view_schema(),
+    input=rename_issue_input_schema(),
+    output=issue_view_schema(),
     http=@wb.HttpBind::new(Patch, "/items/{id}"),
     input_samples=[{ id: "1", title: "abc", audit_token: None, }],
     output_samples=[{ id: "1", title: "abc", revision: 1, }],
@@ -202,7 +359,7 @@ async test "Public Access works anonymously, list_toolsets hides private groups,
   let ping_res = app.invoke("system_ping", repo, None, Json::empty_object())
   match ping_res {
     Ok(raw) =>
-      assert_eq(@api.ping_output_schema().decode(raw), Ok({ status: "ok", }))
+      assert_eq(ping_output_schema().decode(raw), Ok({ status: "ok", }))
     Err(_) => abort("expected anonymous call to Access::Public op to succeed")
   }
 
@@ -297,7 +454,7 @@ async test "fail-closed replay, auth gates, validation retryable=false, domain r
   match r_ok {
     Ok(raw) => {
       assert_eq(
-        @api.issue_view_schema().decode(raw),
+        issue_view_schema().decode(raw),
         Ok({ id: "ISS-1", title: "Clean new title", revision: 2, }),
       )
       assert_eq(repo.last_actor, Some("agent-alice"))

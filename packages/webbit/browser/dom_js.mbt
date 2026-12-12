@@ -584,6 +584,62 @@ pub impl FetchHost for BrowserFetchHost with fn fetch_json(
 }
 
 ///|
+fn parse_json_opt(raw : String) -> Json? {
+  try @json.parse(raw) catch {
+    _ => None
+  } noraise {
+    v => Some(v)
+  }
+}
+
+///|
+fn WebMcpRegistry::reserve_declarative_name(
+  self : WebMcpRegistry,
+  name : String,
+) -> Result[Unit, String] {
+  if !@core.is_wire_safe_tool_name(name) {
+    return Err("declarative WebMCP tool name '\{name}' is not wire-safe")
+  }
+  if self.active_names.contains(name) || self.declared_form_names.contains(name) {
+    return Err(
+      "duplicate WebMCP tool name '\{name}' in document (already registered)",
+    )
+  }
+  self.declared_form_names.insert(name)
+  Ok(())
+}
+
+///|
+fn WebMcpRegistry::release_declarative_name(
+  self : WebMcpRegistry,
+  name : String,
+) -> Unit {
+  self.declared_form_names.remove(name)
+}
+
+///|
+fn WebMcpRegistry::track_declarative_handle(
+  self : WebMcpRegistry,
+  reserved_name : String?,
+  cleanup : () -> Unit,
+) -> ToolHandle {
+  let reg_id = self.next_reg_id
+  self.next_reg_id += 1
+  let handle : ToolHandle = {
+    disposed: { val: false, },
+    dispose_fn: fn() {
+      self.handles.remove(reg_id)
+      if reserved_name is Some(n) {
+        self.declared_form_names.remove(n)
+      }
+      cleanup()
+    },
+  }
+  self.handles[reg_id] = handle
+  handle
+}
+
+///|
 fn parse_form_pairs_json(raw : String) -> Array[(String, String)] {
   guard parse_json_opt(raw) is Some(Array(items)) else { return [] }
   let out : Array[(String, String)] = []

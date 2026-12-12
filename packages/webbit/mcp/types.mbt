@@ -47,7 +47,7 @@ fn is_implemented_version(ver : String) -> Bool {
 pub struct McpConfig {
   server_info : ServerInfo
   exposure : ExposureMode
-  allowed_origins : Array[String]
+  priv allowed_origins : Array[String]
   allow_loopback_origins : Bool
   priv supported_versions : Array[String]
   priv invalid_versions : Array[String]
@@ -57,6 +57,8 @@ pub struct McpConfig {
 }
 
 ///|
+/// Build an `McpConfig` with defensive copies of `allowed_origins` and
+/// validated `supported_versions`.
 pub fn McpConfig::new(
   server_info~ : ServerInfo = ServerInfo::new(),
   exposure~ : ExposureMode = Direct,
@@ -95,6 +97,12 @@ pub fn McpConfig::new(
     max_stdio_frame_bytes,
     max_stdio_in_flight,
   }
+}
+
+///|
+/// Return a defensive copy of the configured allowed HTTP origins.
+pub fn McpConfig::allowed_origins(self : McpConfig) -> Array[String] {
+  self.allowed_origins.copy()
 }
 
 ///|

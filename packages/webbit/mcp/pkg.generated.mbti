@@ -60,13 +60,13 @@ pub fn JsonRpcId::to_json(Self) -> @json.Json
 pub struct McpConfig {
   server_info : ServerInfo
   exposure : ExposureMode
-  allowed_origins : Array[String]
   allow_loopback_origins : Bool
   deps : @core.RuntimeDeps
   max_stdio_frame_bytes : Int32
   max_stdio_in_flight : Int32
   // private fields
 }
+pub fn McpConfig::allowed_origins(Self) -> Array[String]
 pub fn McpConfig::new(server_info? : ServerInfo, exposure? : ExposureMode, allowed_origins? : Array[String], allow_loopback_origins? : Bool, supported_versions? : Array[String], deps? : @core.RuntimeDeps, max_stdio_frame_bytes? : Int32, max_stdio_in_flight? : Int32) -> Self
 pub fn McpConfig::supported_versions(Self) -> Array[String]
 

@@ -9,7 +9,9 @@ fn is_media_token_char(ch : Char) -> Bool {
 }
 
 ///|
-fn media_type_is_json(content_type : String) -> Bool {
+/// Return `true` when `content_type` parses as RFC 9110 `application/json` or a
+/// structured-syntax `type/subtype+json` media type (ignoring parameters).
+pub fn is_json_content_type(content_type : String) -> Bool {
   let base = match content_type.split(";").head() {
     Some(part) => part.trim().to_owned().to_lower()
     None => content_type.trim().to_owned().to_lower()
@@ -45,20 +47,20 @@ fn media_type_is_json(content_type : String) -> Bool {
 
 ///|
 fn is_strict_decimal_int(raw : String) -> Bool {
-  let chars = raw.to_array()
-  if chars.length() == 0 {
-    return false
-  }
-  let start = if chars[0] == '-' { 1 } else { 0 }
-  if start >= chars.length() {
-    return false
-  }
-  for i = start; i < chars.length(); i = i + 1 {
-    if chars[i] < '0' || chars[i] > '9' {
+  let mut first = true
+  let mut has_digit = false
+  for ch in raw {
+    if first && ch == '-' {
+      first = false
+      continue
+    }
+    first = false
+    if ch < '0' || ch > '9' {
       return false
     }
+    has_digit = true
   }
-  true
+  has_digit
 }
 
 ///|
@@ -165,7 +167,7 @@ fn merge_http_input(
   if req.body.length() > 0 {
     if is_unsafe_method(req.verb) {
       let cts = req.headers_all("content-type")
-      if cts.length() != 1 || !media_type_is_json(cts[0]) {
+      if cts.length() != 1 || !is_json_content_type(cts[0]) {
         return Err(
           @spec.Fault::validation(
             [

@@ -2,9 +2,9 @@ name = "z23cc/webbit"
 
 version = "0.1.0"
 
-readme = "../../README.mbt.md"
+readme = "README.mbt.md"
 
-repository = ""
+repository = "https://github.com/z23cc/webbit"
 
 license = "Apache-2.0"
 

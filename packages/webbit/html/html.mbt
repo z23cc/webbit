@@ -83,14 +83,14 @@ fn is_safe_srcset(raw : String) -> Bool {
     if cand == "" {
       return false
     }
-    let mut url_token = ""
+    let url_buf = StringBuilder()
     for ch in cand {
       if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
         break
       }
-      url_token = url_token + ch.to_string()
+      url_buf.write_char(ch)
     }
-    if !is_safe_url(url_token) {
+    if !is_safe_url(url_buf.to_string()) {
       return false
     }
     count += 1
@@ -110,17 +110,18 @@ fn is_ascii_alnum(ch : Char) -> Bool {
 
 ///|
 fn is_valid_tag_name(tag : String) -> Bool {
-  let chars = tag.to_array()
-  if chars.length() == 0 || !is_ascii_alpha(chars[0]) {
-    return false
-  }
-  for i = 1; i < chars.length(); i = i + 1 {
-    let ch = chars[i]
-    if !is_ascii_alnum(ch) && ch != '-' {
+  let mut first = true
+  for ch in tag {
+    if first {
+      if !is_ascii_alpha(ch) {
+        return false
+      }
+      first = false
+    } else if !is_ascii_alnum(ch) && ch != '-' {
       return false
     }
   }
-  true
+  !first
 }
 
 ///|
@@ -142,17 +143,18 @@ fn is_forbidden_tag(tag_lower : String) -> Bool {
 
 ///|
 fn is_valid_attr_name(name : String) -> Bool {
-  let chars = name.to_array()
-  if chars.length() == 0 || !is_ascii_alpha(chars[0]) {
-    return false
-  }
-  for i = 1; i < chars.length(); i = i + 1 {
-    let ch = chars[i]
-    if !is_ascii_alnum(ch) && ch != '-' && ch != '_' && ch != ':' {
+  let mut first = true
+  for ch in name {
+    if first {
+      if !is_ascii_alpha(ch) {
+        return false
+      }
+      first = false
+    } else if !is_ascii_alnum(ch) && ch != '-' && ch != '_' && ch != ':' {
       return false
     }
   }
-  true
+  !first
 }
 
 ///|

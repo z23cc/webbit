@@ -54,51 +54,6 @@ fn is_allowed_mcp_origin(config : McpConfig, origin : String) -> Bool {
 }
 
 ///|
-fn is_media_token_char(ch : Char) -> Bool {
-  (ch >= 'a' && ch <= 'z') ||
-  (ch >= '0' && ch <= '9') ||
-  ch == '-' ||
-  ch == '.' ||
-  ch == '+' ||
-  ch == '_'
-}
-
-///|
-fn is_json_content_type(content_type : String) -> Bool {
-  let base = match content_type.split(";").head() {
-    Some(part) => part.trim().to_owned().to_lower()
-    None => content_type.trim().to_owned().to_lower()
-  }
-  let parts : Array[String] = []
-  for part in base.split("/") {
-    parts.push(part.to_owned())
-  }
-  if parts.length() != 2 {
-    return false
-  }
-  let major = parts[0]
-  let minor = parts[1]
-  if major.length() == 0 || minor.length() == 0 {
-    return false
-  }
-  for ch in major {
-    if !is_media_token_char(ch) {
-      return false
-    }
-  }
-  for ch in minor {
-    if !is_media_token_char(ch) {
-      return false
-    }
-  }
-  if major == "application" && minor == "json" {
-    true
-  } else {
-    minor.has_suffix("+json") && minor.length() > 5
-  }
-}
-
-///|
 fn mcp_http_headers() -> Array[(String, String)] {
   [("cache-control", "no-store"), ("vary", "Origin, Authorization, Cookie")]
 }
@@ -215,7 +170,8 @@ pub async fn[Env] McpServer::handle_http(
   }
 
   let content_types = req.headers_all("content-type")
-  if content_types.length() != 1 || !is_json_content_type(content_types[0]) {
+  if content_types.length() != 1 ||
+    !@http.is_json_content_type(content_types[0]) {
     return mcp_problem(
       415, "http.unsupported_content_type", "POST /mcp requires a single Content-Type: application/json header",
       "Send Content-Type: application/json with a UTF-8 JSON-RPC 2.0 body.",

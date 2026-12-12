@@ -333,12 +333,7 @@ test "WebMcpRegistry registers server tool, routes typed PATCH, emits consequent
   assert_true(host.registered[0].disposed)
   assert_eq(registry.active_tool_names(), [])
 
-  // Track declarative form handle + imperative handle -> dispose_all cleans BOTH!
-  let mut decl_cleaned = false
-  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
-  let decl_handle = registry.track_declarative_handle(Some("decl_form"), fn() {
-    decl_cleaned = true
-  })
+  // dispose_all cleans active imperative handles and frees their tool names.
   let handle2 = registry
     .register_server_tool(rename_op_spec(), fetcher as &FetchHost, csrf_token=() => {
       None
@@ -346,11 +341,7 @@ test "WebMcpRegistry registers server tool, routes typed PATCH, emits consequent
     .unwrap()
   registry.dispose_all()
   assert_true(handle2.is_disposed())
-  assert_true(decl_handle.is_disposed())
-  assert_true(decl_cleaned)
   assert_eq(registry.active_tool_names(), [])
-  // Declarative name is reusable immediately after dispose_all.
-  assert_true(registry.reserve_declarative_name("decl_form") is Ok(_))
 }
 
 ///|

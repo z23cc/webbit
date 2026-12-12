@@ -13,4 +13,9 @@ import {
   "moonbitlang/async/pipe",
 } for "wbtest"
 
+import {
+  "moonbitlang/async",
+  "z23cc/webbit" @wb,
+} for "test"
+
 supported_targets = "+native"

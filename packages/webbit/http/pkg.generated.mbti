@@ -21,6 +21,8 @@ pub fn extract_single_form_field(Array[(String, String)], String) -> Result[Stri
 
 pub fn form_pairs_to_values(Array[(String, String)], reserved_keys? : Array[String]) -> Map[String, Array[String]]
 
+pub fn is_json_content_type(String) -> Bool
+
 pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
 
 pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
@@ -117,13 +119,14 @@ pub fn[Env] Router::resolve_op_name(Self[Env], @spec.HttpMethod, String) -> Stri
 pub fn[Env] Router::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
 
 pub struct RouterConfig[Env] {
-  trusted_origins : Array[String]
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
   mcp_handler : (async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse)?
+  // private fields
 }
 pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_handler? : async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse) -> Self[Env]
+pub fn[Env] RouterConfig::trusted_origins(Self[Env]) -> Array[String]
 
 #derive(Eq, @debug.Debug)
 pub struct SseEvent {
