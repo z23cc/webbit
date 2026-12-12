@@ -45,6 +45,7 @@ pub using @core {
   type Policy,
   type ReplayScope,
   type ReplayLease,
+  type ReplayOutcome,
   type StoredReplay,
   type BeginReplay,
   trait IdempotencyStore,

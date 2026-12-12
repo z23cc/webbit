@@ -175,6 +175,8 @@ pub using @schema {type ReaderError}
 
 pub using @core {type ReplayLease}
 
+pub using @core {type ReplayOutcome}
+
 pub using @core {type ReplayScope}
 
 pub using @core {type RequestMeta}

@@ -107,6 +107,46 @@ reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
 entry point. Keep the shared spec free of native and DOM dependencies.
 
+## Defaults and output contracts
+
+`req_default` freezes the encoded value when you construct the schema. Each
+missing key gets a fresh copy and passes through the field decoder. Explicit
+`null` still requires `nullable`. Keep schema builders and refinement
+predicates deterministic. Use an optional field and compute any time-dependent
+fallback in the handler.
+
+Verification reports `verify.invalid_default` for invalid input or output
+defaults, even if every sample supplies the field. Check the operation name,
+direction, field pointer and constraint code. JSON Schema publishes only valid,
+normalized defaults that can be disclosed.
+
+The handler must return a value that survives encoding and decoding unchanged.
+For example, an output declared with `string(trim=true)` must already be
+trimmed. Check persisted records and list responses before enabling stricter
+output constraints. Use the registered spec for typed calls.
+
+- `internal.output_contract` means the handler returned normally but its
+  output broke the contract. A write may already have taken effect. Check
+  current state and avoid retrying with a new key.
+- `idempotency.settle_failed` means the store could not confirm completion.
+  Stop automatic retries and reconcile with application state. The store may
+  hold a completed record or a live claim.
+- A raised handler error or cancellation before return releases the claim.
+  Arrange for rollback in the application before allowing either outcome.
+
+### Custom replay stores
+
+Replace `StoredReplay.output` with `StoredReplay.outcome` and construct records
+with `StoredReplay::new(digest_sha256~, outcome~)`. Persist both
+`ReplayOutcome::Succeeded(Json)` and `ReplayOutcome::OutputContractViolation`.
+Isolate mutable JSON on write and read. Preserve the historical outcome on
+replay. The `IdempotencyStore` methods are unchanged.
+
+Before migrating retained keys, drain in-flight writes and account for
+digests that change when defaults are normalized. Keep the original binding
+and store available until affected keys expire or can be reconciled. Clearing
+records can allow an already committed operation to run again.
+
 ## Packages
 
 - **`z23cc/webbit`** (root author facade, `@wb`): re-exports the canonical authoring API (`schema`, `spec`, `core`, `http`, `mcp`, `html`) via `pub using`. Never re-exports `browser/`.

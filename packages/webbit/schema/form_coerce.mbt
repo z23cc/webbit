@@ -324,7 +324,11 @@ pub fn[T : Eq] Schema::roundtrips_via_form(
     }
   }
   let coerced = match
-    coerce_form_pairs(pairs, self.json_schema_value, path_params=path_map) {
+    coerce_form_pairs(
+      pairs,
+      self.declaration.force().json,
+      path_params=path_map,
+    ) {
     Ok(j) => j
     Err(errs) => {
       let msg = errs.map(e => "\{e.pointer}:\{e.code}").join(", ")

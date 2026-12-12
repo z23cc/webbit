@@ -36,20 +36,29 @@ pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> ReplayLease {
 }
 
 ///|
-/// Stored replay output keyed by SHA-256 canonical input fingerprint (no raw secrets).
+/// Terminal outcome of a handler that returned normally. A contract violation
+/// never stores the invalid data or masquerades as a business JSON value.
 #derive(Debug, Eq)
-pub struct StoredReplay {
-  digest_sha256 : String
-  output : Json
+pub(all) enum ReplayOutcome {
+  Succeeded(Json)
+  OutputContractViolation
 }
 
 ///|
-/// Construct a `StoredReplay` pairing a canonical input `digest_sha256` with its JSON `output`.
+/// Pair a canonical input digest with the terminal outcome for that request.
+#derive(Debug, Eq)
+pub struct StoredReplay {
+  digest_sha256 : String
+  outcome : ReplayOutcome
+}
+
+///|
+/// Construct a replay record. Stores must isolate mutable JSON on write and read.
 pub fn StoredReplay::new(
   digest_sha256~ : String,
-  output~ : Json,
+  outcome~ : ReplayOutcome,
 ) -> StoredReplay {
-  { digest_sha256, output, }
+  { digest_sha256, outcome, }
 }
 
 ///|
@@ -72,6 +81,8 @@ pub(all) enum BeginReplay {
 ///   Distributed stores reclaiming abandoned claims after worker crash MUST
 ///   fence the business write (or prove the prior worker cannot commit) first.
 /// - `complete` and `abort` are `nocancel` and MUST verify `lease.token`.
+/// - Store both outcome tags. Snapshot successful JSON on write and read.
+///   A replay is historical and must not be revalidated against a new schema.
 /// - Core does NOT call `abort` if `complete` fails after the handler already
 ///   committed, preserving at-most-once semantics.
 pub(open) trait IdempotencyStore {
@@ -81,32 +92,17 @@ pub(open) trait IdempotencyStore {
 }
 
 ///|
-fn clone_json(value : Json) -> Json {
-  match value {
-    Null => Json::null()
-    True => Json::boolean(true)
-    False => Json::boolean(false)
-    Number(n, repr~) =>
-      match repr {
-        Some(r) => Json::number(n, repr=r)
-        None => Json::number(n)
-      }
-    String(s) => Json::string(s)
-    Array(items) => Json::array(items.map(clone_json))
-    Object(entries) => {
-      let out : Map[String, Json] = Map([])
-      for k, v in entries {
-        out[k] = clone_json(v)
-      }
-      Json::object(out)
-    }
+fn ReplayOutcome::snapshot(self : ReplayOutcome) -> ReplayOutcome {
+  match self {
+    Succeeded(value) => Succeeded(value.transform(Replacer((_, v) => Some(v))))
+    OutputContractViolation => OutputContractViolation
   }
 }
 
 ///|
 priv enum MemorySlot {
   Running(String, String, Int64)
-  Done(String, Json, Int64?)
+  Done(String, ReplayOutcome, Int64?)
 }
 
 ///|
@@ -154,12 +150,9 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
   let now = (self.now_ms)()
   self.sweep_expired(now)
   match self.slots.get(scope) {
-    Some(Done(stored_digest, output_snapshot, _)) =>
+    Some(Done(stored_digest, outcome, _)) =>
       if stored_digest == digest_sha256 {
-        Replay({
-          digest_sha256: stored_digest,
-          output: clone_json(output_snapshot),
-        })
+        Replay({ digest_sha256: stored_digest, outcome: outcome.snapshot(), })
       } else {
         DigestMismatch
       }
@@ -191,7 +184,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
       let expires_at = if ttl > 0L { Some(now + ttl) } else { None }
       self.slots[lease.scope] = Done(
         stored.digest_sha256,
-        clone_json(stored.output),
+        stored.outcome.snapshot(),
         expires_at,
       )
     }

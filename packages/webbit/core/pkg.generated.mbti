@@ -159,6 +159,12 @@ pub struct ReplayLease {
 }
 pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> Self
 
+#derive(Eq, @debug.Debug)
+pub(all) enum ReplayOutcome {
+  Succeeded(@json.Json)
+  OutputContractViolation
+}
+
 #derive(Eq, Hash, @debug.Debug)
 pub struct ReplayScope {
   tenant : String
@@ -186,9 +192,9 @@ pub fn RuntimeDeps::new(idempotency? : &IdempotencyStore, trace? : &TraceSink, r
 #derive(Eq, @debug.Debug)
 pub struct StoredReplay {
   digest_sha256 : String
-  output : @json.Json
+  outcome : ReplayOutcome
 }
-pub fn StoredReplay::new(digest_sha256~ : String, output~ : @json.Json) -> Self
+pub fn StoredReplay::new(digest_sha256~ : String, outcome~ : ReplayOutcome) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct TraceEvent {

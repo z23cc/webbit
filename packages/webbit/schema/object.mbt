@@ -9,7 +9,9 @@ pub struct FieldKey[A] {
 priv struct RegisteredField[S] {
   name : String
   required : Bool
-  schema_json : Json
+  field_declaration : () -> Declaration
+  snapshot : Json?
+  fill_defaults : ((Json) -> Json)?
   write_encode : (S, Map[String, Json]) -> Unit
   write_redact : (S, Map[String, Json]) -> Unit
 }
@@ -38,19 +40,48 @@ pub fn[S, A] ObjectBuilder::req(
   desc? : String,
   secret~ : Bool = false,
 ) -> FieldKey[A] {
-  let effective = if secret { schema.secret() } else { schema }
+  self.required_field(name, schema, None, get, desc, secret)
+}
+
+///|
+/// Freeze the encoded default at declaration. On an absent key each request
+/// decodes an independent copy with the same constraints as explicit input.
+/// Explicit JSON `null` is validated by `schema` (use `nullable(...)` to accept
+/// `null`). Secret fields omit `"default"` from JSON Schema to avoid leaking secrets.
+pub fn[S, A] ObjectBuilder::req_default(
+  self : ObjectBuilder[S],
+  name : String,
+  schema : Schema[A],
+  default_val : A,
+  get : (S) -> A,
+  desc? : String,
+  secret~ : Bool = false,
+) -> FieldKey[A] {
+  self.required_field(name, schema, Some(default_val), get, desc, secret)
+}
+
+///|
+/// Defaults have already been materialized at the root. Both kinds of field
+/// now take the same decode path, including explicit null and error pointers.
+fn[S, A] ObjectBuilder::required_field(
+  self : ObjectBuilder[S],
+  name : String,
+  schema : Schema[A],
+  default_val : A?,
+  get : (S) -> A,
+  desc : String?,
+  secret : Bool,
+) -> FieldKey[A] {
   match self.mode {
     Collect(fields) => {
-      let meta_json = merge_schema_meta(
-        effective.json_schema_value,
-        desc,
-        secret,
-        None,
-      )
+      let effective = if secret { schema.secret() } else { schema }
+      let snapshot = default_val.map(v => copy_json(effective.encode(v)))
       fields.push({
         name,
-        required: true,
-        schema_json: meta_json,
+        required: snapshot is None,
+        field_declaration: () => effective.declare_field(desc, snapshot),
+        snapshot,
+        fill_defaults: effective.fill_defaults,
         write_encode: fn(parent, out) {
           out[name] = (effective.encode_value)(get(parent))
         },
@@ -73,67 +104,7 @@ pub fn[S, A] ObjectBuilder::req(
           { name, cached: None, }
         }
         Some(v) =>
-          match (effective.decode_at)(v, ptr) {
-            Ok(decoded) => { name, cached: Some(decoded), }
-            Err(es) => {
-              for e in es {
-                errs.push(e)
-              }
-              { name, cached: None, }
-            }
-          }
-      }
-    }
-  }
-}
-
-///|
-/// Register a field with a default value used ONLY when the key is absent.
-/// Explicit JSON `null` is validated by `schema` (use `nullable(...)` to accept
-/// `null`). Secret fields omit `"default"` from JSON Schema to avoid leaking secrets.
-pub fn[S, A] ObjectBuilder::req_default(
-  self : ObjectBuilder[S],
-  name : String,
-  schema : Schema[A],
-  default_val : A,
-  get : (S) -> A,
-  desc? : String,
-  secret~ : Bool = false,
-) -> FieldKey[A] {
-  let effective = if secret { schema.secret() } else { schema }
-  match self.mode {
-    Collect(fields) => {
-      let def_json = if secret || effective.contains_secret() {
-        None
-      } else {
-        Some((effective.encode_value)(default_val))
-      }
-      let meta_json = merge_schema_meta(
-        effective.json_schema_value,
-        desc,
-        secret,
-        def_json,
-      )
-      fields.push({
-        name,
-        required: false,
-        schema_json: meta_json,
-        write_encode: fn(parent, out) {
-          out[name] = (effective.encode_value)(get(parent))
-        },
-        write_redact: fn(parent, out) {
-          out[name] = (effective.redact_value)(get(parent))
-        },
-      })
-      { name, cached: None, }
-    }
-    Decode(obj, base_ptr, seen_keys, errs) => {
-      seen_keys.insert(name)
-      let ptr = join_pointer(base_ptr, name)
-      match obj.get(name) {
-        None => { name, cached: Some(default_val), }
-        Some(v) =>
-          match (effective.decode_at)(v, ptr) {
+          match (schema.decode_at)(v, ptr) {
             Ok(decoded) => { name, cached: Some(decoded), }
             Err(es) => {
               for e in es {
@@ -159,19 +130,15 @@ pub fn[S, A] ObjectBuilder::opt(
   desc? : String,
   secret~ : Bool = false,
 ) -> FieldKey[A?] {
-  let effective = if secret { schema.secret() } else { schema }
   match self.mode {
     Collect(fields) => {
-      let meta_json = merge_schema_meta(
-        effective.json_schema_value,
-        desc,
-        secret,
-        None,
-      )
+      let effective = if secret { schema.secret() } else { schema }
       fields.push({
         name,
         required: false,
-        schema_json: meta_json,
+        field_declaration: () => effective.declare_field(desc, None),
+        snapshot: None,
+        fill_defaults: effective.fill_defaults,
         write_encode: fn(parent, out) {
           if get(parent) is Some(v) {
             out[name] = (effective.encode_value)(v)
@@ -191,7 +158,7 @@ pub fn[S, A] ObjectBuilder::opt(
       match obj.get(name) {
         None => { name, cached: Some(None), }
         Some(v) =>
-          match (effective.decode_at)(v, ptr) {
+          match (schema.decode_at)(v, ptr) {
             Ok(decoded) => { name, cached: Some(Some(decoded)), }
             Err(es) => {
               for e in es {
@@ -291,10 +258,19 @@ pub fn[S] object(
 ) -> Schema[S] {
   let collected : Array[RegisteredField[S]] = []
   let _ = spec({ mode: Collect(collected), })
-  let entries = collected.map(f => (f.name, f.required, f.schema_json))
-  let schema_json = build_object_json_schema(entries, strict, desc)
   {
-    json_schema_value: schema_json,
+    declaration: Lazy(() => {
+      let errors : Array[(String, String)] = []
+      let entries = collected.map(f => {
+        let field = (f.field_declaration)()
+        for err in field.errors {
+          errors.push((join_pointer("", f.name) + err.0, err.1))
+        }
+        (f.name, f.required, field.json)
+      })
+      { json: build_object_json_schema(entries, strict, desc), errors, }
+    }),
+    fill_defaults: object_defaults(collected),
     decode_at: fn(raw, pointer) {
       guard raw is Object(obj) else {
         return Err(

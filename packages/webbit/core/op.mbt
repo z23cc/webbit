@@ -99,6 +99,10 @@ pub fn[Env] Op::meta(self : Op[Env]) -> OpMeta {
 }
 
 ///|
+/// Validate the encoded result before reporting success. A write that returns
+/// normally is settled even if its output violates the contract. Raising or
+/// cancellation before return releases the lease and requires rollback by the app.
+///
 /// Canonical bounded generic constructor tying `OpSpec[I, O, E]`, `Policy[Env, C]`,
 /// and narrow handler `async (C, I) -> O raise E` into an erased `Op[Env]`.
 pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
@@ -128,6 +132,18 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     let issues : Array[VerifyIssue] = []
     let push_issue = fn(code : String, message : String) {
       issues.push({ op_name: spec.name, code, message, })
+    }
+    for
+      (direction, errors) in [
+        ("input", spec.input.default_errors()),
+        ("output", spec.output.default_errors()),
+      ] {
+      for (pointer, code) in errors {
+        push_issue(
+          "verify.invalid_default",
+          "invalid \{direction} default at \{pointer} (\{code})",
+        )
+      }
     }
     if (spec.http is Some(_) || spec.mcp is Some(_) || spec.webmcp is Some(_)) &&
       !spec.input.is_object() {
@@ -326,34 +342,26 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       Some(p) => Some(p.subject)
       None => None
     }
-    let trace_fail = fn(
+    let trace_result = fn(
       redacted_input : Json?,
-      fault : @spec.Fault,
+      replayed : Bool,
+      result : Result[Json, @spec.Fault],
     ) -> Result[Json, @spec.Fault] {
       emit_trace(deps.trace, {
         op_name: spec.name,
         subject,
         redacted_input,
-        succeeded: false,
-        replayed: false,
-        fault_code: Some(fault.code),
-      })
-      Err(fault)
-    }
-    let trace_ok = fn(
-      redacted_input : Json,
-      replayed : Bool,
-      output : Json,
-    ) -> Result[Json, @spec.Fault] {
-      emit_trace(deps.trace, {
-        op_name: spec.name,
-        subject,
-        redacted_input: Some(redacted_input),
-        succeeded: true,
+        succeeded: result is Ok(_),
         replayed,
-        fault_code: None,
+        fault_code: match result {
+          Ok(_) => None
+          Err(fault) => Some(fault.code)
+        },
       })
-      Ok(output)
+      result
+    }
+    let trace_fail = fn(redacted_input : Json?, fault : @spec.Fault) {
+      trace_result(redacted_input, false, Err(fault))
     }
 
     if check_access(policy.access, principal_opt, spec.name) is Some(fault) {
@@ -381,6 +389,24 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     }
     let redacted_in = spec.input.redact(input)
 
+    let finish = fn(outcome : ReplayOutcome, replayed : Bool) {
+      let result = match outcome {
+        Succeeded(json) => Ok(json)
+        OutputContractViolation =>
+          Err(
+            @spec.Fault::internal(
+              "operation '\{spec.name}' violated its output contract",
+              code="internal.output_contract",
+              hint=if spec.effect == ReadOnly {
+                "Report this output contract violation to the application owner."
+              } else {
+                "The write may have taken effect. Check the current state before proceeding. Do not retry with a new key."
+              },
+            ),
+          )
+      }
+      trace_result(Some(redacted_in), replayed, result)
+    }
     let active_lease : (ReplayLease, String, &IdempotencyStore)? = match
       (spec.effect, req.replay_key) {
       (ReadOnly, _) | (_, None) => None
@@ -412,7 +438,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         )
         let digest_sha256 = canonical_json_sha256(spec.input.encode(input))
         match store.begin(scope, digest_sha256, deps.replay_ttl_ms) {
-          Replay(stored) => return trace_ok(redacted_in, true, stored.output)
+          Replay(stored) => return finish(stored.outcome, true)
           DigestMismatch =>
             return trace_fail(
               Some(redacted_in),
@@ -439,8 +465,8 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       }
     }
 
-    let mut lease_settled = false
-    defer (if !lease_settled && active_lease is Some((lease, _, store)) {
+    let mut handler_returned = false
+    defer (if !handler_returned && active_lease is Some((lease, _, store)) {
       store.abort(lease)
     })
 
@@ -453,12 +479,31 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     match outcome {
       Err(fault) => trace_fail(Some(redacted_in), fault)
       Ok(out) => {
-        lease_settled = true
+        // The handler may already have committed. Never release this claim,
+        // even if validation fails or the store cannot confirm completion.
+        handler_returned = true
         let encoded = spec.output.encode(out)
-        if active_lease is Some((lease, digest_sha256, store)) {
-          store.complete(lease, { digest_sha256, output: encoded, })
+        let terminal : ReplayOutcome = match spec.output.decode(encoded) {
+          Ok(decoded) if decoded == out => Succeeded(encoded)
+          _ => OutputContractViolation
         }
-        trace_ok(redacted_in, false, encoded)
+        if active_lease is Some((lease, digest_sha256, store)) {
+          store.complete(
+            lease,
+            StoredReplay::new(digest_sha256~, outcome=terminal),
+          ) catch {
+            _ =>
+              return trace_fail(
+                Some(redacted_in),
+                @spec.Fault::internal(
+                  "could not confirm idempotency settlement",
+                  code="idempotency.settle_failed",
+                  hint="The write may have taken effect. Stop automatic retries and check the current state.",
+                ),
+              )
+          }
+        }
+        finish(terminal, false)
       }
     }
   }

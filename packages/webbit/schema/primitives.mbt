@@ -25,7 +25,8 @@ pub fn string(
     obj["maxLength"] = Json::number(n.to_double())
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is String(s) else {
         return Err(
@@ -71,7 +72,8 @@ pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32] {
     obj["maximum"] = Json::number(n.to_double())
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Number(n, ..) else {
         return Err(
@@ -113,7 +115,8 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
     obj["maximum"] = Json::number(n)
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Number(n, ..) else {
         return Err(
@@ -143,7 +146,8 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double] {
 pub fn boolean(desc? : String) -> Schema[Bool] {
   let obj = base_type_map("boolean", desc)
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       match raw {
         True => Ok(true)
@@ -174,7 +178,8 @@ pub fn[T : Eq] enum_str(
     Json::null()
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is String(s) else {
         return Err(
@@ -199,15 +204,15 @@ pub fn[T : Eq] enum_str(
 pub fn[T] nullable(inner : Schema[T], desc? : String) -> Schema[T?] {
   let obj : Map[String, Json] = Map([])
   let null_schema = base_type_map("null", None)
-  obj["anyOf"] = Json::array([
-    inner.json_schema_value,
-    Json::object(null_schema),
-  ])
   if desc is Some(d) {
     obj["description"] = Json::string(d)
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: inner.map_description(json => {
+      obj["anyOf"] = Json::array([json, Json::object(null_schema)])
+      Json::object(obj)
+    }),
+    fill_defaults: inner.fill_defaults,
     decode_at: fn(raw, pointer) {
       match raw {
         Null => Ok(None)
@@ -243,7 +248,6 @@ pub fn[T] array(
   desc? : String,
 ) -> Schema[Array[T]] {
   let obj = base_type_map("array", desc)
-  obj["items"] = item.json_schema_value
   if min_items is Some(n) {
     obj["minItems"] = Json::number(n.to_double())
   }
@@ -251,7 +255,16 @@ pub fn[T] array(
     obj["maxItems"] = Json::number(n.to_double())
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: item.map_description(json => {
+      obj["items"] = json
+      Json::object(obj)
+    }),
+    fill_defaults: item.fill_defaults.map(fill => {
+      fn(raw) {
+        guard raw is Array(items) else { return raw }
+        Json::array(items.map(fill))
+      }
+    }),
     decode_at: fn(raw, pointer) {
       guard raw is Array(xs) else {
         return Err(field_err(pointer, "type.expected_array", "expected array"))
@@ -302,7 +315,6 @@ pub fn[T] map(
   desc? : String,
 ) -> Schema[Map[String, T]] {
   let obj = base_type_map("object", desc)
-  obj["additionalProperties"] = value.json_schema_value
   if min_keys is Some(n) {
     obj["minProperties"] = Json::number(n.to_double())
   }
@@ -310,7 +322,20 @@ pub fn[T] map(
     obj["maxProperties"] = Json::number(n.to_double())
   }
   {
-    json_schema_value: Json::object(obj),
+    declaration: value.map_description(json => {
+      obj["additionalProperties"] = json
+      Json::object(obj)
+    }),
+    fill_defaults: value.fill_defaults.map(fill => {
+      fn(raw) {
+        guard raw is Object(entries) else { return raw }
+        let out : Map[String, Json] = Map([])
+        for k, v in entries {
+          out[k] = fill(v)
+        }
+        Json::object(out)
+      }
+    }),
     decode_at: fn(raw, pointer) {
       guard raw is Object(m) else {
         return Err(
@@ -374,7 +399,8 @@ pub fn empty_object(desc? : String) -> Schema[Unit] {
   obj["properties"] = Json::empty_object()
   obj["additionalProperties"] = Json::boolean(false)
   {
-    json_schema_value: Json::object(obj),
+    declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
+    fill_defaults: None,
     decode_at: fn(raw, pointer) {
       guard raw is Object(m) else {
         return Err(

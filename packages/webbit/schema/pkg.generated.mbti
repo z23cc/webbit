@@ -76,6 +76,7 @@ pub struct Schema[T] {
 }
 pub fn[T] Schema::contains_secret(Self[T]) -> Bool
 pub fn[T] Schema::decode(Self[T], @json.Json) -> Result[T, Array[FieldError]]
+pub fn[T] Schema::default_errors(Self[T]) -> Array[(String, String)]
 pub fn[T] Schema::describe(Self[T], String) -> Self[T]
 pub fn[T] Schema::encode(Self[T], T) -> @json.Json
 pub fn[T] Schema::has_scalar_property(Self[T], String) -> Bool

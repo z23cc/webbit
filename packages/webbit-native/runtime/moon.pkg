@@ -15,7 +15,9 @@ import {
 
 import {
   "moonbitlang/async",
+  "moonbitlang/core/json",
   "z23cc/webbit" @wb,
+  "z23cc/webbit/testkit" @tk,
 } for "test"
 
 supported_targets = "+native"

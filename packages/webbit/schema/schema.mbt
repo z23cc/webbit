@@ -3,16 +3,17 @@
 /// One definition produces Draft 2020-12 JSON Schema, single-pass multi-error
 /// decoding with RFC 6901 JSON Pointers, wire encoding, and secret-safe trace redaction.
 pub struct Schema[T] {
-  priv json_schema_value : Json
+  priv declaration : Lazy[Declaration]
+  priv fill_defaults : ((Json) -> Json)?
   priv decode_at : (Json, String) -> Result[T, Array[FieldError]]
   priv encode_value : (T) -> Json
   priv redact_value : (T) -> Json
 }
 
 ///|
-/// Return the Draft 2020-12 JSON Schema representation for this schema.
+/// Return an independent Draft 2020-12 description with validated, normalized defaults.
 pub fn[T] Schema::json_schema(self : Schema[T]) -> Json {
-  self.json_schema_value
+  copy_json(self.declaration.force().json)
 }
 
 ///|
@@ -21,7 +22,11 @@ pub fn[T] Schema::decode(
   self : Schema[T],
   raw : Json,
 ) -> Result[T, Array[FieldError]] {
-  (self.decode_at)(raw, "")
+  let prepared = match self.fill_defaults {
+    Some(fill) => fill(raw)
+    None => raw
+  }
+  (self.decode_at)(prepared, "")
 }
 
 ///|
@@ -39,7 +44,7 @@ pub fn[T] Schema::redact(self : Schema[T], value : T) -> Json {
 ///|
 /// Return true when the root JSON Schema has `"type": "object"`.
 pub fn[T] Schema::is_object(self : Schema[T]) -> Bool {
-  match self.json_schema_value {
+  match self.declaration.force().json {
     Object(m) => m.get("type") == Some(Json::string("object"))
     _ => false
   }
@@ -68,7 +73,7 @@ pub fn json_contains_write_only(node : Json) -> Bool {
 ///|
 /// Return true when this schema or any nested field is marked secret (`writeOnly`).
 pub fn[T] Schema::contains_secret(self : Schema[T]) -> Bool {
-  json_contains_write_only(self.json_schema_value)
+  json_contains_write_only(self.declaration.force().json)
 }
 
 ///|
@@ -95,7 +100,7 @@ pub fn unwrap_nullable_schema(node : Json) -> Json {
 /// (`string`, `integer`, `number`, `boolean`, or `nullable` thereof) suitable for
 /// URL path binding.
 pub fn[T] Schema::has_scalar_property(self : Schema[T], name : String) -> Bool {
-  guard self.json_schema_value is Object(m) else { return false }
+  guard self.declaration.force().json is Object(m) else { return false }
   guard m.get("properties") is Some(Object(props)) else { return false }
   guard props.get(name) is Some(raw_prop) else { return false }
   guard unwrap_nullable_schema(raw_prop) is Object(prop) else { return false }
@@ -144,7 +149,7 @@ pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
 /// `additionalProperties` and no declared `properties`), which cannot be bound
 /// as typed URL query parameters in OpenAPI or HTTP query merge.
 pub fn[T] Schema::is_dynamic_map(self : Schema[T]) -> Bool {
-  guard self.json_schema_value is Object(m) else { return false }
+  guard self.declaration.force().json is Object(m) else { return false }
   match (m.get("type"), m.get("properties"), m.get("additionalProperties")) {
     (Some(String("object")), None, Some(Object(_))) => true
     (Some(String("object")), None, Some(True)) => true
@@ -195,7 +200,7 @@ pub fn[T] Schema::unrepresentable_webmcp_properties(
   excluded : Set[String],
 ) -> Array[String] {
   let bad : Array[String] = []
-  guard self.json_schema_value is Object(m) else { return bad }
+  guard self.declaration.force().json is Object(m) else { return bad }
   guard m.get("properties") is Some(Object(props)) else { return bad }
   for k, v in props {
     if excluded.contains(k) {
@@ -216,7 +221,7 @@ pub fn[T] Schema::unrepresentable_query_properties(
   excluded : Set[String],
 ) -> Array[String] {
   let bad : Array[String] = []
-  guard self.json_schema_value is Object(m) else { return bad }
+  guard self.declaration.force().json is Object(m) else { return bad }
   guard m.get("properties") is Some(Object(props)) else { return bad }
   for k, v in props {
     if excluded.contains(k) {
@@ -296,12 +301,9 @@ fn merge_schema_meta(
 pub fn[T] Schema::describe(self : Schema[T], description : String) -> Schema[T] {
   {
     ..self,
-    json_schema_value: merge_schema_meta(
-      self.json_schema_value,
-      Some(description),
-      false,
-      None,
-    ),
+    declaration: self.map_description(json => {
+      merge_schema_meta(json, Some(description), false, None)
+    }),
   }
 }
 
@@ -311,12 +313,9 @@ pub fn[T] Schema::describe(self : Schema[T], description : String) -> Schema[T] 
 pub fn[T] Schema::secret(self : Schema[T]) -> Schema[T] {
   {
     ..self,
-    json_schema_value: merge_schema_meta(
-      strip_schema_defaults(self.json_schema_value),
-      None,
-      true,
-      None,
-    ),
+    declaration: self.map_description(json => {
+      merge_schema_meta(strip_schema_defaults(json), None, true, None)
+    }),
     redact_value: _ => Json::string("[REDACTED]"),
   }
 }
