@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Build local candidates and consume their contents from a temporary workspace."""
+
+import hashlib
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "scripts/fixtures/consumer"
+# https://www.apache.org/licenses/LICENSE-2.0.txt with whitespace collapsed.
+APACHE_2_SHA256 = "0ffddef9e48f8a09aed5caf2d44f7ba1c1be2d9b8e0a6f693b1635b2d5566645"
+
+
+def moon(cwd: Path, *args: str) -> None:
+    print("+ moon", *args, flush=True)
+    subprocess.run(["moon", *args], cwd=cwd, check=True)
+
+
+def module_id(path: Path) -> str:
+    manifest = (path / "moon.mod").read_text()
+    fields = dict(
+        re.findall(r'^(name|version)\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
+    )
+    return f"{fields['name']}@{fields['version']}"
+
+
+def package(folder: str, workspace: Path) -> Path:
+    source = ROOT / "packages" / folder
+    target = workspace.parent / f"build-{folder}"
+    moon(source, "package", "--frozen", "--target-dir", str(target))
+    (archive,) = (target / "publish").glob("*.zip")
+    with ZipFile(archive) as bundle:
+        for name in ("LICENSE", "README.mbt.md", "moon.mod"):
+            expected = ROOT / name if name == "LICENSE" else source / name
+            if bundle.read(name) != expected.read_bytes():
+                raise ValueError(f"{archive.name}: unexpected {name}")
+        bundle.extractall(workspace / folder)
+    return archive
+
+
+def verify_consumer(workspace: Path) -> None:
+    for target in ("native", "js", "wasm-gc"):
+        moon(workspace, "check", "--deny-warn", "--frozen", "--target", target)
+
+    # moon can exit successfully when a test is skipped or no JS entry is built.
+    command = [
+        "moon",
+        "test",
+        "--verbose",
+        "--deny-warn",
+        "--frozen",
+        "--target",
+        "native",
+        "consumer/native",
+    ]
+    print("+", *command, flush=True)
+    result = subprocess.run(
+        command, check=False, cwd=workspace, stdout=subprocess.PIPE, text=True
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    for transport in ("loopback HTTP", "MCP STDIO"):
+        if f'("consumer catalog over {transport}") ok' not in result.stdout:
+            raise ValueError(f"Missing successful consumer test for {transport}")
+
+    moon(workspace, "build", "--frozen", "--target", "js", "consumer/web")
+    name = module_id(workspace / "consumer").split("@")[0]
+    bundle = workspace / "_build/js/debug/build" / name / "web/web.js"
+    if not bundle.is_file() or not bundle.stat().st_size:
+        raise ValueError(f"Missing or empty JS executable: {bundle}")
+
+
+def main() -> None:
+    output = ROOT / "_build/candidates"
+    for module in ("z23cc-webbit", "z23cc-webbit_native"):
+        for old in output.glob(f"{module}-[0-9]*.zip"):
+            old.unlink()
+    license_text = b" ".join((ROOT / "LICENSE").read_bytes().split())
+    if hashlib.sha256(license_text).hexdigest() != APACHE_2_SHA256:
+        raise ValueError("LICENSE differs from the Apache-2.0 text")
+    moon(ROOT, "version", "--all")
+    with tempfile.TemporaryDirectory(prefix="webbit-candidates-") as tmp:
+        workspace = Path(tmp) / "trial"
+        workspace.mkdir()
+        archives = [
+            package(folder, workspace) for folder in ("webbit", "webbit-native")
+        ]
+        shutil.copytree(
+            FIXTURE,
+            workspace / "consumer",
+            ignore=shutil.ignore_patterns("_build", ".mooncakes"),
+        )
+        guide = (workspace / "webbit/README.mbt.md").read_text()
+        # moon fmt can annotate the Markdown fences with "nocheck".
+        spec = (FIXTURE / "catalog_api_spec/catalog.mbt").read_text()
+        tests = (FIXTURE / "native/catalog_test.mbt").read_text()
+        handler, marker, _ = tests.partition("///|\nasync test")
+        if not marker or spec.strip() not in guide or handler.strip() not in guide:
+            raise ValueError("Packaged guide differs from the tested catalog example")
+        # Only the explicit async dependency comes from the original cache.
+        cache = Path(".mooncakes/moonbitlang/async")
+        shutil.copytree(ROOT / cache, workspace / cache)
+        core = module_id(workspace / "webbit")
+        native = module_id(workspace / "webbit-native")
+        runtime = module_id(workspace / cache)
+        for folder, deps in (
+            ("consumer", [core, native, runtime]),
+            ("webbit-native", [core, runtime]),
+        ):
+            manifest = (workspace / folder / "moon.mod").read_text()
+            imports = re.findall(r'^\s*"([^"]+@[^"]+)"', manifest, re.MULTILINE)
+            for dep in deps:
+                if dep not in imports:
+                    raise ValueError(f"{folder}/moon.mod must import {dep}")
+        print(f"Local workspace: {core}, {native}, {runtime}", flush=True)
+        (workspace / "moon.work").write_text(
+            'members = ["./webbit", "./webbit-native", "./consumer"]\n'
+        )
+        verify_consumer(workspace)
+        output.mkdir(parents=True, exist_ok=True)
+        for archive in archives:
+            print("Verified", shutil.copy2(archive, output))
+
+
+if __name__ == "__main__":
+    main()

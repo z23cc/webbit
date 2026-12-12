@@ -38,6 +38,20 @@ moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
 python3 scripts/verify_subprocess.py
 ```
 
+## Verify candidate packages locally
+
+After `moon check --target native` has resolved dependencies, run
+`python3 scripts/verify_packages.py` from this directory. It builds two ZIPs,
+checks the license, readme, manifests and dependency versions, then extracts
+them into a temporary workspace with a [third module](scripts/fixtures/consumer).
+Only the cached `moonbitlang/async` dependency is copied. The consumer runs
+a real loopback HTTP test, a testkit STDIO call and a JS build using the
+same catalog spec. Verified archives go to `_build/candidates/`.
+Nothing is published. Registry installation remains a separate check.
+
+See the [authoring guide](packages/webbit/README.mbt.md) and
+[native setup](packages/webbit-native/README.mbt.md) in the module readmes.
+
 ## Local Chrome WebMCP Manual Smoke Checklist
 
 1. Launch Chrome with experimental WebMCP enabled (`chrome://flags/#enable-webmcp-testing`), or any UA exposing `document.modelContext`.

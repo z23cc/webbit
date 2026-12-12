@@ -1,6 +1,6 @@
 # z23cc/webbit_native
 
-Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end reference application for [`z23cc/webbit`](../webbit/README.mbt.md).
+Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end reference application for `z23cc/webbit`.
 
 ## Packages
 
@@ -13,7 +13,35 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end 
   - `cmd/main/` (`+native` executable): dual-mode `--http` / `--stdio` server CLI with post-bind canonical loopback/IPv6 origin derivation.
   - `cmd/web/` (`+js` executable): shared-contract browser WebMCP & progressive-enhancement bundle.
 
-## Quickstart
+## Consume local candidate archives
+
+Extract both module ZIPs as siblings of your application. Create a parent
+`moon.work` with `members = ["./webbit", "./webbit-native", "./my-app"]`.
+Use the module names from the manifests, including the underscore in
+`webbit_native`. For an app with native asynchronous tests, add this block to
+`my-app/moon.mod`.
+
+```text
+import {
+  "z23cc/webbit@0.1.0",
+  "z23cc/webbit_native@0.1.0",
+  "moonbitlang/async@0.22.11",
+}
+```
+
+Follow the core module's **Author one operation** guide for the shared spec.
+Import `"z23cc/webbit_native/runtime"` in the host package and set
+`supported_targets = "+native"`. Import `"moonbitlang/async"` in the package
+running `async test` as well. Use `for "test"` for test-only imports.
+The JS executable uses `supported_targets = "+js"` and imports
+`"z23cc/webbit/browser"` directly.
+
+Run `moon check --deny-warn --target native` from the workspace root to resolve
+the declared dependencies. Run the native tests against an actual package
+directory such as `moon test --target native my-app/native`. A successful
+workspace build only verifies local resolution.
+
+## Run the included demo from the Webbit repository root
 
 ```sh
 moon build --target js
@@ -25,4 +53,4 @@ moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
 
 ## License
 
-Apache-2.0. See `LICENSE` in the repository root.
+Apache-2.0. See `LICENSE` in this module.

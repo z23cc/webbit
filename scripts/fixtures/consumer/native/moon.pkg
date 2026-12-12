@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/async",
+  "moonbitlang/async/http" @ahttp,
+  "moonbitlang/core/json",
+  "z23cc/webbit" @wb,
+  "z23cc/webbit/testkit",
+  "z23cc/webbit_native/runtime",
+  "z23cc/webbit_consumer_fixture/catalog_api_spec" @api,
+} for "test"
+
+supported_targets = "+native"

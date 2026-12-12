@@ -59,6 +59,10 @@ jobs:
       - name: Verify compiled binary & WebMCP workbench via real OS subprocess (--stdio & --http --web-asset)
         run: python3 scripts/verify_subprocess.py
 
+      - name: Verify both archives with a separate consumer workspace
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 scripts/verify_packages.py
+
       - name: Verify pkg.generated.mbti & formatting hygiene
         if: matrix.os == 'ubuntu-latest'
         run: |
