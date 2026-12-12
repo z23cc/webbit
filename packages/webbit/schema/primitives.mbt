@@ -162,20 +162,35 @@ pub fn boolean(desc? : String) -> Schema[Bool] {
 }
 
 ///|
-/// Closed string-backed enum schema mapping wire strings to typed MoonBit enum values.
-pub fn[T : Eq] enum_str(
+/// Closed string-backed enum. Payloads must round-trip through their JSON
+/// codecs so mutable variants can be reconstructed independently on each read.
+pub fn[T : Eq + ToJson + @json.FromJson] enum_str(
   variants : Array[(String, T)],
   desc? : String,
 ) -> Schema[T] {
   let obj = base_type_map("string", desc)
-  obj["enum"] = Json::array(variants.map(pair => Json::string(pair.0)))
+  let keys = variants.map(pair => pair.0)
+  obj["enum"] = Json::array(keys.map(k => Json::string(k)))
+  let restore = fn(snapshot : Json) -> T? {
+    try @json.from_json(copy_json(snapshot)) catch {
+      _ => None
+    } noraise {
+      v => Some(v)
+    }
+  }
+  let entries = variants.map(pair => {
+    let snapshot = copy_json(ToJson::to_json(pair.1))
+    let frozen = restore(snapshot)
+    (pair.0, snapshot, if frozen == Some(pair.1) { frozen } else { None })
+  })
   let encode_fn = fn(val : T) -> Json {
-    for pair in variants {
-      if pair.1 == val {
-        return Json::string(pair.0)
+    for (key, _, frozen) in entries {
+      if frozen == Some(val) {
+        return Json::string(key)
       }
     }
-    Json::null()
+    // An invalid enum must remain invalid even inside nullable(enum_str(...)).
+    Json::object(Map([]))
   }
   {
     declaration: Lazy::ready({ json: Json::object(obj), errors: [], }),
@@ -186,12 +201,15 @@ pub fn[T : Eq] enum_str(
           field_err(pointer, "type.expected_string", "expected enum string"),
         )
       }
-      for pair in variants {
-        if pair.0 == s {
-          return Ok(pair.1)
+      for (key, snapshot, frozen) in entries {
+        if key == s {
+          if frozen is Some(_) && restore(snapshot) is Some(value) {
+            return Ok(value)
+          }
+          return Err(field_err(pointer, "enum.invalid", "invalid enum payload"))
         }
       }
-      let allowed = variants.map(p => p.0).join(", ")
+      let allowed = keys.join(", ")
       Err(field_err(pointer, "enum.invalid", "must be one of: \{allowed}"))
     },
     encode_value: encode_fn,

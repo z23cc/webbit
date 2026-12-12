@@ -1,5 +1,5 @@
 ///|
-#derive(Debug, Eq)
+#derive(Debug, Eq, ToJson, FromJson)
 enum Priority {
   Low
   High

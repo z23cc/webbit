@@ -36,7 +36,7 @@ pub fn encode_stdio_frame(@json.Json) -> Bytes
 
 pub fn enforce_form_post_csrf(@http.HttpRequest, Array[String], String?, (String) -> Bool) -> @spec.Fault?
 
-pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> @schema.Schema[T]
+pub fn[T : Eq + @json.ToJson + @json.FromJson] enum_str(Array[(String, T)], desc? : String) -> @schema.Schema[T]
 
 pub fn escape_html(String) -> String
 

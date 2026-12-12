@@ -1,5 +1,5 @@
 ///|
-#derive(Debug, Eq)
+#derive(Debug, Eq, ToJson, FromJson)
 pub(all) enum IssueStatus {
   Open
   Closed
@@ -170,7 +170,7 @@ pub fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
 }
 
 ///|
-#derive(Debug, Eq)
+#derive(Debug, Eq, ToJson, FromJson)
 pub(all) enum ExportState {
   Running
   Completed

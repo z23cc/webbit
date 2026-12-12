@@ -120,6 +120,13 @@ defaults, even if every sample supplies the field. Check the operation name,
 direction, field pointer and constraint code. JSON Schema publishes only valid,
 normalized defaults that can be disclosed.
 
+For custom values passed to `enum_str`, add `ToJson` and `FromJson` to
+the type's existing `#derive(Debug, Eq)`. The payload must round-trip unchanged
+through those codecs. Webbit takes a private snapshot when the schema is built
+and restores a fresh value on each decode. The public wire format still uses
+the declared string labels. An unmapped value fails validation even inside
+`nullable`. Only `None` encodes a missing nullable value as JSON `null`.
+
 The handler must return a value that survives encoding and decoding unchanged.
 For example, an output declared with `string(trim=true)` must already be
 trimmed. Check persisted records and list responses before enabling stricter

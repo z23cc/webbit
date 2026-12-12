@@ -3,6 +3,7 @@ package "z23cc/webbit_native/examples/issues/issues_api_spec"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }
@@ -71,14 +72,14 @@ pub(all) struct ExportJobView {
   progress_pct : Int32
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum ExportState {
   Running
   Completed
   Cancelled
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum IssueStatus {
   Open
   Closed

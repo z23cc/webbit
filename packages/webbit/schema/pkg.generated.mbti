@@ -18,7 +18,7 @@ pub fn double(min? : Double, max? : Double, desc? : String) -> Schema[Double]
 
 pub fn empty_object(desc? : String) -> Schema[Unit]
 
-pub fn[T : Eq] enum_str(Array[(String, T)], desc? : String) -> Schema[T]
+pub fn[T : Eq + @json.ToJson + @json.FromJson] enum_str(Array[(String, T)], desc? : String) -> Schema[T]
 
 pub fn escape_pointer_token(String) -> String
 
