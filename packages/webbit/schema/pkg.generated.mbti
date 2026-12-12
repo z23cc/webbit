@@ -28,6 +28,8 @@ pub fn escape_pointer_token(String) -> String
 
 pub fn int(min? : Int32, max? : Int32, desc? : String) -> Schema[Int32]
 
+pub fn is_dynamic_map_schema(@json.Json) -> Bool
+
 pub fn is_query_bindable_schema(@json.Json) -> Bool
 
 pub fn is_webmcp_form_bindable_schema(@json.Json) -> Bool

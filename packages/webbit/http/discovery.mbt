@@ -98,54 +98,39 @@ fn extract_template_params(path : String) -> Array[String] {
 }
 
 ///|
+fn clone_json(value : Json) -> Json {
+  value.transform(Replacer((_, v) => Some(v)))
+}
+
+///|
 fn strip_path_params_from_body_schema(
   input_schema : Json,
   path_params : Set[String],
 ) -> (Json, Bool)? {
-  guard input_schema is Object(m) else { return Some((input_schema, true)) }
-  let out : Map[String, Json] = Map([])
-  let mut remaining_props = 0
-  let mut remaining_required = 0
-  for k, v in m {
-    if k == "properties" {
-      match v {
-        Object(props) => {
-          let filtered : Map[String, Json] = Map([])
-          for pk, pv in props {
-            if !path_params.contains(pk) {
-              filtered[pk] = pv
-              remaining_props += 1
-            }
-          }
-          out["properties"] = Json::object(filtered)
-        }
-        _ => out[k] = v
-      }
-    } else if k == "required" {
-      match v {
-        Array(reqs) => {
-          let filtered_reqs : Array[Json] = []
-          for r in reqs {
-            if r is String(name) && !path_params.contains(name) {
-              filtered_reqs.push(r)
-              remaining_required += 1
-            }
-          }
-          if filtered_reqs.length() > 0 {
-            out["required"] = Json::array(filtered_reqs)
-          }
-        }
-        _ => out[k] = v
-      }
-    } else {
-      out[k] = v
-    }
+  // The same operation metadata also supplies MCP inputSchema.
+  let body = clone_json(input_schema)
+  guard body is Object(fields) else { return Some((body, true)) }
+  if @schema.is_dynamic_map_schema(body) {
+    let required = fields.get("minProperties") is Some(Number(n, ..)) && n > 0.0
+    return Some((body, required))
   }
-  if remaining_props == 0 {
-    None
+  guard fields.get("properties") is Some(Object(props)) else { return None }
+  for name in path_params {
+    props.remove(name)
+  }
+  guard !props.is_empty() else { return None }
+  guard fields.get("required") is Some(Array(required)) else {
+    return Some((body, false))
+  }
+  let remaining = required.filter(key => {
+    key is String(name) && !path_params.contains(name)
+  })
+  if remaining.is_empty() {
+    fields.remove("required")
   } else {
-    Some((Json::object(out), remaining_required > 0))
+    fields["required"] = Json::array(remaining)
   }
+  Some((body, !remaining.is_empty()))
 }
 
 ///|
@@ -172,7 +157,7 @@ fn extract_query_parameters(
     p["name"] = Json::string(pk)
     p["in"] = Json::string("query")
     p["required"] = Json::boolean(required_set.contains(pk))
-    p["schema"] = pv
+    p["schema"] = clone_json(pv)
     params.push(Json::object(p))
   }
   params
@@ -219,7 +204,7 @@ pub fn[Env] render_openapi_json(
       let pschema = prop_schema(op.input_schema, pname).unwrap_or(
         Json::object(Map([("type", Json::string("string"))])),
       )
-      p["schema"] = pschema
+      p["schema"] = clone_json(pschema)
       parameters.push(Json::object(p))
     }
 
@@ -273,7 +258,7 @@ pub fn[Env] render_openapi_json(
       ok_resp["description"] = Json::string("Success")
     } else {
       let ok_media : Map[String, Json] = Map([])
-      ok_media["schema"] = op.output_schema
+      ok_media["schema"] = clone_json(op.output_schema)
       let ok_content : Map[String, Json] = Map([])
       ok_content["application/json"] = Json::object(ok_media)
       ok_resp["description"] = Json::string("Success")

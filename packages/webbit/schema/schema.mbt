@@ -145,16 +145,23 @@ pub fn is_query_bindable_schema(prop_json : Json) -> Bool {
 }
 
 ///|
-/// Return true if the root schema is a dynamic map (`type: "object"` with
-/// `additionalProperties` and no declared `properties`), which cannot be bound
-/// as typed URL query parameters in OpenAPI or HTTP query merge.
-pub fn[T] Schema::is_dynamic_map(self : Schema[T]) -> Bool {
-  guard self.declaration.force().json is Object(m) else { return false }
+/// Return true if a JSON Schema node is a dynamic map (`type: "object"` with
+/// `additionalProperties` as a schema object or `true` and no declared `properties`).
+pub fn is_dynamic_map_schema(node : Json) -> Bool {
+  guard node is Object(m) else { return false }
   match (m.get("type"), m.get("properties"), m.get("additionalProperties")) {
     (Some(String("object")), None, Some(Object(_))) => true
     (Some(String("object")), None, Some(True)) => true
     _ => false
   }
+}
+
+///|
+/// Return true if the root schema is a dynamic map (`type: "object"` with
+/// `additionalProperties` and no declared `properties`), which cannot be bound
+/// as typed URL query parameters in OpenAPI or HTTP query merge.
+pub fn[T] Schema::is_dynamic_map(self : Schema[T]) -> Bool {
+  is_dynamic_map_schema(self.declaration.force().json)
 }
 
 ///|
