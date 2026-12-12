@@ -171,17 +171,17 @@ fn merge_http_input(
     }
   }
 
-  if errs.length() > 0 {
-    let has_conflict = errs
-      .iter()
-      .any(e => e.code == "input.duplicate_conflict")
-    let code = if has_conflict {
-      "input.duplicate_conflict"
-    } else {
-      "input.invalid"
+  if errs.is_empty() {
+    return Ok(Json::object(merged))
+  }
+  // Fault::validation takes its pointer from the first field error.
+  if errs.search_by(e => e.code == "input.duplicate_conflict") is Some(idx) {
+    if idx > 0 {
+      let conflict = errs.remove(idx)
+      errs.insert(0, conflict)
     }
-    Err(@spec.Fault::validation(errs, code~))
+    Err(@spec.Fault::validation(errs, code=errs[0].code))
   } else {
-    Ok(Json::object(merged))
+    Err(@spec.Fault::validation(errs))
   }
 }

@@ -163,3 +163,27 @@ test "enforce_cookie_csrf allows GET and blocks unsafe methods without trusted O
   ])
   assert_true(enforce_cookie_csrf(good, ["https://app.example.com"]) is None)
 }
+
+///|
+test "query conversion errors cannot displace the conflict pointer" {
+  let schema : @schema.Schema[(Array[String], Int32)] = @schema.object(b => {
+    let tags = b.req("tags", @schema.array(@schema.string()), a => a.0)
+    let limit = b.req("limit", @schema.int(), a => a.1)
+    r => (r.get(tags), r.get(limit))
+  })
+  for
+    query in [
+      [("tags", "open"), ("limit", "abc")],
+      [("limit", "abc"), ("tags", "open")],
+    ] {
+    let req = HttpRequest::json(Post, "/items", { "tags": ["closed"] }, query~)
+    guard merge_http_input(req, Map([]), schema.json_schema()) is Err(f) else {
+      fail("expected a conflict")
+    }
+    assert_eq((f.code, f.pointer), ("input.duplicate_conflict", Some("/tags")))
+    assert_eq(f.field_errors.map(e => (e.code, e.pointer)), [
+      ("input.duplicate_conflict", "/tags"),
+      ("type.expected_integer", "/limit"),
+    ])
+  }
+}
