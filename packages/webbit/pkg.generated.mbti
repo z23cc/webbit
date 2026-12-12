@@ -70,7 +70,7 @@ pub fn render_document(title~ : String, @html.Html, head_extra? : Array[@html.Ht
 
 pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
 
-pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[@html.Html, @spec.Fault]
+pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], draft? : Bool, fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[@html.Html, @spec.Fault]
 
 pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> @json.Json
 

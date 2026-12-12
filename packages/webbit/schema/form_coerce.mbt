@@ -283,8 +283,263 @@ fn format_json_scalar_for_form(val : Json) -> Result[String, String] {
 }
 
 ///|
+fn form_prefill_fault(pointer : String) -> FieldError {
+  {
+    pointer,
+    code: "form.lossy_prefill",
+    message: "prefilled value at '\{pointer}' would change when its form control is submitted",
+  }
+}
+
+///|
+/// Mirrors `render_op_form`: string enums and booleans render as `<select>`.
+fn form_select_options(prop_schema : Json?) -> Array[String]? {
+  guard prop_schema is Some(s) else { return None }
+  guard unwrap_nullable_schema(s) is Object(m) else { return None }
+  if m.get("enum") is Some(Array(items)) && !items.is_empty() {
+    let out : Array[String] = []
+    let mut all_strings = true
+    for item in items {
+      match item {
+        String(v) => out.push(v)
+        _ => all_strings = false
+      }
+    }
+    if all_strings {
+      return Some(out)
+    }
+  }
+  if m.get("type") == Some(Json::string("boolean")) {
+    Some(["true", "false"])
+  } else {
+    None
+  }
+}
+
+///|
+/// Single-line inputs strip newlines, form submission normalizes them in
+/// option values, and HTML cannot carry NUL.
+fn form_text_control_loses(raw : String) -> Bool {
+  for ch in raw {
+    if ch == '\r' || ch == '\n' || ch == '\u{0000}' {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The pairs that the controls rendered for `rows` submit, or the pointer of the
+/// first row its control cannot hold. Array `rows` include their placeholder row.
+fn form_control_pairs(
+  key : String,
+  prop_schema : Json?,
+  rows : Array[String],
+) -> Result[Array[(String, String)], FieldError] {
+  let ptr = join_pointer("", key)
+  let is_array = form_array_item_schema(prop_schema) is Some(_)
+  for idx, raw in rows {
+    if form_text_control_loses(raw) {
+      let at = if is_array { join_pointer(ptr, idx.to_string()) } else { ptr }
+      return Err(form_prefill_fault(at))
+    }
+  }
+  if is_array {
+    return Ok(rows.map(raw => (key, raw)))
+  }
+  let raw = if rows.is_empty() { "" } else { rows[0] }
+  match form_select_options(prop_schema) {
+    Some(options) if !options.contains(raw) => Ok([(key, "")])
+    _ => Ok([(key, raw)])
+  }
+}
+
+///|
+fn form_prop_default(prop_schema : Json) -> Json? {
+  if prop_schema is Object(m) && m.get("default") is Some(d) {
+    return Some(d)
+  }
+  match unwrap_nullable_schema(prop_schema) {
+    Object(m) => m.get("default")
+    _ => None
+  }
+}
+
+///|
+fn form_json_same(a : Json, b : Json) -> Bool {
+  match (a, b) {
+    (Number(x, ..), Number(y, ..)) => x == y
+    (Array(xs), Array(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i, x in xs {
+        if !form_json_same(x, ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    _ => a == b
+  }
+}
+
+///|
+/// Business prefill for one field: `explicit` rows win, a missing key falls back
+/// to the published default. Returns the rows to render, or `None` when nothing
+/// is prefilled.
+fn form_business_rows(
+  input_schema : Json,
+  key : String,
+  prop_schema : Json,
+  explicit : Array[String]?,
+) -> Result[Array[String]?, FieldError] {
+  let ptr = join_pointer("", key)
+  let default_val = form_prop_default(prop_schema)
+  let is_array = form_array_item_schema(Some(prop_schema)) is Some(_)
+  // The value the caller means, and the rows that display it.
+  let (expected, shown) : (Json, Array[String]) = match explicit {
+    Some(rows) =>
+      match form_array_item_schema(Some(prop_schema)) {
+        Some(item_schema) => {
+          let items : Array[Json] = []
+          for idx, raw in rows {
+            match
+              form_coerce_scalar(
+                raw,
+                Some(item_schema),
+                join_pointer(ptr, idx.to_string()),
+              ) {
+              Ok(v) => items.push(v)
+              Err(e) => return Err(form_prefill_fault(e.pointer))
+            }
+          }
+          (Json::array(items), rows)
+        }
+        None => {
+          if rows.is_empty() {
+            return Ok(None)
+          }
+          if rows.length() > 1 {
+            return Err(form_prefill_fault(ptr))
+          }
+          match form_coerce_scalar(rows[0], Some(prop_schema), ptr) {
+            Ok(v) => (v, rows)
+            Err(_) => return Err(form_prefill_fault(ptr))
+          }
+        }
+      }
+    None =>
+      match default_val {
+        None | Some(Null) => return Ok(None)
+        Some(Array(items)) => {
+          let rows : Array[String] = []
+          for idx, item in items {
+            match format_json_scalar_for_form(item) {
+              Ok(s) => rows.push(s)
+              Err(_) =>
+                return Err(
+                  form_prefill_fault(join_pointer(ptr, idx.to_string())),
+                )
+            }
+          }
+          (Json::array(items), rows)
+        }
+        Some(d) =>
+          match format_json_scalar_for_form(d) {
+            Ok(s) => (d, [s])
+            Err(_) => return Err(form_prefill_fault(ptr))
+          }
+      }
+  }
+  let display = if is_array { [..shown, ""] } else { shown }
+  let pairs = match form_control_pairs(key, Some(prop_schema), display) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let submitted = match coerce_form_pairs(pairs, input_schema) {
+    Ok(Object(obj)) => obj.get(key)
+    Ok(_) => None
+    Err(errs) => return Err(form_prefill_fault(errs[0].pointer))
+  }
+  let effective = match submitted {
+    Some(v) => Some(v)
+    None => default_val
+  }
+  match effective {
+    Some(actual) if form_json_same(expected, actual) => Ok(Some(display))
+    Some(Array(actual)) if expected is Array(wanted) && submitted is Some(_) => {
+      let mut idx = 0
+      while idx < wanted.length() &&
+            idx < actual.length() &&
+            form_json_same(wanted[idx], actual[idx]) {
+        idx += 1
+      }
+      Err(form_prefill_fault(join_pointer(ptr, idx.to_string())))
+    }
+    _ => Err(form_prefill_fault(ptr))
+  }
+}
+
+///|
+/// The rows each rendered form control shows, checked so that an unedited
+/// submission decodes to the value being shown.
+///
+/// - Business prefill (`draft=false`): an explicit `values` entry wins and a
+///   missing key falls back to the field's published default. Every prefilled
+///   field must survive its control, the submission, `coerce_form_pairs`, and
+///   default filling unchanged, or this returns `form.lossy_prefill` with the
+///   field or array element pointer.
+/// - Draft redisplay (`draft=true`): `values` are the raw submitted rows (see
+///   `form_pairs_to_values`). They keep their order, blanks, and text, and get
+///   no defaults. Only characters a single-line control cannot hold are rejected.
+///
+/// Arrays get a blank row unless the draft already ends in one. Secret
+/// fields and `skip` keys (route path parameters) never echo a value.
+pub fn form_prefill_rows(
+  input_schema : Json,
+  values : Map[String, Array[String]],
+  draft~ : Bool = false,
+  skip~ : Set[String] = Set([]),
+) -> Result[Map[String, Array[String]], FieldError] {
+  let out : Map[String, Array[String]] = Map([])
+  guard input_schema is Object(m) && m.get("properties") is Some(Object(props)) else {
+    return Ok(out)
+  }
+  for key, prop_schema in props {
+    if skip.contains(key) {
+      continue
+    }
+    let is_array = form_array_item_schema(Some(prop_schema)) is Some(_)
+    let blank : Array[String] = if is_array { [""] } else { [] }
+    if json_contains_write_only(prop_schema) {
+      out[key] = blank
+      continue
+    }
+    if draft {
+      let rows = values.get(key).unwrap_or([]).copy()
+      if is_array && (rows.is_empty() || rows[rows.length() - 1] != "") {
+        rows.push("")
+      }
+      if form_control_pairs(key, Some(prop_schema), rows) is Err(e) {
+        return Err(e)
+      }
+      out[key] = rows
+    } else {
+      match
+        form_business_rows(input_schema, key, prop_schema, values.get(key)) {
+        Ok(Some(rows)) => out[key] = rows
+        Ok(None) => out[key] = blank
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(out)
+}
+
+///|
 /// Verify that an input sample round-trips identically through HTML form
-/// projection (`encode -> form pairs + path_params -> coerce_form_pairs -> decode`).
+/// projection (`encode -> form controls + path_params -> coerce_form_pairs -> decode`).
 pub fn[T : Eq] Schema::roundtrips_via_form(
   self : Schema[T],
   sample : T,
@@ -294,6 +549,7 @@ pub fn[T : Eq] Schema::roundtrips_via_form(
   guard encoded is Object(obj) else {
     return Err("form round-trip requires an object root input")
   }
+  let input_schema = self.declaration.force().json
   let pairs : Array[(String, String)] = []
   let path_map : Map[String, String] = Map([])
   for k, v in obj {
@@ -304,31 +560,35 @@ pub fn[T : Eq] Schema::roundtrips_via_form(
       }
       continue
     }
+    let rows : Array[String] = []
     match v {
       Array(items) => {
         for item in items {
           match format_json_scalar_for_form(item) {
-            Ok(s) => pairs.push((k, s))
+            Ok(s) => rows.push(s)
             Err(msg) => return Err("array field '\{k}': \{msg}")
           }
         }
         // Mirror render_op_form's trailing blank array input so required empty
         // arrays (`[]`) round-trip identically to real browser form submissions.
-        pairs.push((k, ""))
+        rows.push("")
       }
       other =>
         match format_json_scalar_for_form(other) {
-          Ok(s) => pairs.push((k, s))
+          Ok(s) => rows.push(s)
           Err(msg) => return Err("field '\{k}': \{msg}")
         }
     }
+    match form_control_pairs(k, form_prop_schema(input_schema, k), rows) {
+      Ok(control_pairs) => pairs.append(control_pairs)
+      Err(e) =>
+        return Err(
+          "field '\{e.pointer}' cannot be shown unchanged in its form control (CR, LF, or NUL)",
+        )
+    }
   }
   let coerced = match
-    coerce_form_pairs(
-      pairs,
-      self.declaration.force().json,
-      path_params=path_map,
-    ) {
+    coerce_form_pairs(pairs, input_schema, path_params=path_map) {
     Ok(j) => j
     Err(errs) => {
       let msg = errs.map(e => "\{e.pointer}:\{e.code}").join(", ")

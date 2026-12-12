@@ -24,7 +24,7 @@ pub fn raw_trusted(String) -> Html
 
 pub fn render_document(title~ : String, Html, head_extra? : Array[Html], lang? : String) -> Html
 
-pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[Html, @spec.Fault]
+pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], draft? : Bool, fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[Html, @spec.Fault]
 
 pub fn text(String) -> Html
 

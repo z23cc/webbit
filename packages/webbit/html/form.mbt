@@ -152,24 +152,6 @@ fn schema_enum_strings(m : Map[String, Json]) -> Array[String]? {
 }
 
 ///|
-fn schema_default_str(m : Map[String, Json]) -> String? {
-  match m.get("default") {
-    Some(String(s)) => Some(s)
-    Some(True) => Some("true")
-    Some(False) => Some("false")
-    Some(Number(n, ..)) => {
-      let i = n.to_int()
-      if i.to_double() == n {
-        Some(i.to_string())
-      } else {
-        Some(n.to_string())
-      }
-    }
-    _ => None
-  }
-}
-
-///|
 fn is_safe_form_action(action : String) -> Bool {
   is_safe_url(action) && !action.has_prefix("#")
 }
@@ -205,11 +187,16 @@ fn push_field_error(
 ///   renders `<input type="password" autocomplete="off">` and NEVER echoes submitted `values`.
 /// - Aligns both `Fault.field_errors` and top-level `Fault.pointer` (e.g. `TitleTaken`
 ///   with `pointer=Some("/title")`) to inline `aria-invalid` / `role="alert"` field errors.
+/// - `values` are business values by default: a missing key shows the field's default,
+///   and a value that an unedited submission would change returns `form.lossy_prefill`
+///   with the field pointer (see `@schema.form_prefill_rows`). Pass `draft=true` to
+///   redisplay a failed submission's raw rows (`form_pairs_to_values`) unchanged.
 pub fn[I, O, E] render_op_form(
   spec : @spec.OpSpec[I, O, E],
   action~ : String,
   verb~ : @spec.HttpMethod = Post,
   values~ : Map[String, Array[String]] = Map([]),
+  draft~ : Bool = false,
   fault? : @spec.Fault,
   csrf_token? : String,
   submit_label~ : String = "Submit",
@@ -398,6 +385,18 @@ pub fn[I, O, E] render_op_form(
     }
     rendered_props.insert(prop_name)
   }
+  let prefill = match
+    @schema.form_prefill_rows(input_schema, values, draft~, skip=path_params) {
+    Ok(rows) => rows
+    Err(fe) =>
+      return Err(
+        @spec.Fault::validation(
+          [fe],
+          code="form.lossy_prefill",
+          message="op '\{spec.name}' form cannot show a prefilled value without changing it",
+        ),
+      )
+  }
 
   // Align both Fault.field_errors and single Fault.pointer to rendered fields.
   let field_err_map : Map[String, Array[String]] = Map([])
@@ -510,21 +509,8 @@ pub fn[I, O, E] render_op_form(
     if has_err {
       described_ids.push(err_id)
     }
-    let submitted = if write_only {
-      []
-    } else {
-      values.get(prop_name).unwrap_or([])
-    }
-    let single_val = if write_only {
-      ""
-    } else if !submitted.is_empty() {
-      submitted[0]
-    } else {
-      match schema_default_str(raw_meta) {
-        Some(v) => v
-        None => schema_default_str(eff_meta).unwrap_or("")
-      }
-    }
+    let rows = prefill.get(prop_name).unwrap_or([])
+    let single_val = if write_only || rows.is_empty() { "" } else { rows[0] }
 
     let ty = schema_json_string(eff_meta, "type").unwrap_or("string")
     let field_nodes : Array[Html] = []
@@ -544,14 +530,6 @@ pub fn[I, O, E] render_op_form(
         "text"
       }
       let fs_children : Array[Html] = [el("legend", children=[text(prop_name)])]
-      let non_empty_vals : Array[String] = []
-      if !write_only {
-        for v in submitted {
-          if v != "" {
-            non_empty_vals.push(v)
-          }
-        }
-      }
       let render_item_input = fn(idx : Int32, val : String) -> Html {
         let attrs : Array[(String, String)] = [
           ("type", input_type),
@@ -581,10 +559,10 @@ pub fn[I, O, E] render_op_form(
         }
         el("input", attrs~)
       }
-      for idx, val in non_empty_vals {
+      let item_rows = if write_only || rows.is_empty() { [""] } else { rows }
+      for idx, val in item_rows {
         fs_children.push(render_item_input(idx, val))
       }
-      fs_children.push(render_item_input(non_empty_vals.length(), ""))
       if desc is Some(d) {
         fs_children.push(
           el("small", attrs=[("id", help_id), ("class", "webbit-field-help")], children=[

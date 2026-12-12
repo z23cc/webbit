@@ -126,6 +126,22 @@ list. `verify.unrepresentable_query_field` covers other unsupported shapes
 or nulls. `verify.query_roundtrip_mismatch` identifies the method, zero-based
 sample index and failing field on a sample conversion.
 
+## Form values and drafts
+
+Pass stored business values to `render_op_form` in `values`. Missing fields use
+their published defaults. If a control would change a supplied value on submit,
+rendering returns `form.lossy_prefill` with a field or array pointer such as
+`/tags/1`. WebMCP sample checks also test the form controls.
+
+For a failed submission, pass `form_pairs_to_values(pairs)` with `draft=true`.
+This keeps submitted rows in order, including blank array inputs, without
+refilling defaults. Controls still reject CR, LF and NUL.
+
+The Issues example shows the original multiline title separately and requires
+an explicit replacement. This works because a blank title cannot be saved.
+For optional fields or lists, preserve the original value until the user
+chooses how to change it.
+
 ## MCP structured results
 
 For direct tools, read `outputSchema` and `_meta.webbit_output_mode` on the

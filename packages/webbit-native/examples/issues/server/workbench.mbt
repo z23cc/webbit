@@ -123,6 +123,7 @@ fn render_workbench_page(
       action="/",
       verb=Get,
       values=filter_values,
+      draft=!filter_values.is_empty(),
       fault?=filter_fault,
       submit_label="Filter Issues",
       id_prefix="filter",
@@ -171,31 +172,77 @@ fn render_workbench_page(
         focus_title = item.title
       }
     }
-    let r_vals = if rename_target_id == Some(focus_id) {
-      rename_values
-    } else {
-      Map([("title", [focus_title])])
-    }
-    let rename_form = match
+    let action = "/ui/issues/\{focus_id}/rename"
+    let spec = @api.rename_issue_spec()
+    let render_rename = fn(values, draft, replacing) {
       @wb.render_op_form(
-        @api.rename_issue_spec(),
-        action="/ui/issues/\{focus_id}/rename",
-        values=r_vals,
+        spec,
+        action~,
+        values~,
+        draft~,
         fault?=rename_fault,
         csrf_token?=csrf_opt,
-        submit_label="Rename \{focus_id}",
+        submit_label=if replacing {
+          "Replace title of \{focus_id}"
+        } else {
+          "Rename \{focus_id}"
+        },
         id_prefix="rename",
-      ) {
+      )
+    }
+    // The stored title determines whether replacement is needed, even on a failed draft.
+    let initial = render_rename(Map([("title", [focus_title])]), false, false)
+    let replace_title = match initial {
+      Err(f) => f.code == "form.lossy_prefill" && f.pointer == Some("/title")
+      Ok(_) => false
+    }
+    let rendered = if rename_target_id == Some(focus_id) {
+      render_rename(rename_values, true, replace_title)
+    } else if replace_title {
+      render_rename(Map([]), false, true)
+    } else {
+      initial
+    }
+    let rename_form = match rendered {
       Ok(h) => h
       Err(f) =>
         @wb.el("p", attrs=[("role", "alert")], children=[@wb.text(f.message)])
     }
-    sections.push(
-      @wb.el("section", children=[
-        @wb.el("h2", children=[@wb.text("Rename Issue (\{focus_id})")]),
-        rename_form,
-      ]),
-    )
+    let rename_children : Array[@wb.Html] = [
+      @wb.el("h2", children=[@wb.text("Rename Issue (\{focus_id})")]),
+    ]
+    if replace_title {
+      rename_children.push(
+        @wb.el("p", attrs=[("class", "webbit-replace-note")], children=[
+          @wb.text(
+            "The stored title has line breaks or characters a single-line field cannot show. Type a replacement title, or abandon to keep it unchanged.",
+          ),
+        ]),
+      )
+      rename_children.push(
+        @wb.el(
+          "pre",
+          attrs=[
+            ("class", "webbit-original-value"),
+            ("data-original-for", "title"),
+          ],
+          children=[@wb.text(focus_title)],
+        ),
+      )
+    }
+    rename_children.push(rename_form)
+    if replace_title {
+      rename_children.push(
+        @wb.el("p", children=[
+          @wb.el(
+            "a",
+            attrs=[("href", "/"), ("class", "webbit-abandon-replace")],
+            children=[@wb.text("Abandon replacement")],
+          ),
+        ]),
+      )
+    }
+    sections.push(@wb.el("section", children=rename_children))
   }
 
   // 3. Zero-JS Create Issue form (carries secret `audit_token` password input -> intentionally non-WebMCP)
@@ -204,6 +251,7 @@ fn render_workbench_page(
       @api.create_issue_spec(),
       action="/ui/issues/create",
       values=create_values,
+      draft=create_fault is Some(_),
       fault?=create_fault,
       csrf_token?=csrf_opt,
       submit_label="Create Issue",

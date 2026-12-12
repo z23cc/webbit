@@ -362,7 +362,12 @@ test "render_op_form enforces runtime fail-closed gates, array(secret) no-echo, 
     output=simple_out_schema(),
   )
   let ws_html = match
-    render_op_form(ws_spec, action="/ws", values=Map([("level", ["bogus"])])) {
+    render_op_form(
+      ws_spec,
+      action="/ws",
+      values=Map([("level", ["bogus"])]),
+      draft=true,
+    ) {
     Ok(h) => h.render()
     Err(f) => fail("expected ws_spec render Ok: \{f.code}")
   }

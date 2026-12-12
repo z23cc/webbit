@@ -262,9 +262,9 @@ pub fn decode_form_input(
 }
 
 ///|
-/// Convert decoded form pairs into a `Map[String, Array[String]]` suitable for
-/// re-populating `render_op_form(..., values=...)` on validation errors, excluding
-/// reserved fields such as `_csrf`.
+/// Convert decoded form pairs into the raw submitted rows of a draft, excluding
+/// reserved fields such as `_csrf`. Redisplay them with
+/// `render_op_form(..., values=..., draft=true)`: they are control text, not business values.
 pub fn form_pairs_to_values(
   pairs : Array[(String, String)],
   reserved_keys~ : Array[String] = ["_csrf"],
