@@ -38,6 +38,8 @@ pub fn[Env] App::new() -> App[Env] {
 ///|
 /// Register a type-erased operation constructed via `bind(spec, policy, handler)`.
 pub fn[Env] App::add(self : App[Env], op : Op[Env]) -> Unit {
+  // Keep the registry independent of the caller's mutable op.meta JSON.
+  let op = { ..op, meta: op.meta(), }
   self.ops.push(op)
   if !self.ops_by_name.contains(op.meta.name) {
     self.ops_by_name[op.meta.name] = op
@@ -63,7 +65,7 @@ pub fn[Env] App::register_raw_decl(
 ///|
 /// Return read-only metadata for all registered operations in registration order.
 pub fn[Env] App::all_ops(self : App[Env]) -> Array[OpMeta] {
-  self.ops.map(op => op.meta)
+  self.ops.map(op => op.meta())
 }
 
 ///|
@@ -355,7 +357,22 @@ pub fn[Env] App::list_toolsets(
 }
 
 ///|
-/// Progressive discovery filtered strictly by `Access`, optional `toolset`,
+/// Count visible MCP tools without materializing their discovery schemas.
+pub fn[Env] App::mcp_tool_count(
+  self : App[Env],
+  principal? : Principal,
+) -> Int32 {
+  let mut count = 0
+  for op in self.ops {
+    if op.meta.mcp is Some(_) && access_allows(op.meta.access, principal) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+/// Progressive discovery with independent input and output schemas, filtered strictly by `Access`, optional `toolset`,
 /// and optional surface filter (`mcp_only`).
 pub fn[Env] App::discover(
   self : App[Env],
@@ -373,7 +390,7 @@ pub fn[Env] App::discover(
       continue
     }
     if access_allows(m.access, principal) {
-      out.push(m)
+      out.push(op.meta())
     }
   }
   out

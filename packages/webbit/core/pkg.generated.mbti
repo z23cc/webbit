@@ -41,6 +41,7 @@ pub async fn[Env] App::invoke_deferred(Self[Env], String, Env, Principal?, () ->
 pub async fn[Env] App::invoke_mcp_tool(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]?
 pub async fn[Env] App::invoke_mcp_tool_with_shape(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[(@json.Json, McpOutputMode), @spec.Fault]?
 pub fn[Env] App::list_toolsets(Self[Env], principal? : Principal, mcp_only? : Bool) -> Array[String]
+pub fn[Env] App::mcp_tool_count(Self[Env], principal? : Principal) -> Int32
 pub fn[Env] App::new() -> Self[Env]
 pub fn[Env] App::register_raw_decl(Self[Env], RawRouteDecl) -> Unit
 pub fn[Env] App::verify(Self[Env], strict? : Bool) -> Array[VerifyIssue]

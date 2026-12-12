@@ -168,16 +168,11 @@ fn parse_rpc_id(raw : Json) -> JsonRpcId? {
 }
 
 ///|
-fn copy_json(value : Json) -> Json {
-  value.transform(Replacer((_, v) => Some(v)))
-}
-
-///|
 /// Independent `structuredContent` schema for `op`, projected by the same
 /// `McpOutputMode` that `tool_ok_result` uses.
 fn mcp_output_schema(op : @core.OpMeta) -> (Json, @core.McpOutputMode) {
   let mode = @core.McpOutputMode::of_output_schema(op.output_schema)
-  let business = copy_json(op.output_schema)
+  let business = op.output_schema
   let schema = match mode {
     Object => business
     Value => fixed_object_schema([("value", business)])
@@ -205,7 +200,7 @@ fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
   let obj : Map[String, Json] = Map([])
   obj["name"] = Json::string(tool_name)
   obj["description"] = Json::string(op.summary)
-  obj["inputSchema"] = copy_json(op.input_schema)
+  obj["inputSchema"] = op.input_schema
   obj["outputSchema"] = output_schema
   obj["annotations"] = Json::object(ann)
   obj["_meta"] = output_mode_meta(mode)
@@ -496,8 +491,7 @@ fn[Env] McpServer::is_progressive_active(
 ) -> Bool {
   match self.config.exposure {
     Direct => false
-    Progressive(threshold~) =>
-      self.app.discover(principal?, mcp_only=true).length() > threshold
+    Progressive(threshold~) => self.app.mcp_tool_count(principal?) > threshold
   }
 }
 
@@ -627,12 +621,11 @@ fn[Env] McpServer::handle_tools_list(
         ),
       )
   }
-  let visible = self.app.discover(principal?, mcp_only=true)
   let tools : Array[Json] = if self.is_progressive_active(principal) {
     progressive_meta_tool_descriptors()
   } else {
     let out : Array[Json] = []
-    for op in visible {
+    for op in self.app.discover(principal?, mcp_only=true) {
       if tool_descriptor_json(op) is Some(desc) {
         out.push(desc)
       }
@@ -716,7 +709,7 @@ fn[Env] McpServer::handle_progressive_describe(
           ("summary", Json::string(op.summary)),
           ("effect", Json::string(effect_str)),
           ("idempotent", Json::boolean(op.idempotent)),
-          ("input_schema", copy_json(op.input_schema)),
+          ("input_schema", op.input_schema),
           ("output_schema", output_schema),
           ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
           ("_meta", output_mode_meta(mode)),

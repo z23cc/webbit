@@ -232,3 +232,69 @@ async test "direct MCP HTTP and progressive STDIO share replayed structured outp
     }
   }
 }
+
+///|
+async test "public schema edits cannot change MCP declarations or cross-transport replay" {
+  let app : @wb.App[Unit] = @wb.App::new()
+  let spec = f6_spec(
+    "lookup",
+    f6_nullable_record_schema(),
+    None,
+    effect=Mutating,
+  )
+  let mut runs = 0
+  let op = @wb.bind(spec, @wb.Policy::public_unit(), (_, _) => {
+    runs += 1
+    None
+  })
+  guard op.meta.output_schema is Object(public_doc) else {
+    fail("expected schema")
+  }
+  public_doc["type"] = Json::string("object")
+  app.add(op)
+  let h = @tk.TestHarness::new(app, authenticator=F6ReplayAuthenticator::{ })
+  let progressive = @wb.McpServer::new(
+    app,
+    config=@wb.McpConfig::new(exposure=Progressive(threshold=0), deps=h.deps),
+  )
+  let session = @wb.StdioSession::new(
+    progressive,
+    identity=@wb.Identity::new(subject="f6-replay"),
+  )
+  assert_eq(h.verify(strict=true), [])
+  assert_eq(progressive.verify(), [])
+  let req = f6_rpc("tools/call", {
+    "name": "lookup",
+    "arguments": {},
+    "_meta": { "idempotencyKey": "sample" },
+  })
+  let other_req = f6_call("webbit_call_op", {
+    "tool_name": "lookup",
+    "arguments": {},
+    "idempotency_key": "sample",
+  })
+  let first = f6_rpc_result(f6_http_rpc(h, req))
+  guard first is { "structuredContent": { "value": Null, .. }, .. } else {
+    fail("nullable records must be wrapped")
+  }
+  let control = f6_rpc_result(f6_stdio_rpc(session, other_req))
+  assert_eq(control, first)
+  for meta in [op.meta(), app.discover(mcp_only=true)[0], app.all_ops()[0]] {
+    guard meta.output_schema is Object(doc) else { fail("expected schema") }
+    doc["type"] = Json::string("object")
+    guard meta.input_schema is Object(input) else { fail("expected schema") }
+    input["type"] = Json::string("string")
+  }
+  let fresh = app.discover(mcp_only=true)[0]
+  assert_eq(fresh.output_schema, spec.output.json_schema())
+  assert_eq(fresh.input_schema, spec.input.json_schema())
+  for (server, indirect) in [(h.mcp, false), (progressive, true)] {
+    let entry = f6_discovery_entries(server, indirect)[0]
+    assert_eq(f6_output_declaration(entry, indirect).1, "value")
+  }
+  let direct = f6_rpc_result(f6_http_rpc(h, req))
+  let other = f6_rpc_result(f6_stdio_rpc(session, other_req))
+  assert_eq(runs, 1)
+  assert_eq(direct, other)
+  assert_eq(first, direct)
+}

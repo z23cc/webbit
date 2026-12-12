@@ -82,6 +82,7 @@ pub fn RequestMeta::new(replay_key? : String) -> RequestMeta {
 /// Opaque, type-erased operation stored in `App[Env]`.
 pub struct Op[Env] {
   meta : OpMeta
+  priv describe : () -> OpMeta
   priv call_erased : async (
     Env,
     Principal?,
@@ -93,9 +94,9 @@ pub struct Op[Env] {
 }
 
 ///|
-/// Return the read-only `OpMeta` descriptor for this erased operation.
+/// Return metadata with fresh input and output schemas from the bound declaration.
 pub fn[Env] Op::meta(self : Op[Env]) -> OpMeta {
-  self.meta
+  (self.describe)()
 }
 
 ///|
@@ -111,19 +112,21 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   run : async (C, I) -> O raise E,
 ) -> Op[Env] {
   let fault_catalog = spec.error_samples.map(e => @spec.IntoFault::fault(e))
-  let meta : OpMeta = {
-    name: spec.name,
-    toolset: spec.toolset,
-    summary: spec.summary,
-    access: policy.access,
-    effect: spec.effect,
-    idempotent: spec.idempotent,
-    input_schema: spec.input.json_schema(),
-    output_schema: spec.output.json_schema(),
-    http: spec.http,
-    mcp: spec.mcp,
-    webmcp: spec.webmcp,
-    fault_catalog,
+  let describe = fn() -> OpMeta {
+    {
+      name: spec.name,
+      toolset: spec.toolset,
+      summary: spec.summary,
+      access: policy.access,
+      effect: spec.effect,
+      idempotent: spec.idempotent,
+      input_schema: spec.input.json_schema(),
+      output_schema: spec.output.json_schema(),
+      http: spec.http,
+      mcp: spec.mcp,
+      webmcp: spec.webmcp,
+      fault_catalog,
+    }
   }
   let self_check = fn(
     strict : Bool,
@@ -521,5 +524,5 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       }
     }
   }
-  { meta, call_erased, self_check, }
+  { meta: describe(), describe, call_erased, self_check, }
 }
