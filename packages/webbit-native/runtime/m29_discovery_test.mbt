@@ -57,6 +57,15 @@ async test "M29 anonymous llms discovery advertises authentication and budgets t
   assert_false(doc.contains("issues_rename"))
   assert_false(doc.contains("bearerAuth"))
 
+  let no_description = @wb.Router::new(
+    app,
+    authenticator=auth,
+    config=@wb.RouterConfig::new(
+      discovery=@wb.DiscoveryConfig::new(description=""),
+    ),
+  )
+  assert_true(m29_llms(no_description).contains("> \{hint}\n"))
+
   let editor = m29_llms(router, headers=[("Authorization", "Bearer m29-editor")])
   assert_true(
     editor.contains("`issues_rename` [PATCH /issues/{id}]"),

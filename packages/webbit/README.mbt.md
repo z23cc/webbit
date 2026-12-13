@@ -795,7 +795,9 @@ current declarations and samples. It cannot inspect historical receipts.
 - A successful replay returns the original stored JSON. The kernel first
   decodes it against the current output schema. If decoding fails, callers
   receive `internal.output_contract` (500). The receipt stays intact and
-  the handler never runs. Migrate incompatible results before rollout.
+  the handler never runs. Decoding can normalize a value, for example by
+  trimming whitespace, while replay preserves the original JSON. Check
+  those values and migrate incompatible results before rollout.
 
 Drain in-flight writes before migrating receipts. Keep the original
 binding and store available until affected keys expire or are reconciled.

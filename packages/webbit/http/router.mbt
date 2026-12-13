@@ -374,7 +374,12 @@ fn[Env] Router::discovery_for(
     return config
   }
   let hint = "Authenticate using this host's configured method to discover capabilities available to your identity."
-  { ..config, description: "\{config.description} \{hint}", }
+  let description = if config.description.is_empty() {
+    hint
+  } else {
+    "\{config.description} \{hint}"
+  }
+  { ..config, description, }
 }
 
 ///|
