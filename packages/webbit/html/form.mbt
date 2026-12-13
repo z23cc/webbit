@@ -120,6 +120,10 @@ fn schema_json_string(m : Map[String, Json], key : String) -> String? {
 }
 
 ///|
+/// Bound automatic expansion independently of supplied prefill and draft rows.
+let max_auto_array_rows : Int32 = 32
+
+///|
 fn schema_json_number_str(m : Map[String, Json], key : String) -> String? {
   match m.get(key) {
     Some(Number(n, ..)) => {
@@ -208,6 +212,8 @@ fn form_input_type(
 ///   and a value that an unedited submission would change returns `form.lossy_prefill`
 ///   with the field pointer (see `@schema.form_prefill_rows`). Pass `draft=true` to
 ///   redisplay a failed submission's raw rows (`form_pairs_to_values`) unchanged.
+/// - Pad arrays to their declared minimum. A minimum above 32 requires enough
+///   existing visible rows or an application-specific form.
 pub fn[I, O, E] render_op_form(
   spec : @spec.OpSpec[I, O, E],
   action~ : String,
@@ -570,9 +576,36 @@ pub fn[I, O, E] render_op_form(
         }
         el("input", attrs~)
       }
-      let item_rows = if write_only || rows.is_empty() { [""] } else { rows }
-      for idx, val in item_rows {
-        fs_children.push(render_item_input(idx, val))
+      let visible = if write_only { [] } else { rows }
+      let minimum = match eff_meta.get("minItems") {
+        Some(Number(n, ..)) => n.to_int().max(0)
+        _ => 0
+      }
+      let inconsistent = eff_meta.get("maxItems") is Some(Number(limit, ..)) &&
+        limit < minimum.to_double()
+      if inconsistent ||
+        (minimum > max_auto_array_rows && visible.length() < minimum) {
+        let message = if inconsistent {
+          "array minimum exceeds its maximum"
+        } else {
+          "array needs more than \{max_auto_array_rows} rows. Supply enough rows or use a custom form."
+        }
+        return Err(
+          @spec.Fault::validation(
+            [
+              {
+                pointer: @schema.join_pointer("", prop_name),
+                code: "form.unrepresentable_field",
+                message,
+              },
+            ],
+            code="form.unrepresentable_field",
+            message~,
+          ),
+        )
+      }
+      for idx in 0..<visible.length().max(minimum).max(1) {
+        fs_children.push(render_item_input(idx, visible.get(idx).unwrap_or("")))
       }
       if desc is Some(d) {
         fs_children.push(

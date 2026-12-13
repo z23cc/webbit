@@ -173,6 +173,13 @@ sample index and failing field on a sample conversion.
 
 ## Form values and drafts
 
+Array controls start with enough rows for `min_items`. A two-reviewer form
+can accept both names on the first submission. Extra blank rows do not make
+an optional field required. The renderer preserves longer drafts and prefill.
+For a minimum above 32, supply enough visible rows or use a custom form.
+Insufficient rows above that limit and contradictory bounds return
+`form.unrepresentable_field` with the field pointer.
+
 Pass stored business values to `render_op_form` in `values`. Missing fields use
 their published defaults. If a control would change a supplied value on submit,
 rendering returns `form.lossy_prefill` with a field or array pointer such as
