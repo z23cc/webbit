@@ -60,9 +60,7 @@ pub fn[Env] render_llms_txt(
     }
   }
   if toolsets.is_empty() {
-    buf.write_string(
-      "## Operations\n\nNo public operations available. Authenticate to discover scoped capabilities.\n",
-    )
+    buf.write_string("## Operations\n\nNo public operations available.\n")
     return buf.to_string()
   }
 

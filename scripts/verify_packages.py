@@ -12,6 +12,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "scripts/fixtures/consumer"
+API_FIXTURE = ROOT / "scripts/fixtures/api"
 # https://www.apache.org/licenses/LICENSE-2.0.txt with whitespace collapsed.
 APACHE_2_SHA256 = "0ffddef9e48f8a09aed5caf2d44f7ba1c1be2d9b8e0a6f693b1635b2d5566645"
 
@@ -52,6 +53,7 @@ def verify_interfaces(workspace: Path) -> None:
     targets = ("native", "js", "wasm-gc")
     moon(workspace, "info", "--frozen", "--target", ",".join(targets))
     core = ("", "schema", "spec", "core", "http", "mcp", "html", "browser", "testkit")
+    checksums = {}
     for folder, packages, backends in (
         ("webbit", core, targets),
         ("webbit-native", ("runtime",), ("native",)),
@@ -62,8 +64,9 @@ def verify_interfaces(workspace: Path) -> None:
             package = Path(module) / rel
             for target in backends:
                 expected = source / rel / "pkg.generated.mbti"
-                if target == "js" and rel == "browser":
-                    expected = ROOT / "scripts/fixtures/api/browser.js.mbti"
+                experimental = target == "js" and rel == "browser"
+                if experimental:
+                    expected = API_FIXTURE / "browser.js.mbti"
                 build = workspace / "_build" / target / "debug/check" / package
                 actual = build / f"{package.name}.mbti"
                 before, after = expected.read_text(), actual.read_text()
@@ -75,6 +78,33 @@ def verify_interfaces(workspace: Path) -> None:
                         tofile=f"{target}/{package}",
                     )
                     raise ValueError("Review the public interface change:\n" + "".join(diff))
+                if not experimental:
+                    declarations = "\n".join(
+                        line.strip()
+                        for line in after.splitlines()
+                        if line.strip() and not line.lstrip().startswith("//")
+                    )
+                    digest = hashlib.sha256(declarations.encode("utf-8")).hexdigest()
+                    checksums[f"{target}/{package.as_posix()}"] = digest
+
+    version = module_id(workspace / "webbit").split("@")[1]
+    series = ".".join(version.split(".")[:2])
+    baseline = API_FIXTURE / f"{series}.sha256"
+    recorded = baseline.read_text().splitlines(keepends=True) if baseline.exists() else []
+    current = [f"{digest}  {name}\n" for name, digest in sorted(checksums.items())]
+    if recorded != current:
+        diff = unified_diff(
+            recorded,
+            current,
+            fromfile=baseline.relative_to(ROOT).as_posix(),
+            tofile=f"{version} release candidate",
+        )
+        raise ValueError(
+            f"Public API freeze for {series}.x changed or is missing. "
+            "Review the public .mbti diff before updating the checksums. "
+            "Breaking changes require a new minor release with migration guidance. "
+            "See scripts/fixtures/api/README.md.\n" + "".join(diff)
+        )
 
 
 def verify_tests(workspace: Path, package: str, *names: str) -> None:
@@ -208,8 +238,8 @@ def main() -> None:
         (workspace / "moon.work").write_text(
             'members = ["./webbit", "./webbit-native", "./consumer", "./stock"]\n'
         )
-        verify_consumer(workspace)
         verify_interfaces(workspace)
+        verify_consumer(workspace)
         output.mkdir(parents=True, exist_ok=True)
         for archive in archives:
             print("Verified", shutil.copy2(archive, output))

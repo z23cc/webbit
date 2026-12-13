@@ -353,7 +353,7 @@ pub fn[Env] Router::verify(
     for
       issue in verify_discovery_budget(
         self.app,
-        self.config.discovery,
+        self.discovery_for(None),
         deps=self.config.deps,
         mcp_mounted=self.config.mcp_mount is Some(_),
         include_mcp_names=self.local_mcp,
@@ -362,6 +362,19 @@ pub fn[Env] Router::verify(
     }
   }
   issues
+}
+
+///|
+fn[Env] Router::discovery_for(
+  self : Router[Env],
+  principal : @core.Principal?,
+) -> DiscoveryConfig {
+  let config = self.config.discovery
+  guard self.authenticator is Some(_) && principal is None else {
+    return config
+  }
+  let hint = "Authenticate using this host's configured method to discover capabilities available to your identity."
+  { ..config, description: "\{config.description} \{hint}", }
 }
 
 ///|
@@ -759,7 +772,7 @@ async fn[Env] Router::dispatch(
     }
     let body = render_llms_txt(
       self.app,
-      self.config.discovery,
+      self.discovery_for(principal),
       deps=self.config.deps,
       principal?,
       mcp_mounted=self.config.mcp_mount is Some(_),
@@ -789,7 +802,7 @@ async fn[Env] Router::dispatch(
     }
     let doc = render_openapi_json(
       self.app,
-      self.config.discovery,
+      self.discovery_for(principal),
       principal?,
       deps=self.config.deps,
     )

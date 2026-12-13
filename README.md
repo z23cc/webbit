@@ -18,7 +18,8 @@ points run the same validation, policy and handler.
 
 ## Quick check
 
-Run the commands below from the repository root with MoonBit (`moonc v1.0.0-rc2`).
+Run the commands below from the repository root with the CI toolchain
+(`moonc v1.0.0-rc2+ca74ebe6d`).
 This [test suite](packages/webbit-native/examples/issues/server/issues_testkit_wbtest.mbt)
 uses `TestHarness` to create an issue over HTTP, retry over MCP HTTP and MCP
 STDIO, and check that the handler wrote once. It runs in process without
@@ -87,7 +88,7 @@ incrementing the issue revision twice. To do this, check the replay contract
 | --- | --- | --- |
 | HTTP | `x-webbit-replay` in `/openapi.json` | `Idempotency-Key` header |
 | Direct MCP | `_meta.webbit_replay` in `tools/list` | `params._meta.idempotencyKey` |
-| Progressive MCP | `replay` in the [call or full description](packages/webbit/README.mbt.md#progressive-mcp-discovery) | `idempotency_key` beside `tool_name` in `webbit_call_op` |
+| Progressive MCP | `replay` in the [call or full description](packages/webbit/README.mbt.md#progressive-mcp-discovery) | `params.arguments.idempotency_key` beside `tool_name` in `webbit_call_op` |
 
 When `available` is true, send a unique key with the original write. Retry
 with the same tenant, subject, operation, key and arguments. For example, on
@@ -100,6 +101,12 @@ loses its in-memory history on restart. If you get
 `idempotency.outcome_unknown` or the result may have expired,
 [reconcile the write](packages/webbit/README.mbt.md#recovering-a-keyed-write)
 before retrying.
+
+When a `replay=Required` handler is interrupted, its claim stays reserved
+until the outcome can be established. The default `Optional` policy can
+release a claim on ordinary cancellation. A handler that can commit before
+an error or cancellation needs a durable business receipt in the same
+transaction as the write. See the [SQLite ledger](examples/ledger/README.md).
 
 ### Recover from an error
 
@@ -217,12 +224,18 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
   separately.
 - [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) uses
   `moonbitlang/async` for HTTP/1.1 and MCP STDIO. See
+  the [runnable stock listener](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example),
   [startup checks](packages/webbit-native/README.mbt.md#startup-checks) and
   [timeouts and shutdown](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown).
 
 The [Issues app](packages/webbit-native/examples/issues) lives in this
 repository. The native archive ships the runtime and its tests. Use a
 checkout to build the example or to copy its application code.
+
+For local candidates, [build and unpack the archives](#try-a-keyed-write).
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
+in your application module. Add `moon add z23cc/webbit_native@0.1.0` for
+a native listener. Keep local workspace copies out of registry builds.
 
 ## Compatibility in 0.1.x
 
@@ -234,11 +247,18 @@ A new required trait method or enum case can break callers under
 `--deny-warn`. Changes that break these uses belong in a new minor release
 with migration guidance. The optional WebMCP browser bridge is experimental.
 
+The [API baseline](scripts/fixtures/api/README.md) records packaged public
+declarations by target and package. Updating a generated interface alone
+cannot change this baseline. Review each difference for compatibility
+before accepting new checksums. The JS browser bridge has its own snapshot.
+
 When upgrading an app, keep [retained replay keys](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)
 in scope. Even a compatible framework update cannot prevent an application
 from changing an operation name, an input digest or a stored result shape.
 The [ledger check](examples/ledger/README.md#build-and-verify) exercises
-old receipts with the candidate server.
+old receipts with the candidate server. If a receipt no longer decodes,
+the server reports `internal.output_contract` and leaves the original
+write and receipt untouched.
 
 ## Verify a checkout
 
@@ -250,6 +270,7 @@ moon build --target js
 python3 scripts/verify_subprocess.py
 node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
 python3 scripts/verify_packages.py
+python3 -B scripts/verify_listener.py
 ```
 
 These checks exercise real HTTP and STDIO subprocesses, a simulated WebMCP
@@ -258,7 +279,8 @@ the public interfaces on all supported targets, compiles a custom replay
 store and builds a JS consumer using both browser bindings. It extracts
 the stock example directly from the packaged README, tests it and saves
 `_build/stock-example.zip`. The two module ZIPs stay in `_build/candidates/`.
-Nothing is published.
+The listener check uses those archives to serve the stock example on
+loopback HTTP and over STDIO. Nothing is published.
 
 See [AGENTS.md](AGENTS.md) for the full three-target verification loop and
 [LICENSE](LICENSE) for the Apache 2.0 terms.

@@ -357,7 +357,7 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
       (
         "description",
         Json::string(
-          "Invoke a tool. Check replay before writing. Some tools require idempotency_key beside tool_name.",
+          "Invoke a tool. Check replay before writing. Send the replay key at JSON-RPC params.arguments.idempotency_key beside tool_name.",
         ),
       ),
       (
@@ -719,7 +719,13 @@ fn[Env] McpServer::handle_progressive_describe(
       descriptor["_meta"] = output_mode_meta(mode)
       if op.replay_info(deps, principal, "arguments.idempotency_key")
         is Some(info) {
-        descriptor["replay"] = info.to_json()
+        let replay = info.to_json()
+        if info.available && replay is Object(fields) {
+          fields["guidance"] = Json::string(
+            "\{info.guidance} In JSON-RPC tools/call for webbit_call_op, put it at params.arguments.idempotency_key beside tool_name.",
+          )
+        }
+        descriptor["replay"] = replay
       }
     }
     ops_json.push(Json::object(descriptor))

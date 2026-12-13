@@ -34,11 +34,16 @@ handle access during startup, reads, writes and replay. The verified
 executable stays at `_build/ledger.exe`.
 
 The upgrade check starts with two receipts captured from commit `fa244af`.
-The current balance is two. Retrying the first deduction over HTTP and
-MCP STDIO must return the historical balance of three, match the advertised
-output fields, and leave both tables unchanged. Keep these inputs and
-receipts fixed when changing the candidate. A failure calls for a migration
-review before deploying the new operation.
+HTTP and MCP STDIO must replay both historical balances (three and two)
+while the live balance stays at two. Reusing the second key with a different
+quantity must return 409. Two additional fixtures cover a saved contract
+violation and a result missing the current required field. Both must return
+`internal.output_contract` without changing either table. Keep these fixtures
+fixed during upgrades. A failure calls for a migration review.
+
+A separate STDIO check sends a deduction and cancellation together before the
+worker runs. Only the following ping gets a reply. The database must still
+contain five bolts and zero receipts for that run.
 
 ## Try it
 

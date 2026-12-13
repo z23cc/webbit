@@ -6,7 +6,7 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters for `z23cc/webb
 
 - **`z23cc/webbit_native/runtime`** (`supported_targets = "+native"`):
   - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), and graceful shutdown.
-  - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, and immediate `notifications/cancelled` propagation.
+  - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, and `notifications/cancelled` handling on the reader loop.
 
 ## Issues example in the repository
 
@@ -86,7 +86,30 @@ or a proven rollback as described in the core README.
 Raw routes, unkeyed writes and application-managed transactions require
 their own recovery rules.
 
+## Running a STDIO host
+
+Read stdout and stderr concurrently while sending requests. After closing
+stdin, continue reading through EOF before waiting for the child to exit.
+Use a shutdown deadline in the parent. A full OS pipe can otherwise block
+the final flush.
+
+Cancellation received before the worker starts skips the operation. Once a
+handler starts, cancellation is cooperative. For a required keyed write,
+an interrupted handler leaves a claim for reconciliation. An optional
+keyed write normally releases its claim on client cancellation. A missing
+reply alone cannot confirm rollback.
+
+When all worker slots are occupied, new requests get a busy response
+(`-32001`). If the bounded reply queue fills during a burst, the reader
+allows up to 100 ms for a slot to open for an inline reply. A stalled
+queue then fails the session with `StdioOutputBackpressure`.
+
 ## Consume local candidate archives
+
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
+and `moon add z23cc/webbit_native@0.1.0` in the application module. Keep
+the versions in sync. The local candidate workflow below works offline
+with cached dependencies.
 
 Extract both module ZIPs as siblings of your application. Create a parent
 `moon.work` with `members = ["./webbit", "./webbit-native", "./my-app"]`.
@@ -116,6 +139,143 @@ Run `moon check --deny-warn --target native` from the workspace root to resolve
 the declared dependencies. Run the native tests against an actual package
 directory such as `moon test --target native my-app/native`. A successful
 workspace build only verifies local resolution.
+
+## Serve the keyed stock example
+
+Start with the core module's **Try a keyed write** files and both local
+candidate archives. From an empty directory, unpack the core archive into
+`webbit/`, the native archive into `webbit-native/`, and `stock-example.zip`
+into the current directory. The stock ZIP is generated alongside the module
+archives by `python3 scripts/verify_packages.py` in a Webbit checkout.
+Keep `stock/stock_api_spec/` and `stock/server/` from that example.
+
+Replace the workspace and application manifests, then add a native executable.
+
+`moon.work`
+
+```text
+members = ["./webbit", "./webbit-native", "./stock"]
+```
+
+`stock/moon.mod`
+
+```text
+name = "demo/stock"
+
+version = "0.1.0"
+
+import {
+  "z23cc/webbit@0.1.0",
+  "z23cc/webbit_native@0.1.0",
+  "moonbitlang/async@0.22.11",
+}
+```
+
+`stock/cmd/moon.pkg`
+
+```text
+import {
+  "demo/stock/server" @stock,
+  "moonbitlang/async" @async,
+  "moonbitlang/async/stdio",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "z23cc/webbit" @wb,
+  "z23cc/webbit_native/runtime" @rt,
+}
+
+supported_targets = "+native"
+
+pkgtype(kind: "executable")
+```
+
+`stock/cmd/main.mbt`
+
+```moonbit nocheck
+///|
+struct DemoAuth {
+  identity : @wb.Identity
+}
+
+///|
+impl @wb.Authenticator for DemoAuth with fn authenticate(self, input) {
+  match input.headers_all("authorization") {
+    [] => Anonymous
+    ["Bearer stock-demo"] => Authenticated(self.identity, via=Bearer)
+    _ => Invalid(@wb.PolicyError::Unauthenticated("invalid demo bearer token"))
+  }
+}
+
+///|
+async fn main {
+  let identity = @wb.Identity::new(subject="buyer", scopes=["stock:write"])
+  let stock = @stock.Stock::new()
+  let app = @stock.stock_app()
+  let store = @wb.MemoryIdempotencyStore::new(now_ms=@async.now)
+  let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
+  let mcp = @wb.McpServer::new(app, config=@wb.McpConfig::new(deps~))
+  if @env.args().get(1) is Some("--stdio") {
+    @rt.serve_stdio(@wb.StdioSession::new(mcp, identity~), stock)
+  } else {
+    let router = @wb.Router::new(
+      app,
+      authenticator=({ identity, } : DemoAuth) as &@wb.Authenticator,
+      config=@wb.RouterConfig::new(deps~, mcp_mount=mcp.http_mount()),
+    )
+    let listener = @rt.NativeHttpServer::bind(router, stock, addr="127.0.0.1:0")
+    defer listener.close()
+    @stdio.stderr.write(
+      @utf8.encode("Listening on http://127.0.0.1:\{listener.port()}\n"),
+    )
+    listener.serve()
+  }
+}
+```
+
+This loopback demo maps a fixed bearer token to a scoped identity. Use your
+application's credential verification for a deployed listener. The STDIO
+identity is assigned by the host when it starts the session. REST and MCP
+HTTP use the same App, business state, identity and replay store. In a host
+that runs STDIO in the same process, pass the same state and runtime
+dependencies to it too. The two commands below start separate processes,
+each with its own five bolts and empty replay store. Sharing replay across
+processes requires shared business state and a shared replay store. An
+in-memory store also loses its history on restart.
+
+From the directory containing `moon.work`, start the HTTP listener.
+
+```sh
+moon check --deny-warn --target native
+moon run --target native stock/cmd
+```
+
+In another terminal, set `base` to the URL printed by the listener. On a
+fresh listener, both requests report `{"remaining":3}`. The MCP call
+returns it under `result.structuredContent`, using the receipt from the
+REST request.
+
+```sh
+base=http://127.0.0.1:PORT
+curl --fail-with-body "$base/items/bolts/take" \
+  -H 'Authorization: Bearer stock-demo' -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: order-1' -d '{"qty":2}'
+curl --fail-with-body "$base/mcp" \
+  -H 'Authorization: Bearer stock-demo' -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-11-25' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stock_take","arguments":{"id":"bolts","qty":2},"_meta":{"idempotencyKey":"order-1"}}}'
+```
+
+For MCP over STDIO, run `moon run --target native stock/cmd -- --stdio`.
+Enter these frames one at a time, waiting for the response to `initialize`
+and to each `tools/call`. `notifications/initialized` has no response.
+Both calls return `{"remaining":3}` under `result.structuredContent`.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"stock-client","version":"1.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"stock_take","arguments":{"id":"bolts","qty":2},"_meta":{"idempotencyKey":"order-1"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stock_take","arguments":{"id":"bolts","qty":2},"_meta":{"idempotencyKey":"order-1"}}}
+```
 
 ## Run the Issues demo from the Webbit repository root
 

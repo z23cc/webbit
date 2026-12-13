@@ -132,7 +132,7 @@ priv struct OutgoingFrame {
 /// - Reads bounded chunks via `read_some(max_len=...)` into `StdioFrameBuffer`.
 /// - Dispatches `notifications/cancelled` immediately on the reader loop via
 ///   `InFlightRegistry::cancel` without blocking behind slow workers or a
-///   backpressured stdout pipe.
+///   stdout write. A full reply queue has a bounded drain interval.
 /// - Enforces `max_stdio_in_flight` and duplicate-ID rejection via
 ///   `InFlightRegistry::try_admit` (including inline `initialize` requests).
 /// - Owns a dedicated session writer task so per-request cancellation can NEVER
@@ -168,20 +168,23 @@ pub async fn[Env] serve_stdio_io(
     on_complete,
   ) => write_queue.put(Some({ bytes: frame, on_complete, }))
 
-  // The sole stdin reader loop must never block waiting on a stalled stdout pipe;
-  // saturating the bounded output buffer fails the stalled session immediately
-  // without awaiting I/O so all in-flight workers cancel promptly.
-  let enqueue_inline_frame : (Bytes, (() -> Unit)?) -> Unit raise = (
+  // A single read can produce more overload replies than the entire queue.
+  // Let the writer drain, but never wait indefinitely behind a stalled pipe.
+  let enqueue_inline_frame : async (Bytes, (() -> Unit)?) -> Unit = (
     frame,
     on_complete,
   ) => {
-    let accepted = write_queue.try_put(Some({ bytes: frame, on_complete, }))
-    if !accepted {
-      raise RuntimeError::StdioOutputBackpressure(queue_cap~)
+    let item = Some(OutgoingFrame::{ bytes: frame, on_complete, })
+    if !write_queue.try_put(item) {
+      @async.with_timeout(
+        100,
+        () => write_queue.put(item),
+        error=RuntimeError::StdioOutputBackpressure(queue_cap~),
+      )
     }
   }
 
-  let emit_frame_error : (@wb.StdioFrameError) -> Unit raise = err => {
+  let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
         enqueue_stderr(
@@ -256,6 +259,11 @@ pub async fn[Env] serve_stdio_io(
                 let handed_off : Ref[Bool] = { val: false, }
                 let task = worker_group.spawn(() => {
                   defer (if !handed_off.val { registry.complete(ticket) })
+                  // A cancellation in the same input chunk can precede this
+                  // worker's first turn. Synchronous handlers may never yield.
+                  if cancelled.val || @async.is_being_cancelled() {
+                    return
+                  }
                   let step_opt = @async.handle_cancellation(() => {
                     session.handle_json(env, parsed_json)
                   }) catch {
@@ -308,7 +316,7 @@ pub async fn[Env] serve_stdio_io(
             }
           Other(Some(parsed_json)) =>
             // Keep inline requests (such as `initialize`) ordered sequentially while
-            // still enforcing in-flight ID uniqueness without blocking stdin on stdout flush.
+            // still enforcing in-flight ID uniqueness.
             match extract_inline_request_id(parsed_json) {
               Some(req_id) =>
                 match registry.try_admit(req_id) {

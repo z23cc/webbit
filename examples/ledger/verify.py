@@ -84,6 +84,14 @@ def take(port, qty=2, *, who="alice", key="race", status=200):
     return http(port, ITEM + "/take", who, body={"qty": qty}, headers=headers, status=status)
 
 
+def write_stdio(process, *requests):
+    wire = "".join(json.dumps(request) + "\n" for request in requests).encode()
+    methods = [request["method"] for request in requests]
+    if not select.select([], [process.stdin], [], TIMEOUT)[1]:
+        raise TimeoutError(f"timed out writing STDIO {methods}")
+    assert os.write(process.stdin.fileno(), wire) == len(wire), methods
+
+
 def rpc(target, method, params=None, *, who="alice"):
     request = {"jsonrpc": "2.0", "method": method}
     notification = method.startswith("notifications/")
@@ -96,10 +104,7 @@ def rpc(target, method, params=None, *, who="alice"):
             "MCP-Protocol-Version": VERSION, "Accept": "application/json, text/event-stream",
         })
     else:
-        wire = (json.dumps(request) + "\n").encode()
-        if not select.select([], [target.stdin], [], TIMEOUT)[1]:
-            raise TimeoutError(f"timed out writing STDIO {method}")
-        assert os.write(target.stdin.fileno(), wire) == len(wire), method
+        write_stdio(target, request)
         if notification:
             return None
         response = json.loads(read_line(target.stdout, f"STDIO {method}"))
@@ -207,10 +212,15 @@ def verify(binary, db):
             assert stock() == {"north": 0, "south": 3} and len(receipts()) == len(saved) + 1
 
 
+def ledger_snapshot(sql):
+    return (sql.execute("SELECT * FROM stock ORDER BY tenant, item").fetchall(),
+            sql.execute("SELECT * FROM receipts ORDER BY tenant, subject, op, key").fetchall())
+
+
 def verify_saved_receipt(binary, db):
     # Captured from fa244af using stock_take for 2 units, then another key for 1.
     # The first receipt's historical balance is 3 while the live balance is 2.
-    key = "legacy-take"
+    take_one_digest = "a567d9a08d9cd0616247a62ab76dc37d646ede2fc6f92ae66182a7f1c7660b91"
     with closing(sqlite3.connect(db, timeout=TIMEOUT)) as sql:
         sql.executescript("""
             CREATE TABLE stock(
@@ -225,43 +235,88 @@ def verify_saved_receipt(binary, db):
             INSERT INTO stock VALUES ('north','bolts',2), ('south','bolts',5);
         """)
         sql.executemany("INSERT INTO receipts VALUES ('north','alice','stock_take',?,?,?)", [
-            (key.encode(), "1fc6167444bdc4fc353f40ccf2bfcd1582fd4c55ba52871257944787e5b4f9a1",
+            (b"legacy-take", "1fc6167444bdc4fc353f40ccf2bfcd1582fd4c55ba52871257944787e5b4f9a1",
              '{"ok":{"remaining":3}}'),
-            (b"later-take", "a567d9a08d9cd0616247a62ab76dc37d646ede2fc6f92ae66182a7f1c7660b91",
-             '{"ok":{"remaining":2}}'),
+            (b"later-take", take_one_digest, '{"ok":{"remaining":2}}'),
+            # Model the old violation marker and a success predating the current DTO.
+            (b"legacy-violation", take_one_digest, '{"violation":true}'),
+            (b"legacy-output", take_one_digest, '{"ok":{"balance":2}}'),
         ])
         sql.commit()
 
-        def snapshot():
-            return (sql.execute("SELECT * FROM stock ORDER BY tenant, item").fetchall(),
-                    sql.execute("SELECT * FROM receipts ORDER BY tenant, subject, op, key").fetchall())
-
-        saved = snapshot()
-        expected = {"remaining": 3}
+        saved = ledger_snapshot(sql)
+        replays = (("legacy-take", 2, 3), ("later-take", 1, 2))
         with serve(binary, "--http", db) as port:
-            replayed = take(port, key=key)
-            assert replayed == expected, replayed
+            for key, qty, remaining in replays:
+                replayed = take(port, qty, key=key)
+                assert replayed == {"remaining": remaining}, (key, replayed)
+            problem = take(port, 2, key="later-take", status=409)
+            assert problem["code"] == "idempotency.digest_mismatch", problem
             post = http(port, "/openapi.json")["paths"]["/items/{id}/take"]["post"]
             http_schema = post["responses"]["200"]["content"]["application/json"]["schema"]
-        assert snapshot() == saved, "HTTP replay changed the saved ledger"
+        assert ledger_snapshot(sql) == saved, "HTTP replay changed the saved ledger"
 
         with serve(binary, "--stdio", db) as stdio:
             initialize(stdio)
             tools = {entry["name"]: entry for entry in rpc(stdio, "tools/list")["tools"]}
             mcp_schema = tools["stock_take"]["outputSchema"]
-            replayed = rpc(stdio, "tools/call", {
-                "name": "stock_take", "arguments": {"id": "bolts", "qty": 2},
-                "_meta": {"idempotencyKey": key},
-            })
-            assert replayed["isError"] is False and replayed["structuredContent"] == expected, replayed
-        assert snapshot() == saved, "MCP replay changed the saved ledger"
+            for key, qty, remaining in replays:
+                replayed = rpc(stdio, "tools/call", {
+                    "name": "stock_take", "arguments": {"id": "bolts", "qty": qty},
+                    "_meta": {"idempotencyKey": key},
+                })
+                assert replayed["isError"] is False, (key, replayed)
+                assert replayed["structuredContent"] == {"remaining": remaining}, (key, replayed)
+            tool(stdio, "stock_take", qty=2, key="later-take",
+                 fault=(409, "idempotency.digest_mismatch"))
+        assert ledger_snapshot(sql) == saved, "STDIO replay changed the saved ledger"
 
         for transport, schema in (("OpenAPI", http_schema), ("MCP", mcp_schema)):
             assert schema["type"] == "object" and schema["required"] == ["remaining"], (transport, schema)
             field = schema["properties"].get("remaining", {})
-            remaining = expected["remaining"]
             assert field.get("type") == "integer", (transport, schema)
-            assert field.get("minimum", remaining) <= remaining <= field.get("maximum", remaining), (transport, schema)
+            for _, _, remaining in replays:
+                assert field.get("minimum", remaining) <= remaining <= field.get("maximum", remaining), (
+                    transport, schema,
+                )
+
+
+def verify_saved_faults(binary, db, mode):
+    code = "internal.output_contract"
+    with closing(sqlite3.connect(db, timeout=TIMEOUT)) as sql, serve(binary, mode, db) as target:
+        saved = ledger_snapshot(sql)
+        if mode == "--stdio":
+            initialize(target)
+        for key in ("legacy-violation", "legacy-output"):
+            if mode == "--http":
+                problem = take(target, 1, key=key, status=500)
+                assert problem["code"] == code, (key, problem)
+            else:
+                tool(target, "stock_take", qty=1, key=key, fault=(500, code))
+            assert ledger_snapshot(sql) == saved, (mode, key, "fault replay changed the saved ledger")
+
+
+def verify_stdio_cancellation(binary, db):
+    with serve(binary, "--stdio", db) as stdio:
+        initialize(stdio)
+        assert rpc(stdio, "ping") == {}
+        # Queue the cancellation directly behind the call in one pipe write.
+        write_stdio(
+            stdio,
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
+                "name": "stock_take", "arguments": {"id": "bolts", "qty": 2},
+                "_meta": {"idempotencyKey": "cancelled-take"},
+            }},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 8}},
+            {"jsonrpc": "2.0", "id": 9, "method": "ping"},
+        )
+        reply = json.loads(read_line(stdio.stdout, "STDIO ping after cancellation"))
+        assert reply == {"jsonrpc": "2.0", "id": 9, "result": {}}, reply
+        trailing, _ = stdio.communicate(timeout=TIMEOUT)
+        assert not trailing, trailing
+    with closing(sqlite3.connect(db, timeout=TIMEOUT)) as sql:
+        saved = ledger_snapshot(sql)
+        assert saved == ([("north", "bolts", 5), ("south", "bolts", 5)], []), saved
 
 
 if __name__ == "__main__":
@@ -269,7 +324,11 @@ if __name__ == "__main__":
         sys.exit(f"usage: {sys.argv[0]} BINARY")
     binary = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(prefix="ledger-verify-") as temp:
-        verify_saved_receipt(binary, Path(temp) / "saved.db")
+        saved_db = Path(temp) / "saved.db"
+        verify_saved_receipt(binary, saved_db)
+        for mode in ("--http", "--stdio"):
+            verify_saved_faults(binary, saved_db, mode)
+        verify_stdio_cancellation(binary, Path(temp) / "cancelled.db")
         verify(binary, Path(temp) / "ledger.db")
         with serve(binary, "--http", Path(temp) / "nul.db") as port:
             tool(port, "stock_get", item="bolts\0tail", fault=(404, "stock.not_found"))

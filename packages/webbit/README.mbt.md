@@ -12,6 +12,8 @@ Use a sibling `catalog_api_spec` package shared by the server and browser. Decla
 `"z23cc/webbit@0.1.0"` in the application module's `import` block and put
 `import { "z23cc/webbit" @wb, }` in the spec's `moon.pkg`. For local candidates,
 put the extracted core and your application in the same `moon.work`.
+Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
+inside the application module and omit the local core workspace member.
 
 1. Define input and output types with `#derive(Debug, Eq)`. Map every case of a
    domain `suberror` to a `Fault` via `IntoFault`. Include a stable code, a
@@ -245,6 +247,9 @@ Both constructors produce the same `Schema` for equivalent mappings.
 
 The policy checks the scope before granting access to the stock. This
 in-memory example shares one inventory and treats unknown items as empty.
+The public `stock_app` and `Stock::new` entry points let a separate listener
+construct the app. Keeping them public also avoids unused private helpers
+in strict builds where only the white-box tests call them.
 
 `stock/server/moon.pkg`
 
@@ -435,7 +440,9 @@ you will use to write. Check `available` even when `required` is false.
   in `params._meta.idempotencyKey`, outside the tool's business arguments.
 - Progressive MCP publishes `replay` on each write in the
   [call and full descriptions](#progressive-mcp-discovery).
-  Pass `idempotency_key` alongside `tool_name` in `webbit_call_op` arguments.
+  The advertised key `arguments.idempotency_key` is relative to JSON-RPC
+  `params`. Send it at `params.arguments.idempotency_key` beside `tool_name`.
+  Reserve the inner `arguments` object for business inputs.
 - For `App::call`, supply `principal~`, `deps~` and
   `req=@wb.RequestMeta::new(replay_key=key)`. Typed TestHarness helpers
   accept `replay_key=key` directly.
@@ -545,7 +552,9 @@ Direct discovery returns the visible tools and their schemas in one
 `tools/list` response. For a large catalog, group related operations by
 `toolset` and set `exposure=Progressive(threshold=20)` on `McpConfig::new`.
 Here 20 is an example. Only callers with **more than** 20 visible MCP tools
-switch to the three discovery and invocation tools.
+switch to the three discovery and invocation tools. Keep groups small.
+Even a summary lists every matching operation. When you already know the
+tool name, pass it directly to avoid downloading a large group.
 
 Start with `webbit_list_toolsets` if you need the group names. Check
 `tools/list` for the `detail` options on `webbit_describe_op`. Omit `detail`
@@ -558,7 +567,7 @@ to `webbit_describe_op` via `tools/call`.
 | Prepare a call | `{"tool_name":"issues_rename","detail":"call"}` | Full description except `output_schema` and `fault_catalog`. Includes inputs, output mode and write replay rules |
 | Inspect the full contract | `{"tool_name":"issues_rename"}` | All fields. Omission is equivalent to `"detail":"full"` |
 
-If you know the tool name, describe it directly. Both filters are exact
+Both filters are exact
 and both must match when supplied together. With no filters you receive
 all visible operations. To avoid extra round trips for a small group, use
 `{"toolset":"issues","detail":"call"}` once for the whole group.
@@ -575,6 +584,10 @@ writing. For example, if replay is available, the arguments to
   "idempotency_key": "rename-42"
 }
 ```
+
+Omit unused optional envelope fields such as `params`, `cursor`, `_meta`
+and `arguments` where permitted. An explicit `null` fails validation for these
+fields. A business field accepts `null` only when its schema allows it.
 
 ## MCP structured results
 
@@ -619,8 +632,8 @@ For example, an output declared with `string(trim=true)` must already be
 trimmed. Check persisted records and list responses before enabling stricter
 output constraints. Use the registered spec for typed calls.
 
-- `internal.output_contract` means the handler returned normally but its
-  output broke the contract. A write may already have taken effect. Check
+- `internal.output_contract` means a handler result or a retained receipt
+  failed the output contract. A write may already have taken effect. Check
   current state and avoid retrying with a new key.
 
 ### Recovering a keyed write
@@ -665,9 +678,14 @@ infer whether an external transaction committed from a raised error.
 For a host-enforced deadline, pass a per-request `deadline_expired`
 callback to `Router::handle`. Signal expiry before cancelling dispatch.
 The native HTTP adapter does this for handler and shutdown deadlines.
-If cancellation interrupts an executing keyed handler, the kernel retains
-the claim for reconciliation. Ordinary cancellation still attempts release.
-Protected settlement can finish after the deadline and record a replay.
+Once a keyed handler starts, a host deadline retains its claim for
+reconciliation. With `replay=Required`, **any** cancellation during the
+handler retains the claim, including STDIO `notifications/cancelled` and
+caller timeouts. A matching retry without a confirmed result or live owner
+gets `idempotency.outcome_unknown`. For `Optional`, ordinary cancellation
+attempts release, so a retry may execute again. A typed handler error
+attempts release in both modes. Protected settlement can finish after
+cancellation and record a replay.
 
 ### Reconcile uncertain in-memory writes
 
@@ -675,12 +693,16 @@ Keep the concrete `MemoryIdempotencyStore` in trusted application code.
 `store.uncertain_claims()` scans all tenants for pending claims without
 a known live owner. Each handle includes the scope and input digest.
 Keep these handles private. Do not expose them as HTTP or MCP operations.
+Monitor `idempotency.outcome_unknown` traces and periodically check
+`store.uncertain_claims().length()`. Unresolved claims occupy capacity
+until reconciled, even after the result TTL has elapsed.
 Direct calls to `begin` outside the kernel do not signal owner activity.
 
 Check the business record for that exact attempt before taking action.
 
 - If a receipt proves the write committed, pass its historical outcome
   and matching input digest in `store.confirm_completed(claim, stored)`.
+  For a success, use `spec.output.encode(out)` for the original result.
   The replay window starts at confirmation. The result occupies a slot
   until it expires, just like a normal completion.
 - If the write did not commit and cannot still commit, call
@@ -706,6 +728,9 @@ The first signal covers a wrapper that suspends after publishing the
 claim. The second covers execution and settlement. The kernel clears
 each signal on exit from its phase, including errors and cancellation.
 Direct store calls with a fresh scope set neither signal.
+A cancelled write can leave a claim without a call to `abort`. Arrange
+transaction cleanup before any suspension point. Never rely on `abort`
+as the only way to close a connection or release a database lock.
 
 Forward the original scope and lease through wrappers. Each invocation
 gets a distinct scope instance, even for identical keys. Equality and
@@ -739,6 +764,8 @@ limit a single tenant's share. For example, with `capacity=1000` and
 is global space. Nonpositive tenant limits become one. Tenants still
 share the global pool and can collectively fill it. For guaranteed
 independent budgets, use separate stores or a partitioned backend.
+For a shared production service, set a tenant limit and supply the tenant
+when constructing each identity. Omitting it puts everyone in `default`.
 
 Check the lease token on every completion or release. Reject a stale
 completion or a result for a different digest. Persist both
@@ -765,8 +792,10 @@ current declarations and samples. It cannot inspect historical receipts.
   even when the HTTP method and path stay the same. A retry can write twice.
 - Preserve the encoded input of old requests. A new optional field can be
   omitted, while a new default can change the digest and cause a 409.
-- A successful replay returns stored JSON. Renaming a required output
-  field can leave a 200 response that no longer matches discovery.
+- A successful replay returns the original stored JSON. The kernel first
+  decodes it against the current output schema. If decoding fails, callers
+  receive `internal.output_contract` (500). The receipt stays intact and
+  the handler never runs. Migrate incompatible results before rollout.
 
 Drain in-flight writes before migrating receipts. Keep the original
 binding and store available until affected keys expire or are reconciled.

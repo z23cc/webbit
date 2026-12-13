@@ -148,7 +148,10 @@ pub(all) enum BeginReplay {
 /// - `complete` and `abort` are `nocancel` and MUST verify `lease.token`.
 ///   Only acknowledge completion after storing the matching digest and result.
 /// - Store both outcome tags. Snapshot successful JSON on write and read.
-///   A replay is historical and must not be revalidated against a new schema.
+///   Return the original JSON. The kernel rejects receipts it cannot
+///   decode with the current output schema without re-running the write.
+/// - After a required handler starts, cancellation can leave an unresolved
+///   claim without an `abort` call. Reconcile it against business state.
 /// - Core does NOT call `abort` if `complete` fails after the handler already
 ///   committed, preserving at-most-once semantics.
 pub(open) trait IdempotencyStore {

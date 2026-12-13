@@ -569,7 +569,14 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             )
         }
         match claim {
-          Replay(stored) => return finish(stored.outcome, true)
+          Replay(stored) => {
+            // A durable receipt can outlive the output schema that produced it.
+            if stored.outcome is Succeeded(json) &&
+              spec.output.decode(json) is Err(_) {
+              return finish(OutputContractViolation, true)
+            }
+            return finish(stored.outcome, true)
+          }
           DigestMismatch =>
             return trace_fail(
               Some(redacted_in),
@@ -616,7 +623,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       // Cancellation bypasses the handler's typed catch. A failed cleanup
       // must not replace the cancellation or leave the owner marked live.
       if !handler_exited {
-        if deps.deadline_expired is Some(expired) && expired() {
+        // Once a required write starts, cancellation alone cannot prove
+        // that a business transaction rolled back.
+        if spec.replay == Required ||
+          (deps.deadline_expired is Some(expired) && expired()) {
           ignore(trace_fail(Some(redacted_in), unknown_write_outcome()))
         } else if lease.release(store) is Some(fault) {
           ignore(trace_fail(Some(redacted_in), fault))
