@@ -261,6 +261,18 @@ pub fn[Env] Router::raw_route(
 }
 
 ///|
+/// Trait wrappers can be freshly allocated on JS and Wasm. A store that also
+/// allocates a fresh token on every call could appear isolated from itself.
+fn stable_replay_namespace(store : &@core.IdempotencyStore) -> Ref[Unit]? {
+  guard store.replay_namespace() is Some(first) &&
+    store.replay_namespace() is Some(second) &&
+    physical_equal(first, second) else {
+    return None
+  }
+  Some(first)
+}
+
+///|
 /// Resolve the same dependencies for startup checks and direct Sans-IO calls.
 fn[Env] Router::mcp_deps(
   self : Router[Env],
@@ -271,14 +283,13 @@ fn[Env] Router::mcp_deps(
   }
   if self.config.deps.idempotency is Some(host_store) &&
     mount.deps.idempotency is Some(target) {
-    // Trait wrappers can be freshly allocated on each conversion on JS and Wasm.
-    guard host_store.replay_namespace() is Some(a) &&
-      target.replay_namespace() is Some(b) else {
+    guard stable_replay_namespace(host_store) is Some(a) &&
+      stable_replay_namespace(target) is Some(b) else {
       return Err(
         @core.VerifyIssue::new(
           op_name="/mcp",
           code="verify.unverified_replay_store",
-          message="both stores must identify their replay namespaces for a cross-App mount",
+          message="both stores must supply stable replay namespace tokens for a cross-App mount",
         ),
       )
     }

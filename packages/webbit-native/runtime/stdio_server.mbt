@@ -127,7 +127,7 @@ priv struct OutgoingFrame {
 ///|
 /// Serve an MCP `StdioSession` over arbitrary async `reader`/`writer` streams
 /// (e.g. `@stdio.stdin`/`@stdio.stdout` or OS `@pipe.pipe()` pairs in tests):
-/// - Runs mandatory `App::verify(strict=true)` and `McpServer::verify()` before
+/// - Runs mandatory `App::verify_mcp(strict=true)` and `McpServer::verify()` before
 ///   reading stdin (failing closed with `StartupVerifyFailed`).
 /// - Reads bounded chunks via `read_some(max_len=...)` into `StdioFrameBuffer`.
 /// - Dispatches `notifications/cancelled` immediately on the reader loop via

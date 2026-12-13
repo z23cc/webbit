@@ -228,9 +228,9 @@ replay. The claim and settlement methods are unchanged.
 When both sides of a cross-App mount use replay, each store must implement
 `replay_namespace()` and return a stable `Some(Ref[Unit])` for its storage
 namespace. The memory store does this automatically. Wrappers must share the
-same reference for the same namespace. Creating a fresh token on each call
-or per wrapper defeats the check. A missing token (the default) or a shared
-token blocks this mount. Verify external storage isolation by writing and
+same reference for the same namespace. The Router rejects missing tokens
+(the default), tokens that change between consecutive reads, and shared
+tokens. Verify external storage isolation by writing and
 replaying the same key in both orders. Webbit cannot infer the backing
 namespace from two independent clients.
 
