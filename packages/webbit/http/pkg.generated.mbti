@@ -117,7 +117,7 @@ pub struct Router[Env] {
   app : @core.App[Env]
   // private fields
 }
-pub async fn[Env] Router::handle(Self[Env], Env, HttpRequest) -> HttpResponse
+pub async fn[Env] Router::handle(Self[Env], Env, HttpRequest, deadline_expired? : () -> Bool) -> HttpResponse
 pub fn[Env] Router::new(@core.App[Env], authenticator? : &@core.Authenticator, config? : RouterConfig[Env]) -> Self[Env]
 pub fn[Env] Router::raw_route(Self[Env], RawRoute[Env]) -> Unit
 pub fn[Env] Router::resolve_op_name(Self[Env], @spec.HttpMethod, String) -> String?

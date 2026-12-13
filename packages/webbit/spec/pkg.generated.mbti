@@ -54,7 +54,7 @@ pub fn Fault::method_not_allowed(Array[HttpMethod]) -> Self
 pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::rate_limited(String, retry_after_ms? : Int32, code? : String, hint? : String) -> Self
 pub fn Fault::to_json(Self) -> @json.Json
-pub fn Fault::transient(code~ : String, message~ : String, retry_after_ms? : Int32, hint? : String) -> Self
+pub fn Fault::transient(code~ : String, message~ : String, retry_after_ms? : Int32, retryable? : Bool, hint? : String) -> Self
 pub fn Fault::unauthorized(String, code? : String) -> Self
 pub fn Fault::validation(Array[@schema.FieldError], code? : String, message? : String, hint? : String) -> Self
 

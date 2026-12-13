@@ -35,11 +35,14 @@ pub struct HttpServerConfig {
   max_connections : Int32?
   header_timeout_ms : Int32
   body_timeout_ms : Int32
+  handler_timeout_ms : Int32
+  write_timeout_ms : Int32
+  shutdown_grace_ms : Int32
   read_chunk_bytes : Int32
   dual_stack : Bool?
   reuse_addr : Bool
 }
-pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_header_bytes? : Int32, max_headers? : Int32, max_connections? : Int32?, header_timeout_ms? : Int32, body_timeout_ms? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
+pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_header_bytes? : Int32, max_headers? : Int32, max_connections? : Int32?, header_timeout_ms? : Int32, body_timeout_ms? : Int32, handler_timeout_ms? : Int32, write_timeout_ms? : Int32, shutdown_grace_ms? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
 
 pub struct NativeHttpServer[Env] {
   router : @http.Router[Env]

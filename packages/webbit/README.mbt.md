@@ -265,6 +265,11 @@ Inspect the structured fault before deciding whether to retry.
 - `idempotency.outcome_unknown` (409) means a matching claim remains
   without a confirmed result or live owner. Stop automatic retries.
   Reconcile against the business record. Never switch keys to bypass it.
+- `idempotency.capacity_exhausted` (503, `retryable=false`) means the
+  store is full and refused to claim a new key. The handler did not run.
+  Keep the original key and unchanged arguments. Do not retry
+  automatically or switch keys. Space can become available when a pending
+  claim is released or a completed result expires.
 - `idempotency.release_failed` (500) means the handler raised and storage
   could not confirm release. Inspect the original claim before proceeding.
   The same trace event retains the handler's original fault code in
@@ -275,6 +280,13 @@ Handlers must roll back on error or cancellation before return. If a write
 can commit before a failure, persist a business receipt atomically with
 the write and enforce uniqueness at that boundary. The framework cannot
 infer whether an external transaction committed from a raised error.
+
+For a host-enforced deadline, pass a per-request `deadline_expired`
+callback to `Router::handle`. Signal expiry before cancelling dispatch.
+The native HTTP adapter does this for handler and shutdown deadlines.
+If cancellation interrupts an executing keyed handler, the kernel retains
+the claim for reconciliation. Ordinary cancellation still attempts release.
+Protected settlement can finish after the deadline and record a replay.
 
 ### Custom replay stores
 
@@ -302,6 +314,17 @@ historical result. Release a claim only with proof that the original
 transaction did not commit and cannot still commit. Otherwise retain the
 claim and return `Uncertain`. Replay TTL governs completed results only.
 The in-memory store loses all records on process exit.
+
+Handle the new `BeginReplay::CapacityExhausted` case in exhaustive matches.
+Return `CapacityExhausted` only for a key with no record. Answer known
+keys as usual and never evict a pending or unexpired record to make room.
+`MemoryIdempotencyStore::new(now_ms~, capacity=8192)` limits the number
+of keys, counting pending claims and completed outcomes. Nonpositive
+capacities become one. Each positive TTL starts at `complete`. The next
+`begin` reclaims all expired results before admitting a new key. A result
+stored with `ttl_ms <= 0` is kept until process exit. Size the limit for
+the distinct keys expected over the replay window (24 hours by default)
+plus pending claims. Payload sizes still determine memory usage.
 
 Check the lease token on every completion or release. Reject a stale
 completion or a result for a different digest. Persist both

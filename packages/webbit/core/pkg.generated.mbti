@@ -81,6 +81,7 @@ pub(all) enum BeginReplay {
   InFlight
   Uncertain
   DigestMismatch
+  CapacityExhausted
 }
 
 #derive(Eq, @debug.Debug)
@@ -109,7 +110,7 @@ pub fn McpOutputMode::of_output_schema(@json.Json) -> Self
 pub struct MemoryIdempotencyStore {
   // private fields
 }
-pub fn MemoryIdempotencyStore::new(now_ms~ : () -> Int64) -> Self
+pub fn MemoryIdempotencyStore::new(now_ms~ : () -> Int64, capacity? : Int32) -> Self
 pub impl IdempotencyStore for MemoryIdempotencyStore
 
 pub struct MemoryTraceSink {
@@ -209,9 +210,11 @@ pub struct RuntimeDeps {
   idempotency : &IdempotencyStore?
   trace : &TraceSink?
   replay_ttl_ms : Int32
+  // private fields
 }
 pub fn RuntimeDeps::default() -> Self
 pub fn RuntimeDeps::new(idempotency? : &IdempotencyStore, trace? : &TraceSink, replay_ttl_ms? : Int32) -> Self
+pub fn RuntimeDeps::with_deadline(Self, (() -> Bool)?) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct StoredReplay {

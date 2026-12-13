@@ -17,12 +17,26 @@ pub struct HttpServerConfig {
   max_connections : Int32?
   header_timeout_ms : Int32
   body_timeout_ms : Int32
+  handler_timeout_ms : Int32
+  write_timeout_ms : Int32
+  shutdown_grace_ms : Int32
   read_chunk_bytes : Int32
   dual_stack : Bool?
   reuse_addr : Bool
 }
 
 ///|
+fn positive_timeout(ms : Int32) -> Int32 {
+  if ms > 0 {
+    ms
+  } else {
+    1_000
+  }
+}
+
+///|
+/// Timeouts are in milliseconds. The write budget applies per socket write,
+/// so an SSE producer can wait between events without consuming its budget.
 pub fn HttpServerConfig::new(
   max_body_bytes~ : Int32 = 1_048_576,
   max_header_bytes~ : Int32 = 16_384,
@@ -30,6 +44,9 @@ pub fn HttpServerConfig::new(
   max_connections~ : Int32? = Some(256),
   header_timeout_ms~ : Int32 = 15_000,
   body_timeout_ms~ : Int32 = 30_000,
+  handler_timeout_ms~ : Int32 = 30_000,
+  write_timeout_ms~ : Int32 = 30_000,
+  shutdown_grace_ms~ : Int32 = 30_000,
   read_chunk_bytes~ : Int32 = 8192,
   dual_stack? : Bool,
   reuse_addr~ : Bool = true,
@@ -41,20 +58,17 @@ pub fn HttpServerConfig::new(
     Some(n) => Some(if n <= 0 { 1 } else { n })
     None => None
   }
-  let hdr_timeout = if header_timeout_ms <= 0 {
-    1_000
-  } else {
-    header_timeout_ms
-  }
-  let bdy_timeout = if body_timeout_ms <= 0 { 1_000 } else { body_timeout_ms }
   let chunk_limit = if read_chunk_bytes <= 0 { 1024 } else { read_chunk_bytes }
   {
     max_body_bytes: body_limit,
     max_header_bytes: hdr_bytes,
     max_headers: hdr_count,
     max_connections: conn_limit,
-    header_timeout_ms: hdr_timeout,
-    body_timeout_ms: bdy_timeout,
+    header_timeout_ms: positive_timeout(header_timeout_ms),
+    body_timeout_ms: positive_timeout(body_timeout_ms),
+    handler_timeout_ms: positive_timeout(handler_timeout_ms),
+    write_timeout_ms: positive_timeout(write_timeout_ms),
+    shutdown_grace_ms: positive_timeout(shutdown_grace_ms),
     read_chunk_bytes: chunk_limit,
     dual_stack,
     reuse_addr,
@@ -383,6 +397,7 @@ fn status_reason_phrase(code : Int32) -> String {
     500 => "Internal Server Error"
     501 => "Not Implemented"
     503 => "Service Unavailable"
+    504 => "Gateway Timeout"
     505 => "HTTP Version Not Supported"
     _ => if code >= 200 && code < 300 { "OK" } else { "Error" }
   }
@@ -399,11 +414,6 @@ priv struct ConnReader {
 ///|
 fn ConnReader::new(tcp : @socket.Tcp, chunk_bytes : Int32) -> ConnReader {
   { tcp, chunk_bytes, buf: [], pos: 0, }
-}
-
-///|
-fn ConnReader::has_buffered(self : ConnReader) -> Bool {
-  self.pos < self.buf.length()
 }
 
 ///|
@@ -854,8 +864,19 @@ async fn read_request_head(
 }
 
 ///|
-priv struct ConnBodySink {
+priv struct ConnWriter {
   tcp : @socket.Tcp
+  timeout_ms : Int32
+}
+
+///|
+async fn ConnWriter::write(self : ConnWriter, bytes : Bytes) -> Unit {
+  @async.with_timeout(self.timeout_ms, () => self.tcp.write(bytes))
+}
+
+///|
+priv struct ConnBodySink {
+  writer : ConnWriter
   mu : @async.Mutex
   chunked : Bool
   mut poisoned : Bool
@@ -888,9 +909,9 @@ impl @wb.BodySink for ConnBodySink with fn write(self, chunk) {
     }
     frame.push(b'\r')
     frame.push(b'\n')
-    self.tcp.write(Bytes::from_array(frame))
+    self.writer.write(Bytes::from_array(frame))
   } else {
-    self.tcp.write(chunk)
+    self.writer.write(chunk)
   }
   completed = true
 }
@@ -942,7 +963,7 @@ fn append_response_head(
 
 ///|
 async fn write_problem_wire(
-  tcp : @socket.Tcp,
+  writer : ConnWriter,
   status : Int32,
   code : String,
   message : String,
@@ -973,9 +994,9 @@ async fn write_problem_wire(
     false,
     should_close,
   )
-  tcp.write(head)
+  writer.write(head)
   if !bodyless && bytes.length() > 0 {
-    tcp.write(bytes)
+    writer.write(bytes)
   }
 }
 
@@ -983,7 +1004,7 @@ async fn write_problem_wire(
 /// Write a Sans-IO `HttpResponse` losslessly to a TCP connection.
 /// Returns `true` if the connection MUST be closed afterward.
 async fn write_webbit_response(
-  tcp : @socket.Tcp,
+  writer : ConnWriter,
   verb : @wb.HttpMethod,
   resp : @wb.HttpResponse,
   is_http11 : Bool,
@@ -1002,7 +1023,7 @@ async fn write_webbit_response(
         false,
         resp_close,
       )
-      tcp.write(head)
+      writer.write(head)
       resp_close
     }
     Text(s) => {
@@ -1019,9 +1040,9 @@ async fn write_webbit_response(
         false,
         resp_close,
       )
-      tcp.write(head)
+      writer.write(head)
       if !bodyless && bytes.length() > 0 {
-        tcp.write(bytes)
+        writer.write(bytes)
       }
       resp_close
     }
@@ -1038,9 +1059,9 @@ async fn write_webbit_response(
         false,
         resp_close,
       )
-      tcp.write(head)
+      writer.write(head)
       if !bodyless && bytes.length() > 0 {
-        tcp.write(bytes)
+        writer.write(bytes)
       }
       resp_close
     }
@@ -1053,7 +1074,7 @@ async fn write_webbit_response(
           false,
           resp_close,
         )
-        tcp.write(head)
+        writer.write(head)
         return resp_close
       }
       // RFC 9112 §6.1: never send Transfer-Encoding: chunked to HTTP/1.0 clients;
@@ -1069,9 +1090,9 @@ async fn write_webbit_response(
         use_chunked,
         stream_close,
       )
-      tcp.write(head)
+      writer.write(head)
       let sink : ConnBodySink = {
-        tcp,
+        writer,
         mu: @async.Mutex(),
         chunked: use_chunked,
         poisoned: false,
@@ -1083,7 +1104,7 @@ async fn write_webbit_response(
       ok = !sink.poisoned
       if ok {
         if use_chunked {
-          tcp.write(b"0\r\n\r\n") catch {
+          writer.write(b"0\r\n\r\n") catch {
             _ => return true
           }
         }
@@ -1112,7 +1133,7 @@ fn[Env] verify_router_startup(
 ///   and repeated `Idempotency-Key` / `Origin` / `MCP-Protocol-Version` detection).
 /// - Strict HTTP/1.1 framing checks (rejecting `Content-Length` + `Transfer-Encoding`),
 ///   `Expect: 100-continue`, `Connection: close`, bounded header & body sizes, and
-///   idle/header/body timeouts.
+///   read, handler and write deadlines.
 /// - Graceful shutdown via `close()` that immediately stops accepting, closes idle
 ///   keep-alive connections, drains in-flight requests, and makes `serve()` return.
 pub struct NativeHttpServer[Env] {
@@ -1122,7 +1143,7 @@ pub struct NativeHttpServer[Env] {
   priv tcp_server : @socket.TcpServer
   priv shutdown_flag : Ref[Bool]
   priv accept_task : Ref[@async.Task[Unit]?]
-  priv idle_waiters : Map[Int64, () -> Unit]
+  priv read_waiters : Map[Int64, () -> Unit]
   priv next_waiter_id : Ref[Int64]
 }
 
@@ -1147,7 +1168,7 @@ pub async fn[Env] NativeHttpServer::bind(
     tcp_server,
     shutdown_flag: { val: false, },
     accept_task: { val: None, },
-    idle_waiters: Map([]),
+    read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
   }
 }
@@ -1178,7 +1199,7 @@ pub async fn[Env] NativeHttpServer::bind_with(
     tcp_server,
     shutdown_flag: { val: false, },
     accept_task: { val: None, },
-    idle_waiters: Map([]),
+    read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
   }
 }
@@ -1196,11 +1217,10 @@ pub fn[Env] NativeHttpServer::port(self : NativeHttpServer[Env]) -> Int32 {
 }
 
 ///|
-/// Gracefully stop accepting new connections and close idle keep-alive sockets
-/// immediately so `serve()` drains active in-flight requests and returns once
-/// they complete. Long-lived SSE streams finish when their producer returns or
-/// their client disconnects; cancel the `serve()` task to force immediate abort.
-/// Idempotent: safe to call multiple times.
+/// Stop accepting, cancel incomplete request reads and drain admitted work.
+/// After shutdown_grace_ms, cancel remaining handlers and streams. Protected
+/// cleanup (including replay settlement) still runs to completion.
+/// Idempotent: repeated calls do not extend the grace period.
 pub fn[Env] NativeHttpServer::close(self : NativeHttpServer[Env]) -> Unit {
   if self.shutdown_flag.val {
     return
@@ -1211,224 +1231,240 @@ pub fn[Env] NativeHttpServer::close(self : NativeHttpServer[Env]) -> Unit {
     task.cancel()
   }
   let callbacks : Array[() -> Unit] = []
-  for _, cb in self.idle_waiters {
+  for _, cb in self.read_waiters {
     callbacks.push(cb)
   }
-  self.idle_waiters.clear()
+  self.read_waiters.clear()
   for cb in callbacks {
     cb()
   }
 }
 
 ///|
+priv enum RequestAction {
+  OptionsStar
+  Dispatch(@wb.HttpRequest)
+}
+
+///|
+async fn[Env] NativeHttpServer::read_request(
+  self : NativeHttpServer[Env],
+  reader : ConnReader,
+  writer : ConnWriter,
+) -> (ParsedRequestHead, RequestAction)? {
+  let head_opt = @async.with_timeout_opt(self.config.header_timeout_ms, () => {
+    read_request_head(reader, self.config)
+  })
+  let head = match head_opt {
+    None | Some(CleanClose) => return None
+    Some(WireError(status, code, msg, hint)) => {
+      write_problem_wire(writer, status, code, msg, hint, None, true)
+      return None
+    }
+    Some(Parsed(h)) => h
+  }
+
+  let is_options_star = head.verb == Options && head.raw_target == "*"
+  let target_pair : (String, Array[(String, String)])? = if is_options_star {
+    None
+  } else {
+    match split_request_target(head.raw_target) {
+      Ok(pair) => Some(pair)
+      Err(fault) => {
+        if fault.code == "http.invalid_target" {
+          write_problem_wire(
+            writer,
+            400,
+            fault.code,
+            fault.message,
+            "Send an origin-form path or http(s) absolute-form URI.",
+            Some(head.verb),
+            true,
+          )
+        } else {
+          let resp = @wb.HttpResponse::problem(fault)
+          let _ = write_webbit_response(
+            writer,
+            head.verb,
+            resp,
+            head.is_http11,
+            true,
+          )
+        }
+        return None
+      }
+    }
+  }
+
+  let expects_body = match head.framing {
+    NoBody => false
+    FixedLength(n) => n > 0
+    Chunked => true
+  }
+  if head.expect_continue && head.is_http11 && expects_body {
+    writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+  }
+
+  let body : Bytes = match head.framing {
+    NoBody => b""
+    FixedLength(n) =>
+      match
+        @async.with_timeout_opt(self.config.body_timeout_ms, () => {
+          reader.read_exact(n)
+        }) {
+        None => {
+          write_problem_wire(
+            writer,
+            408,
+            "http.request_timeout",
+            "timed out reading HTTP request body",
+            "Send the full request body within body_timeout_ms.",
+            Some(head.verb),
+            true,
+          )
+          return None
+        }
+        Some(None) => return None
+        Some(Some(b)) => b
+      }
+    Chunked =>
+      match
+        @async.with_timeout_opt(self.config.body_timeout_ms, () => {
+          reader.read_chunked_body(
+            self.config.max_body_bytes,
+            self.config.max_header_bytes,
+          )
+        }) {
+        None => {
+          write_problem_wire(
+            writer,
+            408,
+            "http.request_timeout",
+            "timed out reading chunked HTTP request body",
+            "Complete the chunked request body within body_timeout_ms.",
+            Some(head.verb),
+            true,
+          )
+          return None
+        }
+        Some(Err(BodyTooLarge)) => {
+          write_problem_wire(
+            writer,
+            413,
+            "http.payload_too_large",
+            "request body exceeded max_body_bytes (\{self.config.max_body_bytes})",
+            "Reduce request body size below the server limit.",
+            Some(head.verb),
+            true,
+          )
+          return None
+        }
+        Some(Err(BodyBadFraming)) => {
+          write_problem_wire(
+            writer,
+            400,
+            "http.bad_request",
+            "malformed chunked request body",
+            "Send a valid RFC 9112 chunked transfer body.",
+            Some(head.verb),
+            true,
+          )
+          return None
+        }
+        Some(Err(BodyUnexpectedEof)) => return None
+        Some(Ok(b)) => b
+      }
+  }
+
+  guard target_pair is Some((raw_path, query)) else {
+    return Some((head, OptionsStar))
+  }
+  let request = @wb.HttpRequest::new(
+    head.verb,
+    raw_path,
+    query~,
+    headers=head.headers,
+    body~,
+  )
+  Some((head, Dispatch(request)))
+}
+
+///|
+async fn[Env] NativeHttpServer::handle_request(
+  self : NativeHttpServer[Env],
+  request : @wb.HttpRequest,
+  drain_expired : Ref[Bool],
+) -> @wb.HttpResponse? {
+  @async.with_task_group(group => {
+    let mut timed_out = false
+    group.spawn_bg(no_wait=true, () => {
+      @async.sleep(self.config.handler_timeout_ms)
+      // Signal before cancellation so interrupted keyed writes stay reserved.
+      timed_out = true
+      group.return_immediately(None)
+    })
+    Some(
+      self.router.handle(self.env, request, deadline_expired=() => {
+        timed_out || drain_expired.val
+      }),
+    )
+  })
+}
+
+///|
 async fn[Env] NativeHttpServer::serve_connection(
   self : NativeHttpServer[Env],
   tcp : @socket.Tcp,
+  drain_expired : Ref[Bool],
 ) -> Unit {
   let reader = ConnReader::new(tcp, self.config.read_chunk_bytes)
-  for ;; {
-    if self.shutdown_flag.val {
+  let writer : ConnWriter = { tcp, timeout_ms: self.config.write_timeout_ms, }
+  while !self.shutdown_flag.val {
+    // Buffered pipeline prefixes and partial bodies are still unadmitted reads.
+    let incoming = @async.with_task_group(group => {
+      let task = group.spawn(allow_failure=true, () => {
+        self.read_request(reader, writer)
+      })
+      let id = self.next_waiter_id.val
+      self.next_waiter_id.val += 1L
+      self.read_waiters[id] = () => task.cancel()
+      defer self.read_waiters.remove(id)
+      if self.shutdown_flag.val {
+        task.cancel()
+      }
+      task.wait()
+    })
+    guard incoming is Some((head, action)) && !self.shutdown_flag.val else {
       break
     }
-    // Wait for the next request head with bounded header_timeout_ms; if close()
-    // arrives while this connection is idle before sending a request, wake immediately.
-    let head_opt : HeadOutcome? = if !reader.has_buffered() {
-      let wid = self.next_waiter_id.val
-      self.next_waiter_id.val += 1L
-      let mut result : HeadOutcome? = None
-      @async.with_task_group(wait_group => {
-        let head_task = wait_group.spawn(allow_failure=true, () => {
-          @async.with_timeout_opt(self.config.header_timeout_ms, () => {
-            read_request_head(reader, self.config)
-          })
-        })
-        self.idle_waiters[wid] = () => head_task.cancel()
-        defer self.idle_waiters.remove(wid)
-        if self.shutdown_flag.val {
-          head_task.cancel()
-        }
-        result = match @async.handle_cancellation(() => head_task.wait()) {
-          Some(v) => v
-          None => None
-        }
-      }) catch {
-        _ => result = None
-      }
-      result
-    } else {
-      @async.with_timeout_opt(self.config.header_timeout_ms, () => {
-        read_request_head(reader, self.config)
-      })
-    }
-
-    let head = match head_opt {
-      None => break
-      Some(CleanClose) => break
-      Some(WireError(status, code, msg, hint)) => {
-        write_problem_wire(tcp, status, code, msg, hint, None, true) catch {
-          _ => ()
-        }
-        break
-      }
-      Some(Parsed(h)) => h
-    }
-
-    let is_options_star = head.verb == Options && head.raw_target == "*"
-    let target_pair : (String, Array[(String, String)])? = if is_options_star {
-      None
-    } else {
-      match split_request_target(head.raw_target) {
-        Ok(pair) => Some(pair)
-        Err(fault) => {
-          if fault.code == "http.invalid_target" {
-            write_problem_wire(
-              tcp,
-              400,
-              fault.code,
-              fault.message,
-              "Send an origin-form path or http(s) absolute-form URI.",
-              Some(head.verb),
-              true,
-            ) catch {
-              _ => ()
-            }
-          } else {
-            let resp = @wb.HttpResponse::problem(fault)
-            let _ = write_webbit_response(
-              tcp,
-              head.verb,
-              resp,
-              head.is_http11,
-              true,
-            )
-          }
+    let response = match action {
+      OptionsStar =>
+        @wb.HttpResponse::empty(200, headers=[
+          ("allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
+        ])
+      Dispatch(req) => {
+        guard self.handle_request(req, drain_expired) is Some(resp) else {
+          write_problem_wire(
+            writer,
+            504,
+            "http.handler_timeout",
+            "the operation exceeded the HTTP handler deadline",
+            "Stop automatic retries. Check application state with the original key before proceeding.",
+            Some(head.verb),
+            true,
+          )
           break
         }
+        resp
       }
     }
-
-    let expects_body = match head.framing {
-      NoBody => false
-      FixedLength(n) => n > 0
-      Chunked => true
-    }
-    if head.expect_continue && head.is_http11 && expects_body {
-      tcp.write(b"HTTP/1.1 100 Continue\r\n\r\n")
-    }
-
-    let body : Bytes = match head.framing {
-      NoBody => b""
-      FixedLength(n) =>
-        match
-          @async.with_timeout_opt(self.config.body_timeout_ms, () => {
-            reader.read_exact(n)
-          }) {
-          None => {
-            write_problem_wire(
-              tcp,
-              408,
-              "http.request_timeout",
-              "timed out reading HTTP request body",
-              "Send the full request body within body_timeout_ms.",
-              Some(head.verb),
-              true,
-            ) catch {
-              _ => ()
-            }
-            break
-          }
-          Some(None) => break
-          Some(Some(b)) => b
-        }
-      Chunked =>
-        match
-          @async.with_timeout_opt(self.config.body_timeout_ms, () => {
-            reader.read_chunked_body(
-              self.config.max_body_bytes,
-              self.config.max_header_bytes,
-            )
-          }) {
-          None => {
-            write_problem_wire(
-              tcp,
-              408,
-              "http.request_timeout",
-              "timed out reading chunked HTTP request body",
-              "Complete the chunked request body within body_timeout_ms.",
-              Some(head.verb),
-              true,
-            ) catch {
-              _ => ()
-            }
-            break
-          }
-          Some(Err(BodyTooLarge)) => {
-            write_problem_wire(
-              tcp,
-              413,
-              "http.payload_too_large",
-              "request body exceeded max_body_bytes (\{self.config.max_body_bytes})",
-              "Reduce request body size below the server limit.",
-              Some(head.verb),
-              true,
-            ) catch {
-              _ => ()
-            }
-            break
-          }
-          Some(Err(BodyBadFraming)) => {
-            write_problem_wire(
-              tcp,
-              400,
-              "http.bad_request",
-              "malformed chunked request body",
-              "Send a valid RFC 9112 chunked transfer body.",
-              Some(head.verb),
-              true,
-            ) catch {
-              _ => ()
-            }
-            break
-          }
-          Some(Err(BodyUnexpectedEof)) => break
-          Some(Ok(b)) => b
-        }
-    }
-
-    if is_options_star {
-      let opt_resp = @wb.HttpResponse::empty(200, headers=[
-        ("allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
-      ])
-      let close_after = write_webbit_response(
-        tcp,
-        Options,
-        opt_resp,
+    if write_webbit_response(
+        writer,
+        head.verb,
+        response,
         head.is_http11,
         head.should_close || self.shutdown_flag.val,
-      )
-      if close_after {
-        break
-      }
-      continue
-    }
-
-    let (raw_path, query) = target_pair.unwrap()
-    let wb_req = @wb.HttpRequest::new(
-      head.verb,
-      raw_path,
-      query~,
-      headers=head.headers,
-      body~,
-    )
-    let wb_resp = self.router.handle(self.env, wb_req)
-    let close_after = write_webbit_response(
-      tcp,
-      head.verb,
-      wb_resp,
-      head.is_http11,
-      head.should_close || self.shutdown_flag.val,
-    )
-    if close_after {
+      ) {
       break
     }
   }
@@ -1445,6 +1481,7 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
     @async.Semaphore(n)
   })
   @async.with_task_group(group => {
+    let drain_expired = Ref(false)
     let accept_t = group.spawn(allow_failure=true, () => {
       while !self.shutdown_flag.val {
         if conn_sem is Some(sem) {
@@ -1484,7 +1521,7 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
                   sem.release()
                 }
               }
-              self.serve_connection(tcp)
+              self.serve_connection(tcp, drain_expired)
             })
         }
       }
@@ -1495,6 +1532,14 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
     }
     let _ = @async.handle_cancellation(() => accept_t.wait()) catch {
       _ => None
+    }
+    // This timer disappears as soon as the last connection drains.
+    if self.shutdown_flag.val {
+      group.spawn_bg(no_wait=true, () => {
+        @async.sleep(self.config.shutdown_grace_ms)
+        drain_expired.val = true
+        group.return_immediately(())
+      })
     }
   })
 }

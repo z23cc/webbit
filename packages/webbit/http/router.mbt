@@ -479,13 +479,16 @@ fn finalize_http_response(
 /// 4. Run full `Access` + `Policy::grant` BEFORE HTTP parameter merge 422.
 /// 5. Return 405/404 or map unexpected errors to a 500 RFC 9457 `Fault` (with template-only trace label)
 ///    and strip body on every `HEAD` response.
+/// A host imposing a deadline can signal expiry before cancelling this call.
+/// This protects pending keyed writes for both HTTP and mounted MCP operations.
 pub async fn[Env] Router::handle(
   self : Router[Env],
   env : Env,
   req : HttpRequest,
+  deadline_expired? : () -> Bool,
 ) -> HttpResponse {
   let trace_target : Ref[String] = { val: "http.ingress", }
-  let resp = self.dispatch(env, req, trace_target) catch {
+  let resp = self.dispatch(env, req, trace_target, deadline_expired) catch {
     _ => {
       if self.config.deps.trace is Some(sink) {
         sink.emit(
@@ -651,6 +654,7 @@ async fn[Env] Router::dispatch(
   env : Env,
   req : HttpRequest,
   trace_target : Ref[String],
+  deadline_expired : (() -> Bool)?,
 ) -> HttpResponse {
   if split_and_decode_request_path(req.path) is Some(Ok(["mcp"])) {
     trace_target.val = "/mcp"
@@ -665,7 +669,7 @@ async fn[Env] Router::dispatch(
         }
         return (mount.handle)(
           env,
-          deps,
+          deps.with_deadline(deadline_expired),
           () => self.authenticate_for_mcp(req),
           req,
         )
@@ -791,7 +795,7 @@ async fn[Env] Router::dispatch(
         env,
         principal,
         () => merge_http_input(req, path_params, entry.input_schema),
-        deps=self.config.deps,
+        deps=self.config.deps.with_deadline(deadline_expired),
         load_req=() => {
           if entry.effect == ReadOnly {
             Ok(@core.RequestMeta::default())

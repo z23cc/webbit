@@ -119,7 +119,8 @@ pub fn StoredReplay::new(
 }
 
 ///|
-/// Atomic outcome returned by `IdempotencyStore::begin`.
+/// Atomic outcome returned by `IdempotencyStore::begin`. `CapacityExhausted`
+/// rejects a key with no record. Existing keys keep their own outcome.
 #derive(Debug, Eq)
 pub(all) enum BeginReplay {
   Claimed(ReplayLease)
@@ -127,6 +128,7 @@ pub(all) enum BeginReplay {
   InFlight
   Uncertain
   DigestMismatch
+  CapacityExhausted
 }
 
 ///|
@@ -172,29 +174,73 @@ fn ReplayOutcome::snapshot(self : ReplayOutcome) -> ReplayOutcome {
 }
 
 ///|
+/// `generation` is unique per claim, so an expiry entry can never remove a
+/// newer record that reuses the same scope.
 priv enum MemorySlot {
-  Pending(String, ReplayLease, Int64)
-  Done(String, ReplayOutcome, Int64?)
+  Pending(
+    digest~ : String,
+    lease~ : ReplayLease,
+    ttl~ : Int64,
+    generation~ : Int64,
+  )
+  Done(digest~ : String, outcome~ : ReplayOutcome, generation~ : Int64)
+}
+
+///|
+#derive(Eq)
+priv struct ExpiryEntry {
+  expires_at : Int64
+  scope : ReplayScope
+  generation : Int64
+}
+
+///|
+// PriorityQueue serves the greatest item first. Earlier deadlines take
+// priority, with a unique generation to distinguish ties.
+impl Compare for ExpiryEntry with fn compare(self, other) {
+  if self.expires_at == other.expires_at {
+    Compare::compare(other.generation, self.generation)
+  } else {
+    Compare::compare(other.expires_at, self.expires_at)
+  }
 }
 
 ///|
 /// Zero-dependency atomic in-memory `IdempotencyStore` with deep-cloned
 /// immutable replay snapshots, exclusive in-flight ownership through
 /// `complete`/`abort`, and monotonic `ttl_ms` expiry for completed results.
+/// Holds at most `capacity` records, counting pending claims. When full,
+/// only new keys are rejected. Nothing live or unexpired is evicted.
 /// Requires an explicit `now_ms` clock.
 pub struct MemoryIdempotencyStore {
   priv space : Ref[Unit]
   priv slots : Map[ReplayScope, MemorySlot]
+  priv expiry : @priority_queue.PriorityQueue[ExpiryEntry]
+  priv capacity : Int32
   priv now_ms : () -> Int64
-  priv mut next_token : Int64
+  priv mut next_generation : Int64
 }
 
 ///|
-/// Create a `MemoryIdempotencyStore` driven by an explicit monotonic millisecond clock `now_ms`.
+/// Create a `MemoryIdempotencyStore` driven by an explicit monotonic
+/// millisecond clock `now_ms`, retaining at most `capacity` keys
+/// (non-positive values become `1`).
 pub fn MemoryIdempotencyStore::new(
   now_ms~ : () -> Int64,
+  capacity~ : Int32 = 8192,
 ) -> MemoryIdempotencyStore {
-  { space: { val: (), }, slots: Map([]), now_ms, next_token: 1L, }
+  {
+    space: { val: (), },
+    slots: Map([]),
+    expiry: @priority_queue.PriorityQueue([]),
+    capacity: if capacity > 0 {
+      capacity
+    } else {
+      1
+    },
+    now_ms,
+    next_generation: 1L,
+  }
 }
 
 ///|
@@ -205,18 +251,18 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn replay_namespace(
 }
 
 ///|
-fn MemoryIdempotencyStore::sweep_expired(
+// Done records leave the map only here, so every heap entry matches one
+// live record and the heap never outgrows `capacity`.
+fn MemoryIdempotencyStore::release_expired(
   self : MemoryIdempotencyStore,
   now : Int64,
 ) -> Unit {
-  let expired : Array[ReplayScope] = []
-  for scope, slot in self.slots {
-    if slot is Done(_, _, Some(expires_at)) && now >= expires_at {
-      expired.push(scope)
+  while self.expiry.peek() is Some(top) && now >= top.expires_at {
+    ignore(self.expiry.pop())
+    if self.slots.get(top.scope) is Some(Done(generation~, ..)) &&
+      generation == top.generation {
+      self.slots.remove(top.scope)
     }
-  }
-  for scope in expired {
-    self.slots.remove(scope)
   }
 }
 
@@ -227,16 +273,15 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
   digest_sha256,
   ttl_ms,
 ) {
-  let now = (self.now_ms)()
-  self.sweep_expired(now)
+  self.release_expired((self.now_ms)())
   match self.slots.get(scope) {
-    Some(Done(stored_digest, outcome, _)) =>
-      if stored_digest == digest_sha256 {
-        Replay({ digest_sha256: stored_digest, outcome: outcome.snapshot(), })
+    Some(Done(digest~, outcome~, ..)) =>
+      if digest == digest_sha256 {
+        Replay({ digest_sha256: digest, outcome: outcome.snapshot(), })
       } else {
         DigestMismatch
       }
-    Some(Pending(digest, lease, _)) =>
+    Some(Pending(digest~, lease~, ..)) =>
       if digest != digest_sha256 {
         DigestMismatch
       } else if lease.scope.is_acquiring() || lease.is_active() {
@@ -244,12 +289,17 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
       } else {
         Uncertain
       }
+    None if self.slots.length() >= self.capacity => CapacityExhausted
     None => {
-      let token = self.next_token.to_string()
-      self.next_token += 1L
-      let ttl = if ttl_ms > 0 { ttl_ms.to_int64() } else { 0L }
-      let lease = ReplayLease::new(scope~, token~)
-      self.slots[scope] = Pending(digest_sha256, lease, ttl)
+      let generation = self.next_generation
+      self.next_generation += 1L
+      let lease = ReplayLease::new(scope~, token=generation.to_string())
+      self.slots[scope] = Pending(
+        digest=digest_sha256,
+        lease~,
+        ttl=if ttl_ms > 0 { ttl_ms.to_int64() } else { 0L },
+        generation~,
+      )
       Claimed(lease)
     }
   }
@@ -262,15 +312,20 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
   stored,
 ) {
   match self.slots.get(lease.scope) {
-    Some(Pending(digest, owner, ttl)) if owner == lease &&
+    Some(Pending(digest~, lease=owner, ttl~, generation~)) if owner == lease &&
       digest == stored.digest_sha256 => {
-      let now = (self.now_ms)()
-      let expires_at = if ttl > 0L { Some(now + ttl) } else { None }
       self.slots[lease.scope] = Done(
-        stored.digest_sha256,
-        stored.outcome.snapshot(),
-        expires_at,
+        digest~,
+        outcome=stored.outcome.snapshot(),
+        generation~,
       )
+      if ttl > 0L {
+        self.expiry.push({
+          expires_at: (self.now_ms)() + ttl,
+          scope: lease.scope,
+          generation,
+        })
+      }
     }
     _ => raise InvalidSettlement
   }
@@ -282,7 +337,7 @@ priv suberror InvalidSettlement
 ///|
 pub impl IdempotencyStore for MemoryIdempotencyStore with fn abort(self, lease) {
   match self.slots.get(lease.scope) {
-    Some(Pending(_, owner, _)) if owner == lease =>
+    Some(Pending(lease=owner, ..)) if owner == lease =>
       self.slots.remove(lease.scope)
     _ => ()
   }

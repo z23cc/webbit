@@ -512,13 +512,19 @@ pub fn Fault::rate_limited(
 }
 
 ///|
-/// Construct a retryable `503 Transient` fault for temporary upstream/storage failures.
+/// Construct a `503 Transient` fault for temporary upstream/storage failures.
+/// Retryable by default. `retryable=false` drops `retry_after_ms` and the
+/// default retry hint so clients never receive contradictory guidance.
 pub fn Fault::transient(
   code~ : String,
   message~ : String,
   retry_after_ms~ : Int32 = 500,
+  retryable~ : Bool = true,
   hint? : String,
 ) -> Fault {
+  guard retryable else {
+    Fault::make(code~, category=Transient, message~, hint?)
+  }
   Fault::make(
     code~,
     category=Transient,

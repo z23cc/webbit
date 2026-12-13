@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/json",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/priority_queue",
   "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }

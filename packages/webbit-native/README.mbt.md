@@ -21,6 +21,38 @@ App's common contracts, MCP tools and server configuration before reading
 the first frame. Unused HTTP routes and form bindings are outside that check.
 Finish registration before serving and keep it fixed while running.
 
+## HTTP time limits and shutdown
+
+`HttpServerConfig::new` accepts three additional budgets in milliseconds.
+Each defaults to 30,000. Nonpositive values use 1,000.
+
+- `handler_timeout_ms` covers router dispatch after reading a complete request,
+  including authentication, handler execution and replay settlement. On expiry
+  the server cancels dispatch, attempts one non-retryable HTTP 504
+  `http.handler_timeout` response and closes the connection. This is a
+  transport timeout even for a mounted MCP request.
+- `write_timeout_ms` applies to each socket write, including headers,
+  `100 Continue`, fixed bodies and stream frames. A failed write ends the
+  response without a second status line. SSE producers can wait between
+  events. They should propagate sink failures and release resources in
+  `defer`.
+- `shutdown_grace_ms` lets admitted handlers and streams finish after
+  `server.close()`. The listener and incomplete reads stop immediately,
+  including pipelined request prefixes. Repeated calls do not extend the
+  grace period. On expiry the server cancels remaining connection tasks.
+
+These deadlines use cooperative cancellation. CPU-bound work must yield.
+Protected cleanup and store settlement can delay a 504 or the return of
+`serve()` beyond a deadline. Bound I/O inside custom stores independently.
+
+When either the handler or shutdown deadline interrupts a keyed HTTP or
+mounted MCP operation, the framework retains the claim. A matching request
+can replay a saved outcome. If the write has no confirmed result or live
+owner, expect `idempotency.outcome_unknown` and reconcile the original key
+with business state. A timed-out response alone cannot prove rollback.
+Raw routes, unkeyed writes and application-managed transactions require
+their own recovery rules.
+
 ## Consume local candidate archives
 
 Extract both module ZIPs as siblings of your application. Create a parent

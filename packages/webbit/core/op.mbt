@@ -41,12 +41,13 @@ pub struct RuntimeDeps {
   idempotency : &IdempotencyStore?
   trace : &TraceSink?
   replay_ttl_ms : Int32
+  priv deadline_expired : (() -> Bool)?
 }
 
 ///|
 /// Construct empty `RuntimeDeps` with no idempotency store, no trace sink, and a 24h replay TTL.
 pub fn RuntimeDeps::default() -> RuntimeDeps {
-  { idempotency: None, trace: None, replay_ttl_ms: 86_400_000, }
+  RuntimeDeps::new()
 }
 
 ///|
@@ -56,7 +57,30 @@ pub fn RuntimeDeps::new(
   trace? : &TraceSink,
   replay_ttl_ms~ : Int32 = 86_400_000,
 ) -> RuntimeDeps {
-  { idempotency, trace, replay_ttl_ms, }
+  { idempotency, trace, replay_ttl_ms, deadline_expired: None, }
+}
+
+///|
+/// Attach a host deadline signal to one invocation. If the host cancels a
+/// running handler after expiry, its pending write needs reconciliation.
+pub fn RuntimeDeps::with_deadline(
+  self : RuntimeDeps,
+  expired : (() -> Bool)?,
+) -> RuntimeDeps {
+  match expired {
+    None => self
+    Some(_) => { ..self, deadline_expired: expired, }
+  }
+}
+
+///|
+fn unknown_write_outcome() -> @spec.Fault {
+  @spec.Fault::conflict(
+    code="idempotency.outcome_unknown",
+    message="the previous write has no confirmed result",
+    retryable=false,
+    hint="Stop automatic retries. Reconcile the original key with application state before proceeding. Do not use a new key.",
+  )
 }
 
 ///|
@@ -112,7 +136,8 @@ fn copy_access(access : @spec.Access) -> @spec.Access {
 ///|
 /// Validate the encoded result before reporting success. A write that returns
 /// normally is settled even if its output violates the contract. Raising or
-/// cancellation before return requires app rollback and triggers a release attempt.
+/// cancellation before return requires app rollback. Host deadline cancellation
+/// retains the claim for reconciliation. Other cancellations attempt release.
 ///
 /// Canonical bounded generic constructor tying `OpSpec[I, O, E]`, `Policy[Env, C]`,
 /// and narrow handler `async (C, I) -> O raise E` into an erased `Op[Env]`.
@@ -529,13 +554,15 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
               ),
             )
           Uncertain =>
+            return trace_fail(Some(redacted_in), unknown_write_outcome())
+          CapacityExhausted =>
             return trace_fail(
               Some(redacted_in),
-              @spec.Fault::conflict(
-                code="idempotency.outcome_unknown",
-                message="the previous write has no confirmed result",
+              @spec.Fault::transient(
+                code="idempotency.capacity_exhausted",
+                message="the replay store is full and cannot claim a new key",
                 retryable=false,
-                hint="Stop automatic retries. Reconcile the original key with application state before proceeding. Do not use a new key.",
+                hint="The handler did not run. Keep the original key and unchanged arguments. Stop automatic retries until capacity is available.",
               ),
             )
           Claimed(lease) => {
@@ -550,8 +577,12 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     defer (if active_lease is Some((lease, _, store)) {
       // Cancellation bypasses the handler's typed catch. A failed cleanup
       // must not replace the cancellation or leave the owner marked live.
-      if !handler_exited && lease.release(store) is Some(fault) {
-        ignore(trace_fail(Some(redacted_in), fault))
+      if !handler_exited {
+        if deps.deadline_expired is Some(expired) && expired() {
+          ignore(trace_fail(Some(redacted_in), unknown_write_outcome()))
+        } else if lease.release(store) is Some(fault) {
+          ignore(trace_fail(Some(redacted_in), fault))
+        }
       }
       lease.active = false
     })
