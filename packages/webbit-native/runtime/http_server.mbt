@@ -864,6 +864,38 @@ async fn read_request_head(
 }
 
 ///|
+async fn wait_until(deadline : Int64) -> Unit noraise {
+  let remaining = deadline - @async.now()
+  if remaining > 0L {
+    @async.sleep(remaining.to_int())
+  }
+}
+
+///|
+// A spawned timer may not run until the operation first suspends.
+// Capture the deadline before starting either task.
+async fn[T] with_http_timeout(
+  timeout_ms : Int32,
+  run : async () -> T,
+  on_timeout? : () -> Unit,
+) -> T? {
+  let deadline = @async.now() + timeout_ms.to_int64()
+  @async.with_task_group(group => {
+    group.spawn_bg(no_wait=true, () => {
+      wait_until(deadline)
+      if on_timeout is Some(expire) {
+        expire()
+      }
+      group.return_immediately(None)
+    })
+    Some(run())
+  })
+}
+
+///|
+priv suberror SocketWriteTimeout
+
+///|
 priv struct ConnWriter {
   tcp : @socket.Tcp
   timeout_ms : Int32
@@ -871,7 +903,9 @@ priv struct ConnWriter {
 
 ///|
 async fn ConnWriter::write(self : ConnWriter, bytes : Bytes) -> Unit {
-  @async.with_timeout(self.timeout_ms, () => self.tcp.write(bytes))
+  if with_http_timeout(self.timeout_ms, () => self.tcp.write(bytes)) is None {
+    raise SocketWriteTimeout
+  }
 }
 
 ///|
@@ -1141,7 +1175,7 @@ pub struct NativeHttpServer[Env] {
   env : Env
   config : HttpServerConfig
   priv tcp_server : @socket.TcpServer
-  priv shutdown_flag : Ref[Bool]
+  priv shutdown_deadline : Ref[Int64?]
   priv accept_task : Ref[@async.Task[Unit]?]
   priv read_waiters : Map[Int64, () -> Unit]
   priv next_waiter_id : Ref[Int64]
@@ -1166,7 +1200,7 @@ pub async fn[Env] NativeHttpServer::bind(
     env,
     config,
     tcp_server,
-    shutdown_flag: { val: false, },
+    shutdown_deadline: Ref(None),
     accept_task: { val: None, },
     read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
@@ -1197,7 +1231,7 @@ pub async fn[Env] NativeHttpServer::bind_with(
     env,
     config,
     tcp_server,
-    shutdown_flag: { val: false, },
+    shutdown_deadline: Ref(None),
     accept_task: { val: None, },
     read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
@@ -1222,10 +1256,12 @@ pub fn[Env] NativeHttpServer::port(self : NativeHttpServer[Env]) -> Int32 {
 /// cleanup (including replay settlement) still runs to completion.
 /// Idempotent: repeated calls do not extend the grace period.
 pub fn[Env] NativeHttpServer::close(self : NativeHttpServer[Env]) -> Unit {
-  if self.shutdown_flag.val {
+  if self.shutdown_deadline.val is Some(_) {
     return
   }
-  self.shutdown_flag.val = true
+  self.shutdown_deadline.val = Some(
+    @async.now() + self.config.shutdown_grace_ms.to_int64(),
+  )
   self.tcp_server.close()
   if self.accept_task.val is Some(task) {
     task.cancel()
@@ -1252,7 +1288,7 @@ async fn[Env] NativeHttpServer::read_request(
   reader : ConnReader,
   writer : ConnWriter,
 ) -> (ParsedRequestHead, RequestAction)? {
-  let head_opt = @async.with_timeout_opt(self.config.header_timeout_ms, () => {
+  let head_opt = with_http_timeout(self.config.header_timeout_ms, () => {
     read_request_head(reader, self.config)
   })
   let head = match head_opt {
@@ -1309,7 +1345,7 @@ async fn[Env] NativeHttpServer::read_request(
     NoBody => b""
     FixedLength(n) =>
       match
-        @async.with_timeout_opt(self.config.body_timeout_ms, () => {
+        with_http_timeout(self.config.body_timeout_ms, () => {
           reader.read_exact(n)
         }) {
         None => {
@@ -1329,7 +1365,7 @@ async fn[Env] NativeHttpServer::read_request(
       }
     Chunked =>
       match
-        @async.with_timeout_opt(self.config.body_timeout_ms, () => {
+        with_http_timeout(self.config.body_timeout_ms, () => {
           reader.read_chunked_body(
             self.config.max_body_bytes,
             self.config.max_header_bytes,
@@ -1395,20 +1431,17 @@ async fn[Env] NativeHttpServer::handle_request(
   request : @wb.HttpRequest,
   drain_expired : Ref[Bool],
 ) -> @wb.HttpResponse? {
-  @async.with_task_group(group => {
-    let mut timed_out = false
-    group.spawn_bg(no_wait=true, () => {
-      @async.sleep(self.config.handler_timeout_ms)
-      // Signal before cancellation so interrupted keyed writes stay reserved.
-      timed_out = true
-      group.return_immediately(None)
-    })
-    Some(
+  let mut timed_out = false
+  with_http_timeout(
+    self.config.handler_timeout_ms,
+    () => {
       self.router.handle(self.env, request, deadline_expired=() => {
         timed_out || drain_expired.val
-      }),
-    )
-  })
+      })
+    },
+    // Signal before cancellation so interrupted keyed writes stay reserved.
+    on_timeout=() => timed_out = true,
+  )
 }
 
 ///|
@@ -1419,7 +1452,7 @@ async fn[Env] NativeHttpServer::serve_connection(
 ) -> Unit {
   let reader = ConnReader::new(tcp, self.config.read_chunk_bytes)
   let writer : ConnWriter = { tcp, timeout_ms: self.config.write_timeout_ms, }
-  while !self.shutdown_flag.val {
+  while self.shutdown_deadline.val is None {
     // Buffered pipeline prefixes and partial bodies are still unadmitted reads.
     let incoming = @async.with_task_group(group => {
       let task = group.spawn(allow_failure=true, () => {
@@ -1429,12 +1462,12 @@ async fn[Env] NativeHttpServer::serve_connection(
       self.next_waiter_id.val += 1L
       self.read_waiters[id] = () => task.cancel()
       defer self.read_waiters.remove(id)
-      if self.shutdown_flag.val {
+      if self.shutdown_deadline.val is Some(_) {
         task.cancel()
       }
       task.wait()
     })
-    guard incoming is Some((head, action)) && !self.shutdown_flag.val else {
+    guard incoming is Some((head, action)) && self.shutdown_deadline.val is None else {
       break
     }
     let response = match action {
@@ -1463,7 +1496,7 @@ async fn[Env] NativeHttpServer::serve_connection(
         head.verb,
         response,
         head.is_http11,
-        head.should_close || self.shutdown_flag.val,
+        head.should_close || self.shutdown_deadline.val is Some(_),
       ) {
       break
     }
@@ -1483,11 +1516,11 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
   @async.with_task_group(group => {
     let drain_expired = Ref(false)
     let accept_t = group.spawn(allow_failure=true, () => {
-      while !self.shutdown_flag.val {
+      while self.shutdown_deadline.val is None {
         if conn_sem is Some(sem) {
           sem.acquire()
         }
-        if self.shutdown_flag.val {
+        if self.shutdown_deadline.val is Some(_) {
           if conn_sem is Some(sem) {
             sem.release()
           }
@@ -1498,7 +1531,7 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
             if conn_sem is Some(sem) {
               sem.release()
             }
-            if self.shutdown_flag.val {
+            if self.shutdown_deadline.val is Some(_) {
               break
             }
             // Brief backoff avoids busy-spinning on persistent EMFILE/ENFILE accept errors.
@@ -1534,9 +1567,9 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
       _ => None
     }
     // This timer disappears as soon as the last connection drains.
-    if self.shutdown_flag.val {
+    if self.shutdown_deadline.val is Some(deadline) {
       group.spawn_bg(no_wait=true, () => {
-        @async.sleep(self.config.shutdown_grace_ms)
+        wait_until(deadline)
         drain_expired.val = true
         group.return_immediately(())
       })

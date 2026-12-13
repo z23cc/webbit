@@ -25,6 +25,8 @@ Finish registration before serving and keep it fixed while running.
 
 `HttpServerConfig::new` accepts three additional budgets in milliseconds.
 Each defaults to 30,000. Nonpositive values use 1,000.
+The runtime records each deadline when the operation starts. Synchronous
+work before its first suspension counts toward the budget.
 
 - `handler_timeout_ms` covers router dispatch after reading a complete request,
   including authentication, handler execution and replay settlement. On expiry
@@ -37,9 +39,10 @@ Each defaults to 30,000. Nonpositive values use 1,000.
   events. They should propagate sink failures and release resources in
   `defer`.
 - `shutdown_grace_ms` lets admitted handlers and streams finish after
-  `server.close()`. The listener and incomplete reads stop immediately,
-  including pipelined request prefixes. Repeated calls do not extend the
-  grace period. On expiry the server cancels remaining connection tasks.
+  the first call to `server.close()`. The listener and incomplete reads stop
+  immediately, including pipelined request prefixes. Repeated calls do not
+  extend the grace period. On expiry the server cancels remaining connection
+  tasks.
 
 These deadlines use cooperative cancellation. CPU-bound work must yield.
 Protected cleanup and store settlement can delay a 504 or the return of

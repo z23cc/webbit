@@ -319,3 +319,61 @@ async test "M20 shutdown closes buffered partial next requests without dispatchi
     assert_eq(calls.val, 2)
   })
 }
+
+///|
+async test "M20 handler deadline counts synchronous work before the first suspension" {
+  let router = @wb.Router::new(@wb.App::new())
+  let completed = Ref(false)
+  m20_add_route(router, "/budget", () => {
+    let started = @async.now()
+    while @async.now() - started < 200L {
+      ()
+    }
+    @async.sleep(200)
+    completed.val = true
+    @wb.HttpResponse::empty(200)
+  })
+  m20_serve(router, HttpServerConfig::new(handler_timeout_ms=300), (server, _) => {
+    let wire = raw_tcp_exchange(
+      server.port(),
+      "GET /budget HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    guard wire.has_prefix("HTTP/1.1 504 ") else {
+      fail("expected 504 after both synchronous and suspended work: \{wire}")
+    }
+    assert_false(completed.val)
+  })
+}
+
+///|
+async test "M20 shutdown grace starts at close before the caller next suspends" {
+  let router = @wb.Router::new(@wb.App::new())
+  let entered : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
+  let completed = Ref(false)
+  m20_add_route(router, "/finish", () => {
+    entered.put(())
+    @async.sleep(400)
+    completed.val = true
+    @wb.HttpResponse::empty(200)
+  })
+  m20_serve(router, HttpServerConfig::new(shutdown_grace_ms=300), (
+    server,
+    serving,
+  ) => {
+    let client = @socket.Tcp::connect(server.addr())
+    defer client.close()
+    client.write(b"GET /finish HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    entered.get()
+    let closed_at = @async.now()
+    server.close()
+    while @async.now() - closed_at < 200L {
+      ()
+    }
+    serving.wait()
+    let wire = m20_read_wire(client)
+    guard !wire.has_prefix("HTTP/1.1 200 ") else {
+      fail("request completed beyond the original shutdown grace")
+    }
+    assert_false(completed.val)
+  })
+}
