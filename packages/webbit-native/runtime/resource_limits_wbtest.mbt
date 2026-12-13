@@ -350,14 +350,19 @@ async test "M20 shutdown grace starts at close before the caller next suspends" 
   let router = @wb.Router::new(@wb.App::new())
   let entered : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
   let release : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
+  let exited_at : Ref[Int64?] = Ref(None)
   let completed = Ref(false)
   m20_add_route(router, "/finish", () => {
+    defer {
+      exited_at.val = Some(@async.now())
+    }
     entered.put(())
     release.get()
     completed.val = true
     @wb.HttpResponse::empty(200)
   })
-  m20_serve(router, HttpServerConfig::new(shutdown_grace_ms=300), (
+  let grace_ms = 300
+  m20_serve(router, HttpServerConfig::new(shutdown_grace_ms=grace_ms), (
     server,
     serving,
   ) => {
@@ -365,18 +370,28 @@ async test "M20 shutdown grace starts at close before the caller next suspends" 
     defer client.close()
     client.write(b"GET /finish HTTP/1.1\r\nHost: localhost\r\n\r\n")
     entered.get()
-    let closed_at = @async.now()
+    let earliest_deadline = @async.now() + grace_ms.to_int64()
     server.close()
-    while @async.now() - closed_at < 60L {
-      ()
+    let latest_deadline = @async.now() + grace_ms.to_int64()
+    guard server.shutdown_deadline.val is Some(deadline) else {
+      fail("close did not synchronously set a shutdown deadline")
     }
-    @async.sleep(270)
-    release.put(())
+    assert_true(deadline >= earliest_deadline)
+    assert_true(deadline <= latest_deadline)
+
+    @async.sleep(20)
+    server.close()
+    assert_eq(server.shutdown_deadline.val, Some(deadline))
+
     serving.wait()
+    guard exited_at.val is Some(handler_exit) else {
+      fail("serving returned before the blocked handler exited")
+    }
+    assert_true(handler_exit >= deadline)
+    assert_false(completed.val)
     let wire = m20_read_wire(client)
     guard !wire.has_prefix("HTTP/1.1 200 ") else {
       fail("request completed beyond the original shutdown grace")
     }
-    assert_false(completed.val)
   })
 }
