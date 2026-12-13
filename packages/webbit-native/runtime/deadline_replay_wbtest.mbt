@@ -245,3 +245,77 @@ async test "M20 handler timeout during nocancel completion still replays the sav
     })
   })
 }
+
+///|
+async test "M20 reconciling timed-out writes restores capacity on abort or replay expiry" {
+  for committed in [true, false] {
+    let now = Ref(0L)
+    let attempts = Ref(0)
+    let writes = Ref(0)
+    let store = @wb.MemoryIdempotencyStore::new(capacity=1, now_ms=() => now.val)
+    let router = m20_deadline_router(store, (_, _) => {
+      attempts.val += 1
+      if attempts.val == 1 {
+        if committed {
+          writes.val += 1
+        }
+        @async.sleep(60_000)
+      }
+      writes.val += 1
+      writes.val
+    })
+    assert_eq(router.verify(strict=true), [])
+    let server = NativeHttpServer::bind(
+      router,
+      (),
+      addr="127.0.0.1:0",
+      config=HttpServerConfig::new(handler_timeout_ms=100),
+    )
+    defer server.close()
+    @async.with_timeout(5_000, () => {
+      @async.with_task_group(group => {
+        group.spawn_bg(() => server.serve())
+        m20_assert_wire_timeout(server.port())
+        m20_assert_unknown(router)
+        let fresh = @wb.HttpRequest::json(Post, "/deadline-write", {}, headers=[
+          ("idempotency-key", "fresh"),
+        ])
+        let blocked = router.handle((), fresh)
+        assert_eq(blocked.status, 503)
+        assert_true(
+          @json.parse(blocked.body_text().unwrap())
+          is { "code": "idempotency.capacity_exhausted", .. },
+        )
+        guard store.uncertain_claims() is [claim] else {
+          fail("expected one uncertain claim after the timeout")
+        }
+        assert_eq(claim.scope.key, "one")
+        assert_eq(attempts.val, 1)
+        if committed {
+          assert_eq(writes.val, 1)
+          let saved = @wb.StoredReplay::new(
+            digest_sha256=claim.digest_sha256,
+            outcome=Succeeded(1),
+          )
+          assert_true(store.confirm_completed(claim, saved))
+          let replay = m20_replay_write(router)
+          assert_eq(replay.status, 200)
+          assert_eq(@json.parse(replay.body_text().unwrap()), 1)
+          assert_eq(writes.val, 1)
+          let default_replay_ttl_ms = 86_400_000L
+          now.val = default_replay_ttl_ms - 1L
+          assert_eq(router.handle((), fresh).status, 503)
+          now.val = default_replay_ttl_ms
+        } else {
+          assert_eq(writes.val, 0)
+          assert_true(store.confirm_aborted(claim))
+        }
+        assert_true(store.uncertain_claims().is_empty())
+        assert_eq(router.handle((), fresh).status, 200)
+        assert_eq(attempts.val, 2)
+        assert_eq(writes.val, if committed { 2 } else { 1 })
+        server.close()
+      })
+    })
+  }
+}

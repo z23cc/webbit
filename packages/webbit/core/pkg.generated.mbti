@@ -110,7 +110,10 @@ pub fn McpOutputMode::of_output_schema(@json.Json) -> Self
 pub struct MemoryIdempotencyStore {
   // private fields
 }
-pub fn MemoryIdempotencyStore::new(now_ms~ : () -> Int64, capacity? : Int32) -> Self
+pub fn MemoryIdempotencyStore::confirm_aborted(Self, UncertainReplay) -> Bool
+pub fn MemoryIdempotencyStore::confirm_completed(Self, UncertainReplay, StoredReplay) -> Bool
+pub fn MemoryIdempotencyStore::new(now_ms~ : () -> Int64, capacity? : Int32, per_tenant_capacity? : Int32) -> Self
+pub fn MemoryIdempotencyStore::uncertain_claims(Self) -> Array[UncertainReplay]
 pub impl IdempotencyStore for MemoryIdempotencyStore
 
 pub struct MemoryTraceSink {
@@ -234,6 +237,12 @@ pub struct TraceEvent {
   cause_code : String?
 }
 pub fn TraceEvent::new(op_name~ : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String, cause_code? : String) -> Self
+
+pub struct UncertainReplay {
+  scope : ReplayScope
+  digest_sha256 : String
+  // private fields
+}
 
 #derive(Eq, @debug.Debug)
 pub struct VerifyIssue {

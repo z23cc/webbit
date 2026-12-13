@@ -266,7 +266,7 @@ Inspect the structured fault before deciding whether to retry.
   without a confirmed result or live owner. Stop automatic retries.
   Reconcile against the business record. Never switch keys to bypass it.
 - `idempotency.capacity_exhausted` (503, `retryable=false`) means the
-  store is full and refused to claim a new key. The handler did not run.
+  store reached its global or tenant limit. The handler did not run.
   Keep the original key and unchanged arguments. Do not retry
   automatically or switch keys. Space can become available when a pending
   claim is released or a completed result expires.
@@ -287,6 +287,30 @@ The native HTTP adapter does this for handler and shutdown deadlines.
 If cancellation interrupts an executing keyed handler, the kernel retains
 the claim for reconciliation. Ordinary cancellation still attempts release.
 Protected settlement can finish after the deadline and record a replay.
+
+### Reconcile uncertain in-memory writes
+
+Keep the concrete `MemoryIdempotencyStore` in trusted application code.
+`store.uncertain_claims()` scans all tenants for pending claims without
+a known live owner. Each handle includes the scope and input digest.
+Keep these handles private. Do not expose them as HTTP or MCP operations.
+Direct calls to `begin` outside the kernel do not signal owner activity.
+
+Check the business record for that exact attempt before taking action.
+
+- If a receipt proves the write committed, pass its historical outcome
+  and matching input digest in `store.confirm_completed(claim, stored)`.
+  The replay window starts at confirmation. The result occupies a slot
+  until it expires, just like a normal completion.
+- If the write did not commit and cannot still commit, call
+  `store.confirm_aborted(claim)` to release the slot immediately.
+- If neither is proven, leave the claim in place. Missing receipts,
+  elapsed time and a full store do not establish rollback.
+
+Both methods return false for a stale handle, another store or a claim
+that now has a live owner. A digest mismatch also rejects completion.
+No change is made on rejection. The store cannot validate the business
+evidence itself. Restarting loses the claims as well as completed results.
 
 ### Custom replay stores
 
@@ -325,6 +349,15 @@ capacities become one. Each positive TTL starts at `complete`. The next
 stored with `ttl_ms <= 0` is kept until process exit. Size the limit for
 the distinct keys expected over the replay window (24 hours by default)
 plus pending claims. Payload sizes still determine memory usage.
+
+The limit is shared by all operations, subjects and tenants in this store.
+At the default TTL, 8,192 distinct writes in one day fill the store even
+without pending claims. Set `per_tenant_capacity` below `capacity` to
+limit a single tenant's share. For example, with `capacity=1000` and
+`per_tenant_capacity=200`, a tenant's 201st key is refused even if there
+is global space. Nonpositive tenant limits become one. Tenants still
+share the global pool and can collectively fill it. For guaranteed
+independent budgets, use separate stores or a partitioned backend.
 
 Check the lease token on every completion or release. Reject a stale
 completion or a result for a different digest. Persist both

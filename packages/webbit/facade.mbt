@@ -50,6 +50,7 @@ pub using @core {
   type BeginReplay,
   trait IdempotencyStore,
   type MemoryIdempotencyStore,
+  type UncertainReplay,
   type TraceEvent,
   trait TraceSink,
   type MemoryTraceSink,

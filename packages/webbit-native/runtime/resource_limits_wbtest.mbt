@@ -326,10 +326,10 @@ async test "M20 handler deadline counts synchronous work before the first suspen
   let completed = Ref(false)
   m20_add_route(router, "/budget", () => {
     let started = @async.now()
-    while @async.now() - started < 200L {
+    while @async.now() - started < 60L {
       ()
     }
-    @async.sleep(200)
+    @async.sleep(270)
     completed.val = true
     @wb.HttpResponse::empty(200)
   })
@@ -349,10 +349,11 @@ async test "M20 handler deadline counts synchronous work before the first suspen
 async test "M20 shutdown grace starts at close before the caller next suspends" {
   let router = @wb.Router::new(@wb.App::new())
   let entered : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
+  let release : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
   let completed = Ref(false)
   m20_add_route(router, "/finish", () => {
     entered.put(())
-    @async.sleep(400)
+    release.get()
     completed.val = true
     @wb.HttpResponse::empty(200)
   })
@@ -366,9 +367,11 @@ async test "M20 shutdown grace starts at close before the caller next suspends" 
     entered.get()
     let closed_at = @async.now()
     server.close()
-    while @async.now() - closed_at < 200L {
+    while @async.now() - closed_at < 60L {
       ()
     }
+    @async.sleep(270)
+    release.put(())
     serving.wait()
     let wire = m20_read_wire(client)
     guard !wire.has_prefix("HTTP/1.1 200 ") else {

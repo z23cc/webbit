@@ -209,6 +209,8 @@ pub using @core {type StoredReplay}
 
 pub using @core {type TraceEvent}
 
+pub using @core {type UncertainReplay}
+
 pub using @core {type VerifyIssue}
 
 pub using @spec {type WebMcpBind}

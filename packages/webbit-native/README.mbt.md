@@ -34,10 +34,13 @@ work before its first suspension counts toward the budget.
   `http.handler_timeout` response and closes the connection. This is a
   transport timeout even for a mounted MCP request.
 - `write_timeout_ms` applies to each socket write, including headers,
-  `100 Continue`, fixed bodies and stream frames. A failed write ends the
-  response without a second status line. SSE producers can wait between
-  events. They should propagate sink failures and release resources in
-  `defer`.
+  `100 Continue`, fixed bodies and stream frames. A fixed body is one
+  write. Partial progress does not restart its timer. For a large response
+  to a slow reader, stream smaller frames or allow more time. A failed
+  write ends the response without a second status line. SSE producers can
+  wait between events. Acquire resources inside the producer, since a
+  header write can fail before it starts. Propagate sink failures and
+  release resources in `defer`.
 - `shutdown_grace_ms` lets admitted handlers and streams finish after
   the first call to `server.close()`. The listener and incomplete reads stop
   immediately, including pipelined request prefixes. Repeated calls do not
@@ -53,6 +56,9 @@ mounted MCP operation, the framework retains the claim. A matching request
 can replay a saved outcome. If the write has no confirmed result or live
 owner, expect `idempotency.outcome_unknown` and reconcile the original key
 with business state. A timed-out response alone cannot prove rollback.
+With the in-memory store, retain the concrete store handle so trusted
+application code can inspect `uncertain_claims()` and confirm a receipt
+or a proven rollback as described in the core README.
 Raw routes, unkeyed writes and application-managed transactions require
 their own recovery rules.
 

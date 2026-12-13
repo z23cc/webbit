@@ -560,7 +560,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
               Some(redacted_in),
               @spec.Fault::transient(
                 code="idempotency.capacity_exhausted",
-                message="the replay store is full and cannot claim a new key",
+                message="the replay capacity limit prevents claiming a new key",
                 retryable=false,
                 hint="The handler did not run. Keep the original key and unchanged arguments. Stop automatic retries until capacity is available.",
               ),

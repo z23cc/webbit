@@ -1482,7 +1482,7 @@ async fn[Env] NativeHttpServer::serve_connection(
             504,
             "http.handler_timeout",
             "the operation exceeded the HTTP handler deadline",
-            "Stop automatic retries. Check application state with the original key before proceeding.",
+            "Stop automatic retries. For writes, check application state and keep the original key if one was supplied.",
             Some(head.verb),
             true,
           )

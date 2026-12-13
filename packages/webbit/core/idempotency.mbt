@@ -206,6 +206,20 @@ impl Compare for ExpiryEntry with fn compare(self, other) {
 }
 
 ///|
+/// A process-local handle for reconciling one unresolved claim. Only the
+/// original store can apply it, and only while that claim is still uncertain.
+pub struct UncertainReplay {
+  scope : ReplayScope
+  digest_sha256 : String
+  priv lease : ReplayLease
+}
+
+///|
+fn ReplayLease::has_owner(self : ReplayLease) -> Bool {
+  self.scope.is_acquiring() || self.is_active()
+}
+
+///|
 /// Zero-dependency atomic in-memory `IdempotencyStore` with deep-cloned
 /// immutable replay snapshots, exclusive in-flight ownership through
 /// `complete`/`abort`, and monotonic `ttl_ms` expiry for completed results.
@@ -217,6 +231,7 @@ pub struct MemoryIdempotencyStore {
   priv slots : Map[ReplayScope, MemorySlot]
   priv expiry : @priority_queue.PriorityQueue[ExpiryEntry]
   priv capacity : Int32
+  priv tenant_limit : (Int32, Map[String, Int32])?
   priv now_ms : () -> Int64
   priv mut next_generation : Int64
 }
@@ -224,10 +239,12 @@ pub struct MemoryIdempotencyStore {
 ///|
 /// Create a `MemoryIdempotencyStore` driven by an explicit monotonic
 /// millisecond clock `now_ms`, retaining at most `capacity` keys
-/// (non-positive values become `1`).
+/// across all tenants. Set `per_tenant_capacity` to also cap each tenant's
+/// share of this pool. Nonpositive limits become one.
 pub fn MemoryIdempotencyStore::new(
   now_ms~ : () -> Int64,
   capacity~ : Int32 = 8192,
+  per_tenant_capacity? : Int32,
 ) -> MemoryIdempotencyStore {
   {
     space: { val: (), },
@@ -238,6 +255,9 @@ pub fn MemoryIdempotencyStore::new(
     } else {
       1
     },
+    tenant_limit: per_tenant_capacity.map(limit => {
+      (if limit > 0 { limit } else { 1 }, Map([]))
+    }),
     now_ms,
     next_generation: 1L,
   }
@@ -251,6 +271,36 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn replay_namespace(
 }
 
 ///|
+fn MemoryIdempotencyStore::reserve_slot(
+  self : MemoryIdempotencyStore,
+  tenant : String,
+) -> Bool {
+  guard self.slots.length() < self.capacity else { return false }
+  if self.tenant_limit is Some((limit, counts)) {
+    let used = counts.get(tenant).unwrap_or(0)
+    guard used < limit else { return false }
+    counts[tenant] = used + 1
+  }
+  true
+}
+
+///|
+fn MemoryIdempotencyStore::remove_slot(
+  self : MemoryIdempotencyStore,
+  scope : ReplayScope,
+) -> Unit {
+  self.slots.remove(scope)
+  if self.tenant_limit is Some((_, counts)) {
+    let used = counts[scope.tenant]
+    if used == 1 {
+      counts.remove(scope.tenant)
+    } else {
+      counts[scope.tenant] = used - 1
+    }
+  }
+}
+
+///|
 // Done records leave the map only here, so every heap entry matches one
 // live record and the heap never outgrows `capacity`.
 fn MemoryIdempotencyStore::release_expired(
@@ -261,7 +311,7 @@ fn MemoryIdempotencyStore::release_expired(
     ignore(self.expiry.pop())
     if self.slots.get(top.scope) is Some(Done(generation~, ..)) &&
       generation == top.generation {
-      self.slots.remove(top.scope)
+      self.remove_slot(top.scope)
     }
   }
 }
@@ -284,13 +334,13 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
     Some(Pending(digest~, lease~, ..)) =>
       if digest != digest_sha256 {
         DigestMismatch
-      } else if lease.scope.is_acquiring() || lease.is_active() {
+      } else if lease.has_owner() {
         InFlight
       } else {
         Uncertain
       }
-    None if self.slots.length() >= self.capacity => CapacityExhausted
     None => {
+      guard self.reserve_slot(scope.tenant) else { return CapacityExhausted }
       let generation = self.next_generation
       self.next_generation += 1L
       let lease = ReplayLease::new(scope~, token=generation.to_string())
@@ -311,6 +361,17 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
   lease,
   stored,
 ) {
+  if !self.settle(lease, stored) {
+    raise InvalidSettlement
+  }
+}
+
+///|
+fn MemoryIdempotencyStore::settle(
+  self : MemoryIdempotencyStore,
+  lease : ReplayLease,
+  stored : StoredReplay,
+) -> Bool {
   match self.slots.get(lease.scope) {
     Some(Pending(digest~, lease=owner, ttl~, generation~)) if owner == lease &&
       digest == stored.digest_sha256 => {
@@ -326,8 +387,9 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
           generation,
         })
       }
+      true
     }
-    _ => raise InvalidSettlement
+    _ => false
   }
 }
 
@@ -338,7 +400,57 @@ priv suberror InvalidSettlement
 pub impl IdempotencyStore for MemoryIdempotencyStore with fn abort(self, lease) {
   match self.slots.get(lease.scope) {
     Some(Pending(lease=owner, ..)) if owner == lease =>
-      self.slots.remove(lease.scope)
+      self.remove_slot(lease.scope)
     _ => ()
   }
+}
+
+///|
+/// List claims without a known outcome or live owner for trusted, in-process
+/// reconciliation. This scans all slots. Absence of an owner is not evidence
+/// that the business transaction rolled back.
+pub fn MemoryIdempotencyStore::uncertain_claims(
+  self : MemoryIdempotencyStore,
+) -> Array[UncertainReplay] {
+  let claims = []
+  for scope, slot in self.slots {
+    if slot is Pending(lease~, digest~, ..) && !lease.has_owner() {
+      claims.push(UncertainReplay::{ scope, digest_sha256: digest, lease, })
+    }
+  }
+  claims
+}
+
+///|
+fn MemoryIdempotencyStore::still_uncertain(
+  self : MemoryIdempotencyStore,
+  claim : UncertainReplay,
+) -> Bool {
+  // Different stores can issue the same token. Check the original object.
+  self.slots.get(claim.scope) is Some(Pending(lease~, ..)) &&
+  physical_equal(lease, claim.lease) &&
+  !lease.has_owner()
+}
+
+///|
+/// Restore a verified business receipt. A stale handle or mismatched digest
+/// returns false without changing the claim. Retention starts at confirmation.
+pub fn MemoryIdempotencyStore::confirm_completed(
+  self : MemoryIdempotencyStore,
+  claim : UncertainReplay,
+  stored : StoredReplay,
+) -> Bool {
+  self.still_uncertain(claim) && self.settle(claim.lease, stored)
+}
+
+///|
+/// Release only after proving the original write did not and cannot commit.
+/// Returns false if this is no longer the same unresolved claim.
+pub fn MemoryIdempotencyStore::confirm_aborted(
+  self : MemoryIdempotencyStore,
+  claim : UncertainReplay,
+) -> Bool {
+  guard self.still_uncertain(claim) else { return false }
+  self.remove_slot(claim.scope)
+  true
 }
