@@ -1,16 +1,129 @@
-# webbit
+# Webbit
 
-Webbit is an agent-first web framework for MoonBit. Define a typed operation
-once. HTTP clients and MCP agents run the same policy, handler, validation
-and replay logic. Agents can discover how to retry a write before calling it.
+[![CI](https://github.com/z23cc/webbit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/z23cc/webbit/actions/workflows/ci.yml)
 
-## Start with one operation
+Webbit is an **agent-first web framework for MoonBit**. Define an operation
+once and expose it over HTTP and the Model Context Protocol (MCP). Both entry
+points run the same validation, policy and handler.
 
-- [Read a book](packages/webbit/README.mbt.md#author-one-operation) to learn how a schema, policy and handler fit together.
-- [Deduct stock once](packages/webbit/README.mbt.md#try-a-keyed-write) to test a write across HTTP, MCP HTTP and MCP STDIO. The example checks that three calls produce one mutation.
-- [Run the Issues application](#quickstart-examplesissues) for a native server, browser forms and an MCP server.
+- **Writing the app?** Use `OpSpec` to describe an operation, `bind` to attach
+  its policy and handler, and `verify(strict=true)` to check declarations and
+  sample requests before serving.
+- **Calling the app?** Discover available tools and retry rules before writing.
+  Structured errors tell you which input failed and what to try next.
 
-Try the stock example in a fresh workspace from this checkout (`moonc v1.0.0-rc2`).
+[Write your first operation](packages/webbit/README.mbt.md#author-one-operation) ·
+[Try a keyed write](#try-a-keyed-write) ·
+[Run the Issues app](#run-the-issues-app)
+
+## Quick check
+
+Run the commands below from the repository root with MoonBit (`moonc v1.0.0-rc2`).
+This [test suite](packages/webbit-native/examples/issues/server/issues_testkit_wbtest.mbt)
+uses `TestHarness` to create an issue over HTTP, retry over MCP HTTP and MCP
+STDIO, and check that the handler wrote once. It runs in process without
+opening a port.
+
+```sh
+moon test --target native packages/webbit-native/examples/issues/server/issues_testkit_wbtest.mbt
+```
+
+## One operation, two clients
+
+In the [Issues app](packages/webbit-native/examples/issues), these two calls
+reach the [same rename handler](packages/webbit-native/examples/issues/server/service.mbt#L220-L242).
+
+| Client | Operation | Input |
+| --- | --- | --- |
+| HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release"}` |
+| MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release"}` |
+
+<details>
+<summary>See the MoonBit operation and its HTTP, MCP and WebMCP bindings</summary>
+
+The [shared Issues spec](packages/webbit-native/examples/issues/issues_api_spec/issues_spec.mbt#L353-L381) defines the schemas and sample data.
+
+```moonbit
+pub fn rename_issue_spec() -> @wb.OpSpec[
+  RenameIssueInput,
+  IssueView,
+  IssueError,
+] {
+  @wb.OpSpec::new(
+    name="issues_rename",
+    toolset="issues",
+    summary="Rename an existing issue",
+    effect=Mutating,
+    idempotent=false,
+    input=rename_issue_input_schema(),
+    output=issue_view_schema(),
+    http=@wb.HttpBind::new(Patch, "/issues/{id}"),
+    mcp=@wb.McpBind::default(),
+    webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
+    input_samples=[{ id: "ISS-1", title: "Updated issue title", }],
+    output_samples=[
+      {
+        id: "ISS-1",
+        title: "Updated issue title",
+        status: Open,
+        tags: ["mcp"],
+        revision: 2,
+      },
+    ],
+    error_samples=[TitleTaken(title="Taken"), NotFound(id="ISS-999")],
+  )
+}
+```
+
+</details>
+
+### Retry a write
+
+If the HTTP response gets lost, an agent can retry over MCP without
+incrementing the issue revision twice. To do this, check the replay contract
+**before the first request**, using the identity that will make the call.
+
+| Client | Where to discover replay support | Where to send the key |
+| --- | --- | --- |
+| HTTP | `x-webbit-replay` in `/openapi.json` | `Idempotency-Key` header |
+| Direct MCP | `_meta.webbit_replay` in `tools/list` | `params._meta.idempotencyKey` |
+| Progressive MCP | `replay` in `webbit_describe_op` | `idempotency_key` beside `tool_name` in `webbit_call_op` |
+
+When `available` is true, send a unique key with the original write. Retry
+with the same tenant, subject, operation, key and arguments. For example, on
+a fresh Issues server, the PATCH above with key `rename-42` advances ISS-2
+from revision 1 to 2. Calling `issues_rename` through that server's `/mcp`
+endpoint with the same key returns revision 2 again.
+
+Both transports must share a store that still holds the result. The demo
+loses its in-memory history on restart. If you get
+`idempotency.outcome_unknown` or the result may have expired,
+[reconcile the write](packages/webbit/README.mbt.md#recovering-a-keyed-write)
+before retrying.
+
+### Recover from an error
+
+If another issue already has that title, the agent can inspect `issues_list`
+and choose a different title. The HTTP problem response and the MCP tool
+result's `_meta.webbit_fault` include the same recovery fields.
+
+```json
+{
+  "status": 409,
+  "code": "title_taken",
+  "pointer": "/title",
+  "retryable": false,
+  "hint": "Choose another title or inspect existing titles via issues_list.",
+  "suggested_ops": ["issues_list"]
+}
+```
+
+## Try a keyed write
+
+To start your own app, use Python 3 and `unzip` to unpack the
+[stock example](packages/webbit/README.mbt.md#try-a-keyed-write) in a fresh
+workspace. Start with five units and deduct two. All three transports report
+three units left, and the write counter stays at one.
 
 ```sh
 moon check --target native
@@ -22,68 +135,90 @@ unzip -q _build/stock-example.zip -d "$demo"
 echo "$demo/stock"
 ```
 
-## Workspace Modules
+Edit `stock/stock_api_spec/take.mbt` for the contract and `stock/server/app.mbt`
+for the handler. The deduction uses `replay=Required`, so an authorized call
+without a key fails before any mutation. The Issues demo uses the default
+`replay=Optional`, so unkeyed writes execute independently.
+[Choosing a write contract](packages/webbit/README.mbt.md#choosing-a-write-contract)
+explains how this differs from `idempotent=true`.
 
-- `packages/webbit` (`z23cc/webbit`): **Zero third-party dependencies** (`native`, `js`, `wasm-gc`).
-  - Root facade (`@wb`): re-exports the canonical authoring API via `pub using` (never re-exports `browser/`).
-  - `schema/`: single-pass cached bidirectional macro-less `ObjectBuilder[S]` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction, and canonical `coerce_form_pairs` / `roundtrips_via_form`).
-  - `spec/`: read-only `pub` contracts (`Access`, `Effect`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment parser/overlap classifier, `Fault` with symmetric `to_json`/`from_json`, `IntoFault`, `OpSpec`).
-  - `core/`: `Authenticator` / `AuthResult`, read-only `Principal`, stock `Policy` factories, atomic lease `IdempotencyStore` with SHA-256 canonical input fingerprints and `nocancel` `complete`/`abort`, `TraceSink`, typed `App::call`, `App::verify` (including WebMCP static & form round-trip rules), and scope-filtered progressive discovery.
-  - `http/`: Sans-IO lossless `HttpRequest`/`HttpResponse` (`html`, `redirect_see_other`), streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute` & explicit `RawRoute::form_post` (session-bound `_csrf` + `Origin` + `Sec-Fetch-Site` without relaxing JSON `X-CSRF-Token`), unified specificity `Router` with auto `HEAD`/`OPTIONS`, auth-before-merge 422, and built-in `/llms.txt` + OpenAPI 3.1.
-  - `mcp/`: First-party Sans-IO MCP JSON-RPC 2.0 server with version negotiation (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, stateless Streamable HTTP (`202`/`405`/`415`/batch rejection), `mcp_index`-isolated progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
-  - `html/`: Zero-dep multi-target XSS-safe `Html` builder (`text`, `el` with raw-text/active tag blocking & URL/`srcset` allowlist, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form` (runtime fail-closed `auto_submit`/`secret` gates, recursive `writeOnly` password no-echo, RFC 6901 `Fault.field_errors` + `Fault.pointer` inline alignment, disjoint role-prefixed HTML IDs), `render_document`, `page_route`, and `form_action_route`.
-  - `browser/`: Zero-dep W3C WebMCP (`document.modelContext.registerTool(tool, { signal })`) & progressive-enhancement bridge — pure multi-target `ModelContextHost`, `FetchHost`, `WebMcpRegistry` (`register_server_tool`, `register_client_tool`, `dispose_all`, W3C `consequentialHint`), `build_op_http_request`, and `decide_form_submit`, plus a thin `js`-only `extern "js"` skin (`BrowserModelContextHost`, same-origin `mode: "same-origin"` `BrowserFetchHost`, `attach_declarative_form`, exported on `--target js` only).
-  - `testkit/`: Zero-port, zero-dependency testing harness (`VirtualClock`, `TestHarness[Env]`, strongly typed `call`/`http_call`/`mcp_http_call`/`mcp_stdio_call`/`page_get`/`form_post`, HTML-parser `check_webmcp_form_contract`, SSE `drain_body`, and three-transport replay/security/privacy conformance checks).
-- `packages/webbit-native` (`z23cc/webbit_native`): native `moonbitlang/async` runtime (`supported_targets = "+native"`) and multi-target `examples/issues/` (`issues_api_spec/` multi-target, `server/` + `cmd/main/` `+native`, `cmd/web/` `+js`).
-  - `runtime/`: native HTTP/1.1 TCP adapter (`NativeHttpServer::bind`, `NativeHttpServer::bind_with`, `serve_http`) and bounded concurrent STDIO MCP runner (`serve_stdio` / `serve_stdio_io`).
-  - `examples/issues/`: end-to-end 7-op issue tracker + SSE export + SSR/WebMCP workbench (`issues_api_spec/`, `server/`, dual-mode native CLI `cmd/main/`, and shared-contract `+js` browser bundle `cmd/web/`).
+## Run the Issues app
 
-## Quickstart (`examples/issues`)
+### HTTP and browser
 
 ```sh
-# 1. Build the shared-contract JS WebMCP bundle + native server
 moon build --target js
-moon build --target native
-
-# 2. Run HTTP/1.1 + SSR Workbench (GET /) + Streamable HTTP MCP (/mcp) + SSE + /assets/web.js
 moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
-  --http --addr 127.0.0.1:8080 \
+  --http --addr 127.0.0.1:0 \
   --web-asset _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
-
-# 3. Or run MCP over STDIO (stdout carries strictly JSON-RPC 2.0 frames; diagnostics go to stderr)
-moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
-  --stdio --subject local-agent --scopes issues:read,issues:write
-
-# 4. Run full real-subprocess verification (--stdio + --http + SSR workbench + /assets/web.js)
-python3 scripts/verify_subprocess.py
-
-# 5. Exercise compiled JS with a simulated WebMCP host and out-of-order responses
-node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
 ```
 
-## Verify candidate packages locally
+Port `0` lets the OS choose a free port. Open the URL printed by the server,
+sign in as **Demo Editor**, filter by `closed` and select **ISS-2**. Rename it
+and refresh. The selection and filter persist, and the revision advances once.
+The forms also work with JavaScript disabled.
 
-The package check above validates both modules' licenses, readmes, manifests
-and dependency versions. It extracts the stock files directly from the packaged
-guide, runs their test, and saves them as `_build/stock-example.zip`.
-The [catalog consumer](scripts/fixtures/consumer) exercises real loopback HTTP,
-testkit STDIO and a JS build. Verified module archives go to `_build/candidates/`.
-Nothing is published. Registry installation remains a separate check.
+The same server exposes `/llms.txt`, OpenAPI 3.1 at `/openapi.json`, MCP over
+Streamable HTTP at `/mcp` and server-sent events for export progress. Discovery
+reflects the caller's access and the operations mounted on this host.
 
-See the [authoring guide](packages/webbit/README.mbt.md) and
-[native setup](packages/webbit-native/README.mbt.md) in the module readmes.
+<details>
+<summary>Check browser forms and experimental WebMCP</summary>
 
-## Local Chrome WebMCP Manual Smoke Checklist
+- Before sign-in the page shows no private issues. After sign-in a new
+  search clears the selection, even when only one result matches.
+- With JavaScript disabled, submit a short title to see inline errors
+  (`422`). A valid creation redirects (`303`). The password field for
+  `audit_token` stays empty on error and is excluded from WebMCP.
+- In a browser with WebMCP support, call `issues_list` with `status=closed`,
+  then `issues_select` with `{"id":"ISS-2"}`. Submit `issues_rename` and
+  compare `visible_ids`, `selected_id` and `selected_revision` from
+  `issues_ui_summary` with the visible page. Start a new search and check
+  that the old rename form disappears.
 
-1. Launch Chrome with experimental WebMCP enabled (`chrome://flags/#enable-webmcp-testing`), or any UA exposing `document.modelContext`.
-2. Start the server with `--http --addr 127.0.0.1:8080 --web-asset _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js` (by default `--addr 127.0.0.1:8080` derives trusted loopback origins `http://127.0.0.1:8080` and `http://localhost:8080`; pass `--allowed-origin` to override).
-3. Open `http://127.0.0.1:8080/` and verify:
-   - Anonymous visitors see only the public sign-in shell (zero private issues exposed).
-   - Click **Sign in as Demo Editor (human-carol)** (`POST /ui/demo-login`, sets `HttpOnly; SameSite=Lax` cookie `sid=editor-cookie` and redirects `303` to `/`).
-   - The initial page exposes `issues_list` with `toolautosubmit`. Filter by `closed`. Even a single result requires explicit selection. Click **Select ISS-2**. Exactly one `issues_rename` form appears with the selected ID, current title and revision. No raw cookie value appears in HTML.
-   - `issues_create` renders `audit_token` as `type="password"` (never exposed to WebMCP, never echoed on `422` validation failure).
-   - With JS disabled, submitting `Create Issue` returns `422 text/html` inline errors on short titles and `303 See Other` PRG on valid titles; invalid filter query `/?status=closed&limit=0` returns `422 text/html`.
-   - Rename ISS-2, refresh and check that both the filter and selection persist. The revision should advance once. Clearing the filter removes the selection.
-   - With a WebMCP client, run `issues_list` with `status=closed`. Inspect `issues_ui_summary` for `visible_ids`, `selected_id` and `selected_revision`. Run `issues_select` with `{"id":"ISS-2"}`, then submit `issues_rename` with a new title. Verify the summary and the visible row agree. A new search retires the old form immediately.
+</details>
 
-See `AGENTS.md` for canonical authoring patterns and the required 3-target verification loop.
+### MCP over STDIO
+
+For a local MCP client, launch the compiled server from the repository root.
+Each process starts with its own in-memory data. The client exchanges JSON-RPC
+messages on stdin and stdout. Diagnostics go to stderr.
+
+```sh
+moon build --target native
+_build/native/debug/build/z23cc/webbit_native/examples/issues/cmd/main/main.exe \
+  --stdio --subject local-agent --scopes issues:read,issues:write
+```
+
+## Packages
+
+- [`z23cc/webbit`](packages/webbit/README.mbt.md) has **zero third-party
+  dependencies** and targets native, JS and Wasm-GC. Import it as `@wb` for
+  schemas, operations, policies, HTTP, MCP and HTML. Import
+  [`testkit`](packages/webbit/testkit) and [`browser`](packages/webbit/browser)
+  separately.
+- [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) uses
+  `moonbitlang/async` for HTTP/1.1 and MCP STDIO. See
+  [startup checks](packages/webbit-native/README.mbt.md#startup-checks) and
+  [timeouts and shutdown](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown).
+
+## Verify a checkout
+
+Run these checks from the repository root with MoonBit, Python 3 and Node.js.
+
+```sh
+moon build --target native
+moon build --target js
+python3 scripts/verify_subprocess.py
+node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
+python3 scripts/verify_packages.py
+```
+
+These checks exercise real HTTP and STDIO subprocesses, a simulated WebMCP
+host and isolated consumers of the local archives. The package check extracts
+the stock example directly from the packaged README, tests it and saves
+`_build/stock-example.zip`. The two module ZIPs stay in `_build/candidates/`.
+Nothing is published.
+
+See [AGENTS.md](AGENTS.md) for the full three-target verification loop and
+[LICENSE](LICENSE) for the Apache 2.0 terms.
