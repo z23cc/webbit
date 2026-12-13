@@ -63,6 +63,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/verify_packages.py
 
+      - name: Verify SQLite ledger across HTTP and MCP processes
+        if: matrix.os == 'ubuntu-latest'
+        run: sh examples/ledger/check.sh
+
       - name: Verify pkg.generated.mbti & formatting hygiene
         if: matrix.os == 'ubuntu-latest'
         run: |

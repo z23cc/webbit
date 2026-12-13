@@ -146,6 +146,14 @@ without a key fails before any mutation. The Issues demo uses the default
 [Choosing a write contract](packages/webbit/README.mbt.md#choosing-a-write-contract)
 explains how this differs from `idempotent=true`.
 
+### Keep a write across restarts
+
+The [SQLite ledger](examples/ledger) commits the stock change and replay
+receipt together. With the module ZIPs from the previous step and SQLite
+development files installed, run `sh examples/ledger/check.sh`. Two HTTP
+processes compete for the same deduction. A new MCP STDIO process then
+replays the original balance from disk.
+
 ## Run the Issues app
 
 ### HTTP and browser
