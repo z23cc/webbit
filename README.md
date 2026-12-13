@@ -220,6 +220,26 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
   [startup checks](packages/webbit-native/README.mbt.md#startup-checks) and
   [timeouts and shutdown](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown).
 
+The [Issues app](packages/webbit-native/examples/issues) lives in this
+repository. The native archive ships the runtime and its tests. Use a
+checkout to build the example or to copy its application code.
+
+## Compatibility in 0.1.x
+
+Use matching versions of both modules. Within the 0.1 series, patch
+releases preserve the documented operation and host APIs, including
+`TestHarness`, HTTP and MCP bindings, and custom replay stores. This covers
+implementations of public traits and exhaustive matches on `BeginReplay`.
+A new required trait method or enum case can break callers under
+`--deny-warn`. Changes that break these uses belong in a new minor release
+with migration guidance. The optional WebMCP browser bridge is experimental.
+
+When upgrading an app, keep [retained replay keys](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)
+in scope. Even a compatible framework update cannot prevent an application
+from changing an operation name, an input digest or a stored result shape.
+The [ledger check](examples/ledger/README.md#build-and-verify) exercises
+old receipts with the candidate server.
+
 ## Verify a checkout
 
 Run these checks from the repository root with MoonBit, Python 3 and Node.js.
@@ -233,7 +253,9 @@ python3 scripts/verify_packages.py
 ```
 
 These checks exercise real HTTP and STDIO subprocesses, a simulated WebMCP
-host and isolated consumers of the local archives. The package check extracts
+host and isolated consumers of the local archives. The package check compares
+the public interfaces on all supported targets, compiles a custom replay
+store and builds a JS consumer using both browser bindings. It extracts
 the stock example directly from the packaged README, tests it and saves
 `_build/stock-example.zip`. The two module ZIPs stay in `_build/candidates/`.
 Nothing is published.

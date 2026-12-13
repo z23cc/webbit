@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from difflib import unified_diff
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -34,12 +35,46 @@ def package(folder: str, workspace: Path) -> Path:
     moon(source, "package", "--frozen", "--target-dir", str(target))
     (archive,) = (target / "publish").glob("*.zip")
     with ZipFile(archive) as bundle:
+        if folder == "webbit-native" and any(
+            name.startswith("examples/") for name in bundle.namelist()
+        ):
+            raise ValueError(f"{archive.name}: Issues belongs in the repository only")
         for name in ("LICENSE", "README.mbt.md", "moon.mod"):
             expected = ROOT / name if name == "LICENSE" else source / name
             if bundle.read(name) != expected.read_bytes():
                 raise ValueError(f"{archive.name}: unexpected {name}")
         bundle.extractall(workspace / folder)
     return archive
+
+
+def verify_interfaces(workspace: Path) -> None:
+    # moon info writes only the canonical target back into each source package.
+    targets = ("native", "js", "wasm-gc")
+    moon(workspace, "info", "--frozen", "--target", ",".join(targets))
+    core = ("", "schema", "spec", "core", "http", "mcp", "html", "browser", "testkit")
+    for folder, packages, backends in (
+        ("webbit", core, targets),
+        ("webbit-native", ("runtime",), ("native",)),
+    ):
+        source = ROOT / "packages" / folder
+        module = module_id(source).split("@")[0]
+        for rel in packages:
+            package = Path(module) / rel
+            for target in backends:
+                expected = source / rel / "pkg.generated.mbti"
+                if target == "js" and rel == "browser":
+                    expected = ROOT / "scripts/fixtures/api/browser.js.mbti"
+                build = workspace / "_build" / target / "debug/check" / package
+                actual = build / f"{package.name}.mbti"
+                before, after = expected.read_text(), actual.read_text()
+                if before != after:
+                    diff = unified_diff(
+                        before.splitlines(keepends=True),
+                        after.splitlines(keepends=True),
+                        fromfile=str(expected.relative_to(ROOT)),
+                        tofile=f"{target}/{package}",
+                    )
+                    raise ValueError("Review the public interface change:\n" + "".join(diff))
 
 
 def verify_tests(workspace: Path, package: str, *names: str) -> None:
@@ -104,6 +139,7 @@ def verify_consumer(workspace: Path) -> None:
         "consumer/native",
         "consumer catalog over loopback HTTP",
         "consumer catalog over MCP STDIO",
+        "consumer custom replay store through root facade",
     )
 
     moon(workspace, "build", "--frozen", "--target", "js", "consumer/web")
@@ -141,11 +177,21 @@ def main() -> None:
         handler, marker, _ = tests.partition("///|\nasync test")
         if not marker or spec.strip() not in guide or handler.strip() not in guide:
             raise ValueError("Packaged guide differs from the tested catalog example")
+        web = (FIXTURE / "web/main.mbt").read_text()
+        form_call = re.search(r"@browser\.attach_declarative_form\(([^()]+)\)", web)
+        if not form_call:
+            raise ValueError("Missing declarative form call in JS consumer")
+        args = [arg.strip() for arg in form_call[1].split(",") if arg.strip()]
+        example = f"attach_declarative_form({', '.join(args)})"
+        if f"`{example}`" not in guide:
+            raise ValueError(f"Packaged guide must show the tested call: {example}")
         # Only the explicit async dependency comes from the original cache.
         cache = Path(".mooncakes/moonbitlang/async")
         shutil.copytree(ROOT / cache, workspace / cache)
         core = module_id(workspace / "webbit")
         native = module_id(workspace / "webbit-native")
+        if core.split("@")[1] != native.split("@")[1]:
+            raise ValueError(f"Release versions must match: {core}, {native}")
         runtime = module_id(workspace / cache)
         stock = verify_stock(workspace, guide)
         for folder, deps in (
@@ -163,6 +209,7 @@ def main() -> None:
             'members = ["./webbit", "./webbit-native", "./consumer", "./stock"]\n'
         )
         verify_consumer(workspace)
+        verify_interfaces(workspace)
         output.mkdir(parents=True, exist_ok=True)
         for archive in archives:
             print("Verified", shutil.copy2(archive, output))

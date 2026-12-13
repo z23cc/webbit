@@ -75,5 +75,6 @@ python3 scripts/verify_packages.py
 Notes on CI gates:
 - Tier 0/1 zero-dependency purity, `facade.mbt` browser isolation, and `extern "js"` directory scoping (`packages/webbit/browser/` only) are enforced by `python3 scripts/check_purity.py`.
 - On `wasm-gc`, `async test` blocks are reported as `unsupported` and exit `0`; treat `wasm-gc` as gating `moon check --deny-warn` plus all synchronous tests, and run async concurrency/cancellation tests on `native` (and `js` where supported).
-- Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes.
+- Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes. The package check compares all supported targets to these files, except the JS browser interface. For an intentional change there, inspect `moon info --target native,js,wasm-gc` and copy `_build/js/debug/check/z23cc/webbit/browser/browser.mbti` to `scripts/fixtures/api/browser.js.mbti` after review.
+- Keep the two module versions in sync. The native archive excludes `examples/`. Run `sh examples/ledger/check.sh` after building the archives to check existing SQLite receipts against the candidate.
 - Keep `scripts/fixtures/consumer` outside the root `moon.work`. The package check runs this consumer against extracted ZIPs, including the spec and handler shown in the core module README. It verifies local candidates only and never publishes.

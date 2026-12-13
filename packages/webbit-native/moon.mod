@@ -12,7 +12,7 @@ keywords = [ "web", "agent", "mcp", "native" ]
 
 preferred_target = "native"
 
-description = "Native moonbitlang/async HTTP/1.1 & STDIO MCP runtime and examples for webbit"
+description = "Native moonbitlang/async HTTP/1.1 & STDIO MCP runtime for webbit"
 
 import {
   "z23cc/webbit@0.1.0",

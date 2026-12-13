@@ -33,6 +33,13 @@ also runs a [Guard Malloc check](verify_guard.py) to catch invalid
 handle access during startup, reads, writes and replay. The verified
 executable stays at `_build/ledger.exe`.
 
+The upgrade check starts with two receipts captured from commit `fa244af`.
+The current balance is two. Retrying the first deduction over HTTP and
+MCP STDIO must return the historical balance of three, match the advertised
+output fields, and leave both tables unchanged. Keep these inputs and
+receipts fixed when changing the candidate. A failure calls for a migration
+review before deploying the new operation.
+
 ## Try it
 
 Start a loopback server in a terminal. Use a fresh database file for the demo.

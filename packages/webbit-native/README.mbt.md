@@ -1,18 +1,24 @@
 # z23cc/webbit_native
 
-Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end reference application for `z23cc/webbit`.
+Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters for `z23cc/webbit`.
 
-## Packages
+## Runtime package
 
 - **`z23cc/webbit_native/runtime`** (`supported_targets = "+native"`):
   - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), and graceful shutdown.
   - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, and immediate `notifications/cancelled` propagation.
-- **`z23cc/webbit_native/examples/issues/`**:
-  - `issues_api_spec/`: multi-target shared contracts (7 operations, schemas, errors, WebMCP bindings).
-  - `workbench_ui/`: shared issue list, explicit selection and rename rendering for native and JS.
-  - `server/` (`+native`): REST + Streamable HTTP MCP + SSE export stream + SSR/WebMCP workbench (`GET /`, `POST /ui/demo-login`, `POST /ui/issues/*`, optional `GET /assets/web.js`).
-  - `cmd/main/` (`+native` executable): dual-mode `--http` / `--stdio` server CLI with post-bind canonical loopback/IPv6 origin derivation.
-  - `cmd/web/` (`+js` executable): shared-contract browser WebMCP & progressive-enhancement bundle.
+
+## Issues example in the repository
+
+The [Issues source](https://github.com/z23cc/webbit/tree/main/packages/webbit-native/examples/issues)
+ships in the repository only. Use a checkout to run the example. The native
+module archive contains the runtime and its tests.
+
+- `issues_api_spec/`: multi-target shared contracts (7 operations, schemas, errors, WebMCP bindings).
+- `workbench_ui/`: shared issue list, explicit selection and rename rendering for native and JS.
+- `server/` (`+native`): REST + Streamable HTTP MCP + SSE export stream + SSR/WebMCP workbench (`GET /`, `POST /ui/demo-login`, `POST /ui/issues/*`, optional `GET /assets/web.js`).
+- `cmd/main/` (`+native` executable): dual-mode `--http` / `--stdio` server CLI with post-bind canonical loopback/IPv6 origin derivation.
+- `cmd/web/` (`+js` executable): shared-contract browser WebMCP & progressive-enhancement bundle.
 
 ## Selecting and renaming an issue
 
@@ -111,7 +117,7 @@ the declared dependencies. Run the native tests against an actual package
 directory such as `moon test --target native my-app/native`. A successful
 workspace build only verifies local resolution.
 
-## Run the included demo from the Webbit repository root
+## Run the Issues demo from the Webbit repository root
 
 ```sh
 moon build --target js

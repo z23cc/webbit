@@ -121,6 +121,15 @@ def tool(target, name, *, item="bolts", qty=None, key=None, fault=None):
     assert result["isError"] is True and (problem.get("status"), problem.get("code")) == fault, result
 
 
+def initialize(stdio):
+    init = rpc(stdio, "initialize", {
+        "protocolVersion": VERSION, "capabilities": {},
+        "clientInfo": {"name": "ledger-verify", "version": "1"},
+    })
+    assert init["protocolVersion"] == VERSION, init
+    rpc(stdio, "notifications/initialized")
+
+
 def verify(binary, db):
     def stock():
         return dict(sql.execute("SELECT tenant, remaining FROM stock WHERE item = 'bolts'"))
@@ -166,10 +175,7 @@ def verify(binary, db):
 
         saved = receipts()
         with serve(binary, "--stdio", db) as stdio:
-            init = rpc(stdio, "initialize", {"protocolVersion": VERSION, "capabilities": {},
-                                             "clientInfo": {"name": "ledger-verify", "version": "1"}})
-            assert init["protocolVersion"] == VERSION, init
-            rpc(stdio, "notifications/initialized")
+            initialize(stdio)
             assert tool(stdio, "stock_take", qty=2, key="race") == 3
             assert tool(stdio, "stock_get") == 1
         assert stock() == {"north": 1, "south": 3} and receipts() == saved
@@ -201,11 +207,69 @@ def verify(binary, db):
             assert stock() == {"north": 0, "south": 3} and len(receipts()) == len(saved) + 1
 
 
+def verify_saved_receipt(binary, db):
+    # Captured from fa244af using stock_take for 2 units, then another key for 1.
+    # The first receipt's historical balance is 3 while the live balance is 2.
+    key = "legacy-take"
+    with closing(sqlite3.connect(db, timeout=TIMEOUT)) as sql:
+        sql.executescript("""
+            CREATE TABLE stock(
+              tenant TEXT NOT NULL, item TEXT NOT NULL,
+              remaining INTEGER NOT NULL CHECK(remaining >= 0), PRIMARY KEY(tenant, item)
+            );
+            CREATE TABLE receipts(
+              tenant TEXT NOT NULL, subject TEXT NOT NULL, op TEXT NOT NULL,
+              key BLOB NOT NULL, digest TEXT NOT NULL, outcome TEXT NOT NULL,
+              PRIMARY KEY(tenant, subject, op, key)
+            );
+            INSERT INTO stock VALUES ('north','bolts',2), ('south','bolts',5);
+        """)
+        sql.executemany("INSERT INTO receipts VALUES ('north','alice','stock_take',?,?,?)", [
+            (key.encode(), "1fc6167444bdc4fc353f40ccf2bfcd1582fd4c55ba52871257944787e5b4f9a1",
+             '{"ok":{"remaining":3}}'),
+            (b"later-take", "a567d9a08d9cd0616247a62ab76dc37d646ede2fc6f92ae66182a7f1c7660b91",
+             '{"ok":{"remaining":2}}'),
+        ])
+        sql.commit()
+
+        def snapshot():
+            return (sql.execute("SELECT * FROM stock ORDER BY tenant, item").fetchall(),
+                    sql.execute("SELECT * FROM receipts ORDER BY tenant, subject, op, key").fetchall())
+
+        saved = snapshot()
+        expected = {"remaining": 3}
+        with serve(binary, "--http", db) as port:
+            replayed = take(port, key=key)
+            assert replayed == expected, replayed
+            post = http(port, "/openapi.json")["paths"]["/items/{id}/take"]["post"]
+            http_schema = post["responses"]["200"]["content"]["application/json"]["schema"]
+        assert snapshot() == saved, "HTTP replay changed the saved ledger"
+
+        with serve(binary, "--stdio", db) as stdio:
+            initialize(stdio)
+            tools = {entry["name"]: entry for entry in rpc(stdio, "tools/list")["tools"]}
+            mcp_schema = tools["stock_take"]["outputSchema"]
+            replayed = rpc(stdio, "tools/call", {
+                "name": "stock_take", "arguments": {"id": "bolts", "qty": 2},
+                "_meta": {"idempotencyKey": key},
+            })
+            assert replayed["isError"] is False and replayed["structuredContent"] == expected, replayed
+        assert snapshot() == saved, "MCP replay changed the saved ledger"
+
+        for transport, schema in (("OpenAPI", http_schema), ("MCP", mcp_schema)):
+            assert schema["type"] == "object" and schema["required"] == ["remaining"], (transport, schema)
+            field = schema["properties"].get("remaining", {})
+            remaining = expected["remaining"]
+            assert field.get("type") == "integer", (transport, schema)
+            assert field.get("minimum", remaining) <= remaining <= field.get("maximum", remaining), (transport, schema)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not __debug__:
         sys.exit(f"usage: {sys.argv[0]} BINARY")
     binary = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(prefix="ledger-verify-") as temp:
+        verify_saved_receipt(binary, Path(temp) / "saved.db")
         verify(binary, Path(temp) / "ledger.db")
         with serve(binary, "--http", Path(temp) / "nul.db") as port:
             tool(port, "stock_get", item="bolts\0tail", fault=(404, "stock.not_found"))

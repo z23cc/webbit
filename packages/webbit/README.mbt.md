@@ -754,10 +754,24 @@ tokens. Verify external storage isolation by writing and
 replaying the same key in both orders. Webbit cannot infer the backing
 namespace from two independent clients.
 
-Before migrating retained keys, drain in-flight writes and account for
-digests that change when defaults are normalized. Keep the original binding
-and store available until affected keys expire or can be reconciled. Clearing
-records can allow an already committed operation to run again.
+### Upgrading an operation with retained keys
+
+Before deployment, replay a request from the previous version against a
+copy of its store. Check the business state, the receipt count and the
+response against the new output schema. Startup verification checks the
+current declarations and samples. It cannot inspect historical receipts.
+
+- Keep the operation name stable. Renaming it creates a new replay scope,
+  even when the HTTP method and path stay the same. A retry can write twice.
+- Preserve the encoded input of old requests. A new optional field can be
+  omitted, while a new default can change the digest and cause a 409.
+- A successful replay returns stored JSON. Renaming a required output
+  field can leave a 200 response that no longer matches discovery.
+
+Drain in-flight writes before migrating receipts. Keep the original
+binding and store available until affected keys expire or are reconciled.
+With permanent receipts there is no automatic expiry. Clearing records
+or retrying under a fresh key can repeat a committed write.
 
 ## Packages
 
@@ -773,7 +787,7 @@ records can allow an already committed operation to run again.
   - JS-only DOM skin (`--target js`, `dom_js.mbt`, not present in native `.mbti`):
     - `BrowserModelContextHost::new()` — wraps `document.modelContext` / `navigator.modelContext` with per-tool `AbortController`.
     - `BrowserFetchHost::new()` — strict same-origin (`mode: "same-origin"`, `credentials: "same-origin"`) JSON fetch adapter.
-    - `attach_declarative_form(selector, spec, registry, fetch_host, ...)` — binds rendered `<form toolname="...">` elements for progressive enhancement and WebMCP `SubmitEvent::respondWith`.
+    - `attach_declarative_form(registry, selector, spec, fetch_host)` — binds rendered `<form toolname="...">` elements for progressive enhancement and WebMCP `SubmitEvent::respondWith`.
 - **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]`, `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, and three-transport replay/fault/security/privacy conformance checks.
 
 ## License
