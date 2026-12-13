@@ -396,6 +396,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       redacted_input : Json?,
       replayed : Bool,
       result : Result[Json, @spec.Fault],
+      cause_code : String?,
     ) -> Result[Json, @spec.Fault] {
       emit_trace(deps.trace, {
         op_name: spec.name,
@@ -403,6 +404,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         redacted_input,
         succeeded: result is Ok(_),
         replayed,
+        cause_code,
         fault_code: match result {
           Ok(_) => None
           Err(fault) => Some(fault.code)
@@ -411,7 +413,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       result
     }
     let trace_fail = fn(redacted_input : Json?, fault : @spec.Fault) {
-      trace_result(redacted_input, false, Err(fault))
+      trace_result(redacted_input, false, Err(fault), None)
     }
 
     if check_access(access, principal_opt, spec.name) is Some(fault) {
@@ -455,7 +457,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             ),
           )
       }
-      trace_result(Some(redacted_in), replayed, result)
+      trace_result(Some(redacted_in), replayed, result, None)
     }
     let active_lease : (ReplayLease, String, &IdempotencyStore)? = match
       (spec.effect, req.replay_key) {
@@ -487,6 +489,11 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
           key~,
         )
         let digest_sha256 = canonical_json_sha256(spec.input.encode(input))
+        // An inner store may publish a claim before the outer begin returns.
+        scope.acquiring = true
+        defer {
+          scope.acquiring = false
+        }
         let claim = store.begin(scope, digest_sha256, deps.replay_ttl_ms) catch {
           _ =>
             return trace_fail(
@@ -560,7 +567,12 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       Err(fault) => {
         if active_lease is Some((lease, _, store)) &&
           lease.release(store) is Some(release_fault) {
-          return trace_fail(Some(redacted_in), release_fault)
+          return trace_result(
+            Some(redacted_in),
+            false,
+            Err(release_fault),
+            Some(fault.code),
+          )
         }
         trace_fail(Some(redacted_in), fault)
       }

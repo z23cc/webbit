@@ -63,13 +63,14 @@ impl @wb.IdempotencyStore for RecoveryStore with fn abort(self, lease) {
 }
 
 ///|
-fn recovery_trace(code : String) -> @wb.TraceEvent {
+fn recovery_trace(code : String, cause_code? : String) -> @wb.TraceEvent {
   @wb.TraceEvent::new(
     op_name="reserve",
     subject="editor",
     redacted_input={ "qty": 1 },
     succeeded=false,
     fault_code=code,
+    cause_code?,
   )
 }
 
@@ -199,9 +200,11 @@ async test "M19 begin cancellation escapes without a store fault" {
 ///|
 async test "M19 abort exceptions leave an uncertain outcome and report release failed" {
   let mut attempts = 0
+  let handler_message = "original handler error"
+  let handler_error = @wb.PolicyError::Forbidden(handler_message)
   let (app, spec) = recovery_app((_, _) => {
     attempts += 1
-    raise @wb.PolicyError::Forbidden("original handler error")
+    raise handler_error
   })
   let store = RecoveryStore::new(AbortFails)
   let trace = @wb.MemoryTraceSink::new()
@@ -216,10 +219,15 @@ async test "M19 abort exceptions leave an uncertain outcome and report release f
   assert_eq(fault.code, "idempotency.release_failed")
   assert_eq(fault.http_status(), 500)
   assert_false(fault.retryable)
-  assert_false(fault.to_json().stringify().contains("private abort error"))
+  let body = fault.to_json().stringify()
+  assert_false(body.contains("private abort error"))
+  assert_false(body.contains(handler_message))
   assert_outcome_unknown(app.call(spec, (), 1, principal~, deps~, req~))
   assert_eq(trace.events, [
-    recovery_trace(fault.code),
+    recovery_trace(
+      fault.code,
+      cause_code=@wb.IntoFault::fault(handler_error).code,
+    ),
     recovery_trace("idempotency.outcome_unknown"),
   ])
   assert_eq(attempts, 1)

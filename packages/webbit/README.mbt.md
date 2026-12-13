@@ -255,7 +255,8 @@ Inspect the structured fault before deciding whether to retry.
   This invocation did not enter the handler. Retry with the same key and
   unchanged input. If a claim survived the failure, the next call must
   respect that claim.
-- `idempotency.in_flight` (409) means a live owner is still working.
+- `idempotency.in_flight` (409) means a live request is still acquiring,
+  executing or settling the write.
   Wait for the advertised interval before retrying the same request.
 - `idempotency.settle_failed` (500) means the handler returned but storage
   did not acknowledge completion. Stop automatic retries. If the store
@@ -266,8 +267,9 @@ Inspect the structured fault before deciding whether to retry.
   Reconcile against the business record. Never switch keys to bypass it.
 - `idempotency.release_failed` (500) means the handler raised and storage
   could not confirm release. Inspect the original claim before proceeding.
-  Cancellation still propagates. A failed release during cancellation
-  is recorded in the trace.
+  The same trace event retains the handler's original fault code in
+  `cause_code`. A failed release during cancellation is traced without
+  a handler fault code and cancellation still propagates.
 
 Handlers must roll back on error or cancellation before return. If a write
 can commit before a failure, persist a business receipt atomically with
@@ -278,12 +280,21 @@ infer whether an external transaction committed from a raised error.
 
 `BeginReplay` includes `Uncertain`. Compare the digest before classifying
 a pending claim. A different digest gives `DigestMismatch`. Return
-`InFlight` only when you have evidence of a live owner. For a local store,
-retain the exact `ReplayLease` returned in `Claimed` and check
-`lease.is_active()`. The kernel marks that instance active after acquisition
-and clears it on exit, including failed settlement and cancellation. A
-direct store call alone does not mark it active. Wrappers should forward
-the same lease. A reconstructed lease has no local liveness evidence.
+`InFlight` only when you have evidence of a live owner.
+
+For a local store, retain the original `ReplayLease` created with the
+scope passed to `begin`. On a matching pending claim, check
+`lease.scope.is_acquiring() || lease.is_active()` on that stored lease.
+The first signal covers a wrapper that suspends after publishing the
+claim. The second covers execution and settlement. The kernel clears
+each signal on exit from its phase, including errors and cancellation.
+Direct store calls with a fresh scope set neither signal.
+
+Forward the original scope and lease through wrappers. Each invocation
+gets a distinct scope instance, even for identical keys. Equality and
+hashing use only tenant, subject, operation and key. Never check the
+incoming retry's acquisition signal to infer the previous owner's
+liveness. Reconstructing an identity from storage provides no such proof.
 
 After a restart, consult durable records. If a matching business receipt
 proves the outcome, settle under the original lease token and replay the

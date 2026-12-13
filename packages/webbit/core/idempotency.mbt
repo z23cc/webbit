@@ -1,11 +1,37 @@
 ///|
 /// Typed replay scope avoiding string-delimiter injection.
-#derive(Debug, Eq, Hash)
+#derive(Debug)
 pub struct ReplayScope {
   tenant : String
   subject : String
   op_name : String
   key : String
+  priv mut acquiring : Bool
+}
+
+///|
+// The per-invocation signal must never affect lookup in a store's key map.
+fn ReplayScope::identity(
+  self : ReplayScope,
+) -> (String, String, String, String) {
+  (self.tenant, self.subject, self.op_name, self.key)
+}
+
+///|
+pub impl Eq for ReplayScope with fn equal(self, other) {
+  self.identity() == other.identity()
+}
+
+///|
+pub impl Hash for ReplayScope with fn hash_combine(self, hasher) {
+  Hash::hash_combine(self.identity(), hasher)
+}
+
+///|
+/// True during the kernel's begin call on this exact instance. Check the
+/// original pending claim's scope, never the scope of an incoming retry.
+pub fn ReplayScope::is_acquiring(self : ReplayScope) -> Bool {
+  self.acquiring
 }
 
 ///|
@@ -16,7 +42,7 @@ pub fn ReplayScope::new(
   op_name~ : String,
   key~ : String,
 ) -> ReplayScope {
-  { tenant, subject, op_name, key, }
+  { tenant, subject, op_name, key, acquiring: false, }
 }
 
 ///|
@@ -111,7 +137,8 @@ pub(all) enum BeginReplay {
 /// - Return InFlight only with evidence of a live owner. Return Uncertain
 ///   for a matching digest when neither a live owner nor a terminal outcome
 ///   can be confirmed. Never expire a pending claim based on replay TTL.
-///   Local stores can retain the original lease and check is_active().
+///   Local stores can retain the original lease and check
+///   lease.scope.is_acquiring() || lease.is_active().
 /// - Live claims MUST remain exclusive through `complete`/`abort` so a slow
 ///   running mutation can never be executed twice by an overlapping retry.
 ///   Distributed stores reclaiming abandoned claims after worker crash MUST
@@ -212,7 +239,7 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
     Some(Pending(digest, lease, _)) =>
       if digest != digest_sha256 {
         DigestMismatch
-      } else if lease.is_active() {
+      } else if lease.scope.is_acquiring() || lease.is_active() {
         InFlight
       } else {
         Uncertain

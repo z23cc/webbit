@@ -8,10 +8,12 @@ pub struct TraceEvent {
   succeeded : Bool
   replayed : Bool
   fault_code : String?
+  cause_code : String?
 }
 
 ///|
 /// Construct a `TraceEvent` recording an operation invocation outcome.
+/// `cause_code` preserves the handler fault code if claim release also fails.
 pub fn TraceEvent::new(
   op_name~ : String,
   subject? : String,
@@ -19,8 +21,17 @@ pub fn TraceEvent::new(
   succeeded~ : Bool,
   replayed~ : Bool = false,
   fault_code? : String,
+  cause_code? : String,
 ) -> TraceEvent {
-  { op_name, subject, redacted_input, succeeded, replayed, fault_code, }
+  {
+    op_name,
+    subject,
+    redacted_input,
+    succeeded,
+    replayed,
+    fault_code,
+    cause_code,
+  }
 }
 
 ///|

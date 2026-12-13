@@ -185,14 +185,18 @@ pub(all) enum ReplayOutcome {
   OutputContractViolation
 }
 
-#derive(Eq, Hash, @debug.Debug)
+#derive(@debug.Debug)
 pub struct ReplayScope {
   tenant : String
   subject : String
   op_name : String
   key : String
+  // private fields
 }
+pub fn ReplayScope::is_acquiring(Self) -> Bool
 pub fn ReplayScope::new(tenant~ : String, subject~ : String, op_name~ : String, key~ : String) -> Self
+pub impl Eq for ReplayScope
+pub impl Hash for ReplayScope
 
 #derive(Eq, @debug.Debug)
 pub struct RequestMeta {
@@ -224,8 +228,9 @@ pub struct TraceEvent {
   succeeded : Bool
   replayed : Bool
   fault_code : String?
+  cause_code : String?
 }
-pub fn TraceEvent::new(op_name~ : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String) -> Self
+pub fn TraceEvent::new(op_name~ : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String, cause_code? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub struct VerifyIssue {
