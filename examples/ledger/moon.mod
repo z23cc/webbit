@@ -8,5 +8,6 @@ import {
   "z23cc/webbit@0.1.0",
   "z23cc/webbit_native@0.1.0",
   "moonbitlang/async@0.22.11",
-  "mizchi/sqlite@0.3.2",
+  "moonbitlang/x@0.5.10",
+  "KKKIIO/sqlite@0.3.2",
 }

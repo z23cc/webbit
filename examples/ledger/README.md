@@ -19,12 +19,19 @@ sh examples/ledger/check.sh
 
 The [build script](check.sh) extracts both local module ZIPs into a
 temporary workspace, checks the spec on all three targets and builds the
-native server. Only this example imports `mizchi/sqlite`.
+native server. Only this example imports `KKKIIO/sqlite`. Its native
+binding declares both SQLite connection and statement handles as
+`#external`, so MoonBit leaves their lifetime to SQLite. The example
+selects `moonbitlang/x@0.5.10` because the driver's older dependency
+uses a legacy manifest.
+
 [The integration test](verify.py) runs two HTTP servers against a temporary
 database and starts an MCP STDIO process after they exit. It checks the
 HTTP responses, MCP results, inventory and stored receipts, including
-rollback when a SQLite trigger rejects a receipt. The verified executable
-stays at `_build/ledger.exe`.
+rollback when a SQLite trigger rejects a receipt. On macOS the script
+also runs a [Guard Malloc check](verify_guard.py) to catch invalid
+handle access during startup, reads, writes and replay. The verified
+executable stays at `_build/ledger.exe`.
 
 ## Try it
 

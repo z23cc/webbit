@@ -3,7 +3,7 @@ import {
   "moonbitlang/core/json",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/async/stdio",
-  "mizchi/sqlite",
+  "KKKIIO/sqlite",
   "z23cc/webbit" @wb,
   "z23cc/webbit_native/runtime" @rt,
   "z23cc/ledger/ledger_api_spec" @api,

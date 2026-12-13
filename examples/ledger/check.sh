@@ -20,4 +20,7 @@ moon fmt --check ledger/server ledger/ledger_api_spec
 moon build --frozen --target native ledger/server
 binary=_build/native/debug/build/z23cc/ledger/server/server.exe
 python3 ledger/verify.py "$binary"
+if [ "$(uname -s)" = Darwin ]; then
+  python3 -B "$root/examples/ledger/verify_guard.py" "$binary"
+fi
 mv "$binary" "$root/_build/ledger.exe"
