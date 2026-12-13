@@ -14,6 +14,8 @@ pub fn page_url(String, selected? : String) -> String
 
 pub fn rename_key(String, Int32) -> String
 
+pub fn render_list(Array[@issues_api_spec.IssueView], String, String?) -> @html.Html
+
 pub fn render_results(Array[@issues_api_spec.IssueView], String, String?, String?, rename_values? : Map[String, Array[String]], rename_fault? : @spec.Fault) -> @html.Html
 
 pub fn selection_fault() -> @spec.Fault

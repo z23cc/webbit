@@ -39,15 +39,11 @@ pub fn lookup(items : Array[@api.IssueView], id : String) -> @api.IssueView? {
 }
 
 ///|
-pub fn render_results(
+pub fn render_list(
   items : Array[@api.IssueView],
   query : String,
   selected : String?,
-  csrf_opt : String?,
-  rename_values~ : Map[String, Array[String]] = Map([]),
-  rename_fault? : @wb.Fault,
 ) -> @wb.Html {
-  let sections : Array[@wb.Html] = []
   let list_items : Array[@wb.Html] = []
   for item in items {
     let status = match item.status {
@@ -72,16 +68,26 @@ pub fn render_results(
       ]),
     )
   }
-  sections.push(
-    @wb.el("section", children=[
-      @wb.el("h2", children=[@wb.text("Issues (\{items.length()})")]),
-      if items.is_empty() {
-        @wb.el("p", children=[@wb.text("No issues to display.")])
-      } else {
-        @wb.el("ul", children=list_items)
-      },
-    ]),
-  )
+  @wb.el("section", children=[
+    @wb.el("h2", children=[@wb.text("Issues (\{items.length()})")]),
+    if items.is_empty() {
+      @wb.el("p", children=[@wb.text("No issues to display.")])
+    } else {
+      @wb.el("ul", children=list_items)
+    },
+  ])
+}
+
+///|
+pub fn render_results(
+  items : Array[@api.IssueView],
+  query : String,
+  selected : String?,
+  csrf_opt : String?,
+  rename_values~ : Map[String, Array[String]] = Map([]),
+  rename_fault? : @wb.Fault,
+) -> @wb.Html {
+  let sections = [render_list(items, query, selected)]
   if selected is Some(focus_id) && lookup(items, focus_id) is Some(item) {
     let focus_title = item.title
     let suffix = if query == "" { "" } else { "&" + query }

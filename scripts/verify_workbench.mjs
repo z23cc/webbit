@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
+import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const bundle = process.argv[2];
@@ -13,6 +14,7 @@ const closed = {
 };
 const renamed = { ...closed, title: 'Updated <em>"issue" & priority</em>', revision: 2 };
 const renamedAgain = { ...renamed, title: 'Another revision', revision: 3 };
+const updatedOriginal = { ...initial, title: 'Original issue revised', revision: 2 };
 const origin = 'https://workbench.invalid';
 const listSelector = "form[data-webbit-op='issues_list']";
 const renameSelector = "form[data-webbit-op='issues_rename']";
@@ -87,6 +89,16 @@ class Results extends Element {
     }
   }
 
+  get firstElementChild() {
+    const first = this.html.match(/^\s*<section\b[\s\S]*?<\/section>/i)?.[0];
+    if (!first) return null;
+    const root = this;
+    return {
+      get outerHTML() { return first; },
+      set outerHTML(markup) { root.html = markup + root.html.slice(first.length); },
+    };
+  }
+
   querySelector(selector) { return this.forms.get(selector) ?? null; }
 }
 
@@ -97,6 +109,8 @@ const results = new Results([
   ['data-csrf', 'synthetic'],
 ]);
 const listForm = new Form([['data-webbit-op', 'issues_list'], ['action', '/']]);
+const listAlert = { textContent: '' };
+listForm.querySelector = selector => selector === '.webbit-form-alert' ? listAlert : null;
 const tools = new Map();
 globalThis.document = {
   querySelector(selector) {
@@ -122,6 +136,7 @@ globalThis.history = {
 
 const requests = [];
 let resolveOpenQuery;
+let resolveOriginalRename;
 const json = (value) => ({ status: 200, text: async () => JSON.stringify(value) });
 globalThis.fetch = (target, { method, headers, body }) => {
   const url = new URL(target, origin);
@@ -130,12 +145,20 @@ globalThis.fetch = (target, { method, headers, body }) => {
     switch (url.searchParams.get('status')) {
       case 'open': return new Promise((resolve) => { resolveOpenQuery = resolve; });
       case 'closed': return Promise.resolve(json({ items: [closed] }));
+      case null: return Promise.resolve(json({ items: [initial, closed] }));
     }
   }
   if (url.origin === origin && method === 'PATCH' && url.pathname === '/issues/ISS-2') {
     const title = JSON.parse(body).title;
     if (title === renamed.title) return Promise.resolve(json(renamed));
     if (title === renamedAgain.title) return Promise.resolve(json(renamedAgain));
+  }
+  if (url.origin === origin && method === 'PATCH' && url.pathname === '/issues/ISS-1') {
+    const { title } = JSON.parse(body);
+    if (title === updatedOriginal.title) {
+      return new Promise((resolve) => { resolveOriginalRename = resolve; });
+    }
+    return Promise.resolve(json({ ...updatedOriginal, title, revision: 3 }));
   }
   throw new Error(`Unexpected offline request: ${method} ${url.href}`);
 };
@@ -214,4 +237,63 @@ assert.equal(renameForm(), null);
 assert.equal((await summary()).selected_id, null);
 assert.equal(location.searchParams.has('selected'), false);
 
-console.log('Verified compiled workbench selection, filtering, and rename offline.');
+await test('a late valid query cannot clear a newer invalid filter error', async () => {
+  const pending = listForm.agentSubmit({ status: 'open' });
+  const result = await listForm.agentSubmit({ status: 'closed', limit: '0' });
+  const errorMarkup = results.innerHTML;
+  const latestMessage = listAlert.textContent;
+  assert.ok(latestMessage);
+  resolveOpenQuery(json({ items: [initial] }));
+  await pending;
+
+  assert.equal(result.isError, true);
+  assert.equal(listAlert.textContent, latestMessage, 'stale fetch erased current form errors');
+  assert.match(errorMarkup, /role=["']alert["']/, 'invalid filter must render an error');
+  assert.doesNotMatch(errorMarkup, /No issues to display\./);
+  assert.equal(results.innerHTML, errorMarkup, 'late results must leave the error visible');
+  assert.deepEqual((await summary()).visible_ids, []);
+});
+
+await test('a late rename refreshes its row without replacing another issue draft', async () => {
+  assert.deepEqual(await listForm.agentSubmit({}), { items: [initial, closed] });
+  const originalForm = await select(initial.id);
+  const pending = originalForm.agentSubmit({ title: updatedOriginal.title });
+  const activeForm = await select(closed.id);
+  const draft = [['title', 'Unsaved changes for ISS-2']];
+  activeForm.__webbitFields = draft.map((field) => [...field]);
+  resolveOriginalRename(json(updatedOriginal));
+  assert.deepEqual(await pending, updatedOriginal);
+
+  assert.equal((await summary()).selected_id, closed.id);
+  assert.equal(location.searchParams.get('selected'), closed.id);
+  assert.strictEqual(renameForm(), activeForm);
+  assert.deepEqual(activeForm.__webbitFields, draft);
+  const row = results.innerHTML.match(/<li[^>]*data-issue-id="ISS-1"[^>]*>[\s\S]*?<\/li>/)?.[0];
+  assert.ok(row, 'expected the original issue row');
+  assert.ok(decodeHtml(row).includes(updatedOriginal.title), 'late success must refresh the row title');
+  assert.match(row, /revision 2\b/);
+
+  assert.strictEqual(await select(closed.id), activeForm, 'reselecting the active issue must preserve its form');
+  assert.deepEqual(activeForm.__webbitFields, draft);
+  const refreshed = await select(initial.id);
+  assert.equal((await summary()).selected_revision, 2);
+  await refreshed.agentSubmit({ title: 'Original issue revised again' });
+  const write = requests.at(-1);
+  assert.equal(write.url.pathname, '/issues/ISS-1');
+  assert.equal(write.headers.get('idempotency-key'), 'issues-rename-ISS-1-r2');
+});
+
+await test('a late list snapshot cannot undo a rename receipt or switch the selection', async () => {
+  await listForm.agentSubmit({});
+  const pending = (await select(initial.id)).agentSubmit({ title: updatedOriginal.title });
+  const pendingSearch = listForm.agentSubmit({ status: 'open' });
+  assert.match(results.innerHTML, /Searching issues/);
+  resolveOriginalRename(json(updatedOriginal));
+  await pending;
+  assert.equal(renameForm(), null);
+  resolveOpenQuery(json({ items: [initial] }));
+  await pendingSearch;
+  assert.equal((await summary()).selected_id, null);
+  await select(initial.id);
+  assert.equal((await summary()).selected_revision, updatedOriginal.revision);
+});

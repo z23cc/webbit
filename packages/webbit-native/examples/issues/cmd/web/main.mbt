@@ -72,7 +72,7 @@ fn start() -> Unit {
     rename: None,
     search: 0,
     obsolete: false,
-    view: 0,
+    pending_updates: None,
   }
   guard @browser.attach_declarative_form(
       registry,
@@ -95,7 +95,11 @@ fn start() -> Unit {
       output=@api.issue_view_schema(),
       id => {
         let item = @ui.lookup(state.items, id)
-        state.show(item)
+        if item != state.selected {
+          state.show(item)
+        } else if item is Some(_) {
+          update_location(@ui.page_url(state.query, selected=id))
+        }
         match item {
           Some(issue) => Ok(issue)
           None => Err(@ui.selection_fault())

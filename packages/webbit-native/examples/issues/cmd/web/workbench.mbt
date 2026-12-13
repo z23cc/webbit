@@ -9,51 +9,59 @@ priv struct Workbench {
   mut rename : @browser.ToolHandle?
   mut search : Int32
   mut obsolete : Bool
-  mut view : Int32
+  mut pending_updates : Map[String, @api.IssueView]?
 }
 
 ///|
 /// Only accepts the escaped result of the shared MoonBit HTML renderer.
 extern "js" fn replace_results(
   markup : String,
-  url : String,
   selected : String,
   items : String,
   query : String,
 ) -> Unit =
-  #| (markup, url, selected, items, query) => {
+  #| (markup, selected, items, query) => {
   #|   const root = document.querySelector("#issue-results");
   #|   root.innerHTML = markup;
   #|   root.setAttribute("data-items", items);
   #|   root.setAttribute("data-query", query);
   #|   if (selected) root.setAttribute("data-selected", selected);
   #|   else root.removeAttribute("data-selected");
-  #|   history.replaceState(null, "", url);
   #| }
 
 ///|
-fn Workbench::show(self : Workbench, selected : @api.IssueView?) -> Unit {
-  self.view += 1
+extern "js" fn update_location(url : String) -> Unit =
+  #| url => history.replaceState(null, "", url)
+
+///|
+fn Workbench::show(
+  self : Workbench,
+  selected : @api.IssueView?,
+  notice? : @wb.Html,
+) -> Unit {
   if self.rename is Some(handle) {
     handle.dispose()
     self.rename = None
   }
   self.selected = selected
   let id = selected.map(item => item.id)
+  let body = match notice {
+    Some(message) => @wb.el("section", children=[message])
+    None => @ui.render_results(self.items, self.query, id, self.csrf)
+  }
   replace_results(
-    @ui.render_results(self.items, self.query, id, self.csrf).render(),
-    @ui.page_url(self.query, selected?=id),
+    body.render(),
     id.unwrap_or(""),
     @api.list_issues_output_schema().encode({ items: self.items, }).stringify(),
     self.query,
   )
   self.attach_rename()
+  update_location(@ui.page_url(self.query, selected?=id))
 }
 
 ///|
 fn Workbench::attach_rename(self : Workbench) -> Unit {
   guard self.selected is Some(item) else { return }
-  let view = self.view
   let key = @ui.rename_key(item.id, item.revision)
   if @browser.attach_declarative_form(
       self.registry,
@@ -65,20 +73,52 @@ fn Workbench::attach_rename(self : Workbench) -> Unit {
       idempotency_key=() => Some(key),
       enhance_human_submit=false,
       on_result=result => {
-        if self.view == view && result is Ok(updated) && updated.id == item.id {
-          self.items = self.items.map(i => {
-            if i.id == updated.id {
-              updated
-            } else {
-              i
-            }
-          })
-          self.show(Some(updated))
+        if result is Ok(updated) && updated.id == item.id {
+          self.accept_rename(updated)
         }
       },
     )
     is Ok(handle) {
     self.rename = Some(handle)
+  }
+}
+
+///|
+/// Keep the current editor node, its draft and focus when a different issue changes.
+extern "js" fn replace_list(markup : String, items : String) -> Unit =
+  #| (markup, items) => {
+  #|   const root = document.querySelector("#issue-results");
+  #|   root.firstElementChild.outerHTML = markup;
+  #|   root.setAttribute("data-items", items);
+  #| }
+
+///|
+fn Workbench::accept_rename(self : Workbench, updated : @api.IssueView) -> Unit {
+  // Search and PATCH can cross in flight. Never let an older list snapshot
+  // replace a receipt, or let a receipt add an ID outside the current filter.
+  if self.pending_updates is Some(updates) {
+    if updates.get(updated.id) is Some(newer) &&
+      newer.revision >= updated.revision {
+      return
+    }
+    updates[updated.id] = updated
+    return
+  }
+  guard @ui.lookup(self.items, updated.id) is Some(current) &&
+    current.revision < updated.revision else {
+    return
+  }
+  self.items = self.items.map(i => if i.id == updated.id { updated } else { i })
+  let selected = self.selected.map(i => i.id)
+  if selected == Some(updated.id) {
+    self.show(Some(updated))
+  } else {
+    replace_list(
+      @ui.render_list(self.items, self.query, selected).render(),
+      @api.list_issues_output_schema()
+      .encode({ items: self.items, })
+      .stringify(),
+    )
   }
 }
 
@@ -95,14 +135,24 @@ impl @browser.FetchHost for Workbench with fn fetch_json(
 ) {
   self.search += 1
   let search = self.search
-  self.query = match url.find("?") {
+  let query = match url.find("?") {
     Some(i) => url[i + 1:].to_owned()
     None => ""
   }
+  self.query = ""
   self.items = []
-  self.show(None)
+  self.pending_updates = Some(Map([]))
+  self.show(
+    None,
+    notice=@wb.el("p", attrs=[("role", "status")], children=[
+      @wb.text("Searching issues…"),
+    ]),
+  )
   self.fetcher.fetch_json(verb, url, headers, body, result => {
     self.obsolete = search != self.search
+    if !self.obsolete {
+      self.query = query
+    }
     defer {
       self.obsolete = false
     }
@@ -119,9 +169,29 @@ fn Workbench::finish_search(
     return
   }
   self.search += 1
-  self.items = match result {
-    Ok(out) => out.items
-    Err(_) => []
+  let updates = self.pending_updates
+  self.pending_updates = None
+  match result {
+    Ok(out) => {
+      self.items = out.items.map(item => {
+        if updates is Some(receipts) &&
+          receipts.get(item.id) is Some(saved) &&
+          saved.revision > item.revision {
+          saved
+        } else {
+          item
+        }
+      })
+      self.show(None)
+    }
+    Err(_) => {
+      self.items = []
+      self.show(
+        None,
+        notice=@wb.el("p", attrs=[("role", "alert")], children=[
+          @wb.text("Search failed. Check the message above and try again."),
+        ]),
+      )
+    }
   }
-  self.show(None)
 }

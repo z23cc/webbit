@@ -401,7 +401,10 @@ extern "js" fn js_attach_form_submit(
   #|         }
   #|       }
   #|     };
+  #|     let currentSubmit = null;
   #|     const listener = (event) => {
+  #|       const submission = {};
+  #|       currentSubmit = submission;
   #|       const pairs = [];
   #|       let usedFormData = false;
   #|       if (typeof g.FormData === "function") {
@@ -457,10 +460,14 @@ extern "js" fn js_attach_form_submit(
   #|           fn({ isError: true, fault: parsed });
   #|         }
   #|       };
-  #|       onSubmit(JSON.stringify(pairs), agentInvoked, prevent, finish, renderFaultDom);
+  #|       // Settle every caller, but only the latest submission owns the form's errors.
+  #|       onSubmit(JSON.stringify(pairs), agentInvoked, prevent, finish, fault => {
+  #|         if (currentSubmit === submission) renderFaultDom(fault);
+  #|       });
   #|     };
   #|     form.addEventListener("submit", listener);
   #|     onOk(() => {
+  #|       currentSubmit = null;
   #|       try {
   #|         if (typeof form.removeEventListener === "function") {
   #|           form.removeEventListener("submit", listener);
