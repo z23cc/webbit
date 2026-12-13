@@ -97,6 +97,7 @@ pub struct TestHarness[Env] {
   store : @core.MemoryIdempotencyStore
   trace : @core.MemoryTraceSink
   deps : @core.RuntimeDeps
+  // private fields
 }
 pub async fn[Env, I, O, E] TestHarness::call(Self[Env], @spec.OpSpec[I, O, E], Env, I, principal? : @core.Principal, replay_key? : String) -> CallOutcome[O]
 pub async fn[Env] TestHarness::form_post(Self[Env], Env, String, Array[(String, String)], query? : Array[(String, String)], headers? : Array[(String, String)], origin? : String, sec_fetch_site? : String) -> @http.HttpResponse

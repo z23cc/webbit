@@ -177,3 +177,11 @@ test "M18 POST PUT PATCH round-trip concrete path samples with nested bodies" {
   let app = m18_body_app(Some("書/a%2Fb"))
   assert_eq(TestHarness::new(app).verify(strict=true), [])
 }
+
+///|
+test "M18 discovery paths shadow samples only when discovery is enabled" {
+  let app = m18_book_app(["llms.txt", "openapi.json"], path="/{slug}")
+  assert_eq(TestHarness::new(app, mount_discovery=false).verify(), [])
+  let shadowed = ("read_book", "verify.http_sample_shadowed")
+  assert_eq(f7_issues(TestHarness::new(app).verify()), [shadowed, shadowed])
+}

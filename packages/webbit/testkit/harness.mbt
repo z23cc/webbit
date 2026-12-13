@@ -187,6 +187,7 @@ pub fn[O] McpCallOutcome::fault_view(self : McpCallOutcome[O]) -> FaultView? {
 pub struct TestHarness[Env] {
   app : @core.App[Env]
   router : @http.Router[Env]
+  priv mount_discovery : Bool
   mcp : @mcp.McpServer[Env]
   clock : VirtualClock
   store : @core.MemoryIdempotencyStore
@@ -239,7 +240,7 @@ pub fn[Env] TestHarness::new(
       mcp_mount=mcp.http_mount(),
     ),
   )
-  { app, router, mcp, clock, store, trace, deps, }
+  { app, router, mount_discovery, mcp, clock, store, trace, deps, }
 }
 
 ///|
@@ -250,7 +251,7 @@ pub fn[Env] TestHarness::verify(
   strict~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
   let issues = self.router.verify(strict~)
-  for issue in self.app.verify(strict~) {
+  for issue in self.app.verify(strict~, mount_discovery=self.mount_discovery) {
     if !issues.contains(issue) {
       issues.push(issue)
     }

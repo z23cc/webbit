@@ -719,17 +719,24 @@ pub async fn[Env] check_discovery_privacy(
   }
 
   if public_name is Some(pub_n) {
-    if !llms_names.contains(pub_n) {
-      return Some(
-        PrivacyLeak("anonymous /llms.txt omitted public op '\{pub_n}'"),
-      )
-    }
     match find_op_meta(harness.app, pub_n) {
       None =>
         return Some(
           PrivacyLeak("public_name '\{pub_n}' is not a registered operation"),
         )
       Some(pub_meta) => {
+        if !(pub_meta.access is Public) {
+          return Some(PrivacyLeak("public_name '\{pub_n}' is not public"))
+        }
+        // The harness mounts its own App for MCP as well as HTTP.
+        let listed = pub_meta.http is Some(_) || pub_meta.mcp is Some(_)
+        if listed != llms_names.contains(pub_n) {
+          return Some(
+            PrivacyLeak(
+              "anonymous /llms.txt visibility disagrees with the bindings for '\{pub_n}'",
+            ),
+          )
+        }
         if pub_meta.http is Some(_) && !oa_ids.contains(pub_n) {
           return Some(
             PrivacyLeak(

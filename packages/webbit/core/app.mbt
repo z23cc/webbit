@@ -259,12 +259,14 @@ priv enum Projections {
 
 ///|
 /// Review all declarations, including raw routes registered directly on this App.
+/// Sample checks assume the default discovery mounts unless disabled.
 /// Use Router::verify to check the routes installed on an individual listener.
 pub fn[Env] App::verify(
   self : App[Env],
   strict~ : Bool = true,
+  mount_discovery~ : Bool = true,
 ) -> Array[VerifyIssue] {
-  self.check_declarations(HttpAndMcp, self.raw_routes, strict, true)
+  self.check_declarations(HttpAndMcp, self.raw_routes, strict, mount_discovery)
 }
 
 ///|

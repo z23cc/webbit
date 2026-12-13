@@ -128,7 +128,10 @@ the supplied dependencies and lazy authentication callback.
   for `app.verify` only. Register the live page on its Router with `raw_route`.
 - `router.verify` checks HTTP, WebMCP, the local raw routes and discovery
   budget, plus the mounted MCP service. Use `TestHarness::verify` to check
-  the harness and all App declarations together.
+  the harness and all App declarations together. The harness applies
+  its `mount_discovery` setting to both checks. When checking an App
+  separately, use `app.verify(mount_discovery=false)` to check samples
+  without the built-in discovery endpoints.
 - With the same App, MCP HTTP shares the Router's replay store and trace
   sink. Pass the same dependencies to `McpConfig` for in-process STDIO
   to share that history too.

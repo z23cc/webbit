@@ -47,7 +47,7 @@ pub fn[Env] App::mcp_tool_count(Self[Env], principal? : Principal) -> Int32
 pub fn[Env] App::new() -> Self[Env]
 pub fn[Env] App::register_raw_decl(Self[Env], RawRouteDecl) -> Unit
 pub fn[Env] App::same_registry(Self[Env], Self[Env]) -> Bool
-pub fn[Env] App::verify(Self[Env], strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::verify(Self[Env], strict? : Bool, mount_discovery? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::verify_http(Self[Env], Array[RawRouteDecl], local_mcp~ : Bool, mount_discovery? : Bool, strict? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::verify_mcp(Self[Env], strict? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::visit_http_bindings(Self[Env], Int32, (String, @spec.HttpBind, @spec.Effect, @json.Json) -> Unit) -> Int32
