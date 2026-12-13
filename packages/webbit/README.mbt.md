@@ -244,19 +244,58 @@ output constraints. Use the registered spec for typed calls.
 - `internal.output_contract` means the handler returned normally but its
   output broke the contract. A write may already have taken effect. Check
   current state and avoid retrying with a new key.
-- `idempotency.settle_failed` means the store could not confirm completion.
-  Stop automatic retries and reconcile with application state. The store may
-  hold a completed record or a live claim.
-- A raised handler error or cancellation before return releases the claim.
-  Arrange for rollback in the application before allowing either outcome.
+
+### Recovering a keyed write
+
+Keep the original key and arguments across transports. A retry with a
+different tenant, subject, operation or key identifies a separate write.
+Inspect the structured fault before deciding whether to retry.
+
+- `idempotency.store_unavailable` (503) means claim acquisition failed.
+  This invocation did not enter the handler. Retry with the same key and
+  unchanged input. If a claim survived the failure, the next call must
+  respect that claim.
+- `idempotency.in_flight` (409) means a live owner is still working.
+  Wait for the advertised interval before retrying the same request.
+- `idempotency.settle_failed` (500) means the handler returned but storage
+  did not acknowledge completion. Stop automatic retries. If the store
+  saved the outcome before losing the acknowledgement, a subsequent
+  same-key request can replay it.
+- `idempotency.outcome_unknown` (409) means a matching claim remains
+  without a confirmed result or live owner. Stop automatic retries.
+  Reconcile against the business record. Never switch keys to bypass it.
+- `idempotency.release_failed` (500) means the handler raised and storage
+  could not confirm release. Inspect the original claim before proceeding.
+  Cancellation still propagates. A failed release during cancellation
+  is recorded in the trace.
+
+Handlers must roll back on error or cancellation before return. If a write
+can commit before a failure, persist a business receipt atomically with
+the write and enforce uniqueness at that boundary. The framework cannot
+infer whether an external transaction committed from a raised error.
 
 ### Custom replay stores
 
-Replace `StoredReplay.output` with `StoredReplay.outcome` and construct records
-with `StoredReplay::new(digest_sha256~, outcome~)`. Persist both
-`ReplayOutcome::Succeeded(Json)` and `ReplayOutcome::OutputContractViolation`.
-Isolate mutable JSON on write and read. Preserve the historical outcome on
-replay. The claim and settlement methods are unchanged.
+`BeginReplay` includes `Uncertain`. Compare the digest before classifying
+a pending claim. A different digest gives `DigestMismatch`. Return
+`InFlight` only when you have evidence of a live owner. For a local store,
+retain the exact `ReplayLease` returned in `Claimed` and check
+`lease.is_active()`. The kernel marks that instance active after acquisition
+and clears it on exit, including failed settlement and cancellation. A
+direct store call alone does not mark it active. Wrappers should forward
+the same lease. A reconstructed lease has no local liveness evidence.
+
+After a restart, consult durable records. If a matching business receipt
+proves the outcome, settle under the original lease token and replay the
+historical result. Release a claim only with proof that the original
+transaction did not commit and cannot still commit. Otherwise retain the
+claim and return `Uncertain`. Replay TTL governs completed results only.
+The in-memory store loses all records on process exit.
+
+Check the lease token on every completion or release. Reject a stale
+completion or a result for a different digest. Persist both
+`ReplayOutcome::Succeeded(Json)` and `ReplayOutcome::OutputContractViolation`
+in `StoredReplay`. Isolate mutable JSON on write and read.
 
 When both sides of a cross-App mount use replay, each store must implement
 `replay_namespace()` and return a stable `Some(Ref[Unit])` for its storage

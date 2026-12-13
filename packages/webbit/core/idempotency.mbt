@@ -23,16 +23,47 @@ pub fn ReplayScope::new(
 /// Store-owned lease granted by `IdempotencyStore::begin` for an in-flight execution.
 /// External stores construct leases via `ReplayLease::new` using their own token
 /// (e.g. UUID or database lock row id).
-#derive(Debug, Eq)
+#derive(Debug)
 pub struct ReplayLease {
   scope : ReplayScope
   token : String
+  priv mut active : Bool
+}
+
+///|
+pub impl Eq for ReplayLease with fn equal(self, other) {
+  self.scope == other.scope && self.token == other.token
+}
+
+///|
+/// True only while the local kernel owns this exact lease, including settlement.
+/// A false result is not proof of rollback and never permits reclaiming the key.
+pub fn ReplayLease::is_active(self : ReplayLease) -> Bool {
+  self.active
 }
 
 ///|
 /// Construct a `ReplayLease` owned by an `IdempotencyStore` with an opaque lock `token`.
 pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> ReplayLease {
-  { scope, token, }
+  { scope, token, active: false, }
+}
+
+///|
+async fn ReplayLease::release(
+  self : ReplayLease,
+  store : &IdempotencyStore,
+) -> @spec.Fault? noraise + nocancel {
+  store.abort(self) catch {
+    _ =>
+      return Some(
+        @spec.Fault::internal(
+          "could not confirm release of the replay claim",
+          code="idempotency.release_failed",
+          hint="Stop automatic retries and check the original claim before proceeding.",
+        ),
+      )
+  }
+  None
 }
 
 ///|
@@ -68,6 +99,7 @@ pub(all) enum BeginReplay {
   Claimed(ReplayLease)
   Replay(StoredReplay)
   InFlight
+  Uncertain
   DigestMismatch
 }
 
@@ -76,11 +108,16 @@ pub(all) enum BeginReplay {
 /// Contract:
 /// - `ttl_ms` governs completed result retention, separate from live in-flight
 ///   claim ownership.
+/// - Return InFlight only with evidence of a live owner. Return Uncertain
+///   for a matching digest when neither a live owner nor a terminal outcome
+///   can be confirmed. Never expire a pending claim based on replay TTL.
+///   Local stores can retain the original lease and check is_active().
 /// - Live claims MUST remain exclusive through `complete`/`abort` so a slow
 ///   running mutation can never be executed twice by an overlapping retry.
 ///   Distributed stores reclaiming abandoned claims after worker crash MUST
 ///   fence the business write (or prove the prior worker cannot commit) first.
 /// - `complete` and `abort` are `nocancel` and MUST verify `lease.token`.
+///   Only acknowledge completion after storing the matching digest and result.
 /// - Store both outcome tags. Snapshot successful JSON on write and read.
 ///   A replay is historical and must not be revalidated against a new schema.
 /// - Core does NOT call `abort` if `complete` fails after the handler already
@@ -109,7 +146,7 @@ fn ReplayOutcome::snapshot(self : ReplayOutcome) -> ReplayOutcome {
 
 ///|
 priv enum MemorySlot {
-  Running(String, String, Int64)
+  Pending(String, ReplayLease, Int64)
   Done(String, ReplayOutcome, Int64?)
 }
 
@@ -172,18 +209,21 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn begin(
       } else {
         DigestMismatch
       }
-    Some(Running(in_flight_digest, _, _)) =>
-      if in_flight_digest == digest_sha256 {
+    Some(Pending(digest, lease, _)) =>
+      if digest != digest_sha256 {
+        DigestMismatch
+      } else if lease.is_active() {
         InFlight
       } else {
-        DigestMismatch
+        Uncertain
       }
     None => {
       let token = self.next_token.to_string()
       self.next_token += 1L
       let ttl = if ttl_ms > 0 { ttl_ms.to_int64() } else { 0L }
-      self.slots[scope] = Running(digest_sha256, token, ttl)
-      Claimed(ReplayLease::new(scope~, token~))
+      let lease = ReplayLease::new(scope~, token~)
+      self.slots[scope] = Pending(digest_sha256, lease, ttl)
+      Claimed(lease)
     }
   }
 }
@@ -195,7 +235,8 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
   stored,
 ) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token, ttl)) if token == lease.token => {
+    Some(Pending(digest, owner, ttl)) if owner == lease &&
+      digest == stored.digest_sha256 => {
       let now = (self.now_ms)()
       let expires_at = if ttl > 0L { Some(now + ttl) } else { None }
       self.slots[lease.scope] = Done(
@@ -204,14 +245,17 @@ pub impl IdempotencyStore for MemoryIdempotencyStore with fn complete(
         expires_at,
       )
     }
-    _ => ()
+    _ => raise InvalidSettlement
   }
 }
 
 ///|
+priv suberror InvalidSettlement
+
+///|
 pub impl IdempotencyStore for MemoryIdempotencyStore with fn abort(self, lease) {
   match self.slots.get(lease.scope) {
-    Some(Running(_, token, _)) if token == lease.token =>
+    Some(Pending(_, owner, _)) if owner == lease =>
       self.slots.remove(lease.scope)
     _ => ()
   }

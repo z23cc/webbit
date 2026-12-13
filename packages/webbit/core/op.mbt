@@ -112,7 +112,7 @@ fn copy_access(access : @spec.Access) -> @spec.Access {
 ///|
 /// Validate the encoded result before reporting success. A write that returns
 /// normally is settled even if its output violates the contract. Raising or
-/// cancellation before return releases the lease and requires rollback by the app.
+/// cancellation before return requires app rollback and triggers a release attempt.
 ///
 /// Canonical bounded generic constructor tying `OpSpec[I, O, E]`, `Policy[Env, C]`,
 /// and narrow handler `async (C, I) -> O raise E` into an erased `Op[Env]`.
@@ -487,7 +487,18 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
           key~,
         )
         let digest_sha256 = canonical_json_sha256(spec.input.encode(input))
-        match store.begin(scope, digest_sha256, deps.replay_ttl_ms) {
+        let claim = store.begin(scope, digest_sha256, deps.replay_ttl_ms) catch {
+          _ =>
+            return trace_fail(
+              Some(redacted_in),
+              @spec.Fault::transient(
+                code="idempotency.store_unavailable",
+                message="could not confirm replay claim",
+                hint="Retry with the same idempotency key and unchanged arguments.",
+              ),
+            )
+        }
+        match claim {
           Replay(stored) => return finish(stored.outcome, true)
           DigestMismatch =>
             return trace_fail(
@@ -510,14 +521,32 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
                 hint="Wait briefly and retry with the same idempotency key.",
               ),
             )
-          Claimed(lease) => Some((lease, digest_sha256, store))
+          Uncertain =>
+            return trace_fail(
+              Some(redacted_in),
+              @spec.Fault::conflict(
+                code="idempotency.outcome_unknown",
+                message="the previous write has no confirmed result",
+                retryable=false,
+                hint="Stop automatic retries. Reconcile the original key with application state before proceeding. Do not use a new key.",
+              ),
+            )
+          Claimed(lease) => {
+            lease.active = true
+            Some((lease, digest_sha256, store))
+          }
         }
       }
     }
 
-    let mut handler_returned = false
-    defer (if !handler_returned && active_lease is Some((lease, _, store)) {
-      store.abort(lease)
+    let mut handler_exited = false
+    defer (if active_lease is Some((lease, _, store)) {
+      // Cancellation bypasses the handler's typed catch. A failed cleanup
+      // must not replace the cancellation or leave the owner marked live.
+      if !handler_exited && lease.release(store) is Some(fault) {
+        ignore(trace_fail(Some(redacted_in), fault))
+      }
+      lease.active = false
     })
 
     let outcome : Result[O, @spec.Fault] = try run(cap, input) catch {
@@ -526,12 +555,18 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       out => Ok(out)
     }
 
+    handler_exited = true
     match outcome {
-      Err(fault) => trace_fail(Some(redacted_in), fault)
+      Err(fault) => {
+        if active_lease is Some((lease, _, store)) &&
+          lease.release(store) is Some(release_fault) {
+          return trace_fail(Some(redacted_in), release_fault)
+        }
+        trace_fail(Some(redacted_in), fault)
+      }
       Ok(out) => {
         // The handler may already have committed. Never release this claim,
         // even if validation fails or the store cannot confirm completion.
-        handler_returned = true
         let encoded = spec.output.encode(out)
         let terminal : ReplayOutcome = match spec.output.decode(encoded) {
           Ok(decoded) if decoded == out => Succeeded(encoded)

@@ -91,8 +91,15 @@ fn assert_tool_failure(
   code : String,
 ) -> Unit raise {
   assert_eq(response.status, 200)
-  guard @json.parse(response.body_text().unwrap())
-    is { "result": Object(result), .. } else {
+  let view = tool_failure_view(response.body_text().unwrap())
+  assert_eq(view.code, code)
+  assert_eq(view.status, 500)
+  assert_false(view.retryable)
+}
+
+///|
+fn tool_failure_view(body : String) -> @tk.FaultView raise {
+  guard @json.parse(body) is { "result": Object(result), .. } else {
     fail("missing tool result")
   }
   assert_false(result.contains("structuredContent"))
@@ -105,9 +112,7 @@ fn assert_tool_failure(
   }
   assert_eq(@json.parse(text), fault)
   guard @tk.FaultView::from_json(fault) is Some(view) else { fail("bad fault") }
-  assert_eq(view.code, code)
-  assert_eq(view.status, 500)
-  assert_false(view.retryable)
+  view
 }
 
 ///|
@@ -272,17 +277,31 @@ impl @wb.IdempotencyStore for BrokenSettlement with fn abort(self, lease) {
 }
 
 ///|
-async test "settlement exceptions never release the claim or fabricate a stored result" {
+fn assert_outcome_unknown(result : Result[Int32, @wb.Fault]) -> Unit raise {
+  guard result is Err(fault) else { fail("expected an uncertain outcome") }
+  assert_eq(fault.code, "idempotency.outcome_unknown")
+  assert_eq(fault.http_status(), 409)
+  assert_false(fault.retryable)
+  assert_eq(fault.retry_after_ms, None)
+}
+
+///|
+async test "M19 settlement failure replays saved outcomes and quarantines unsaved claims" {
   for saved in [false, true] {
     for valid in [false, true] {
+      let mut now = 0L
       let store : BrokenSettlement = {
-        store: @wb.MemoryIdempotencyStore::new(now_ms=() => 0L),
+        store: @wb.MemoryIdempotencyStore::new(now_ms=() => now),
         saved,
         aborts: 0,
         completions: 0,
       }
       let trace = @wb.MemoryTraceSink::new()
-      let deps = @wb.RuntimeDeps::new(idempotency=store, trace~)
+      let deps = @wb.RuntimeDeps::new(
+        idempotency=store,
+        trace~,
+        replay_ttl_ms=10,
+      )
       let mut writes = 0
       let app : @wb.App[Unit] = @wb.App::new()
       let spec = reserve_spec()
@@ -302,6 +321,7 @@ async test "settlement exceptions never release the claim or fabricate a stored 
         authenticator=SettlementActor::{ },
         config=@wb.RouterConfig::new(deps~, mcp_mount=server.http_mount()),
       )
+      assert_eq(router.verify(strict=true), [])
       let rpc = router.handle(
         (),
         @wb.HttpRequest::json(Post, "/mcp", reservation_call()),
@@ -314,16 +334,16 @@ async test "settlement exceptions never release the claim or fabricate a stored 
       let principal = @wb.Principal::from_bearer(
         @wb.Identity::new(subject="editor"),
       )
-      let retry = app.call(
-        spec,
-        (),
-        1,
-        principal~,
-        deps~,
-        req=@wb.RequestMeta::new(replay_key="one"),
-      )
+      let req = @wb.RequestMeta::new(replay_key="one")
+      let retry = app.call(spec, (), 1, principal~, deps~, req~)
       if !saved {
-        assert_true(retry is Err({ code: "idempotency.in_flight", .. }))
+        assert_outcome_unknown(retry)
+        now = 1_000_000L
+        assert_outcome_unknown(app.call(spec, (), 1, principal~, deps~, req~))
+        assert_true(
+          app.call(spec, (), 2, principal~, deps~, req~)
+          is Err({ code: "idempotency.digest_mismatch", .. }),
+        )
       } else if valid {
         assert_eq(retry, Ok(3))
       } else {

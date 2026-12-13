@@ -79,6 +79,7 @@ pub(all) enum BeginReplay {
   Claimed(ReplayLease)
   Replay(StoredReplay)
   InFlight
+  Uncertain
   DigestMismatch
 }
 
@@ -168,12 +169,15 @@ pub struct RawRouteDecl {
 }
 pub fn RawRouteDecl::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access) -> Self
 
-#derive(Eq, @debug.Debug)
+#derive(@debug.Debug)
 pub struct ReplayLease {
   scope : ReplayScope
   token : String
+  // private fields
 }
+pub fn ReplayLease::is_active(Self) -> Bool
 pub fn ReplayLease::new(scope~ : ReplayScope, token~ : String) -> Self
+pub impl Eq for ReplayLease
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ReplayOutcome {
