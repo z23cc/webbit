@@ -58,55 +58,6 @@ fn verify_session_csrf(
 }
 
 ///|
-fn webmcp_rename_spec() -> @wb.OpSpec[
-  @api.RenameIssueInput,
-  @api.IssueView,
-  @api.IssueError,
-] {
-  let input : @wb.Schema[@api.RenameIssueInput] = @wb.object(
-    desc="Rename an existing issue",
-    b => {
-      let id = b.req(
-        "id",
-        @wb.string(min_len=1, trim=true),
-        s => s.id,
-        desc="Target issue identifier",
-      )
-      let title = b.req(
-        "title",
-        @wb.string(min_len=3, max_len=120, trim=true),
-        s => s.title,
-        desc="New unique issue title",
-      )
-      r => { id: r.get(id), title: r.get(title), }
-    },
-  )
-  @wb.OpSpec::new(
-    name="issues_rename",
-    toolset="issues",
-    summary="Rename an existing issue",
-    effect=Mutating,
-    idempotent=true,
-    input~,
-    output=@api.issue_view_schema(),
-    http=@wb.HttpBind::new(Patch, "/issues/{id}"),
-    mcp=@wb.McpBind::default(),
-    webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
-    input_samples=[{ id: "ISS-1", title: "Renamed issue", }],
-    output_samples=[
-      {
-        id: "ISS-1",
-        title: "Renamed issue",
-        status: Open,
-        tags: ["mcp"],
-        revision: 2,
-      },
-    ],
-    error_samples=[TitleTaken(title="Duplicate"), NotFound(id="ISS-999")],
-  )
-}
-
-///|
 fn webmcp_list_spec() -> @wb.OpSpec[
   @api.ListIssuesInput,
   @api.ListIssuesOutput,
@@ -194,10 +145,10 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
     name="bad_auto",
     summary="Bad auto",
     effect=Mutating,
-    input=webmcp_rename_spec().input,
+    input=@api.rename_issue_form_spec().input,
     output=@api.issue_view_schema(),
     webmcp=@wb.WebMcpBind::default(auto_submit=true),
-    input_samples=[{ id: "ISS-1", title: "abc", }],
+    input_samples=[{ id: "ISS-1", title: "abc", expected_revision: None, }],
     output_samples=[
       { id: "ISS-1", title: "abc", status: Open, tags: [], revision: 1, },
     ],
@@ -415,7 +366,7 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
 
 ///|
 test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged forms and accepts valid variations" {
-  let rename_spec = webmcp_rename_spec()
+  let rename_spec = @api.rename_issue_form_spec()
 
   // FAKE1: non-control <div name="title">, disabled _csrf, toolautosubmit inside data-note
   let fake1 = "<form action=\"/ui/issues/ISS-1/rename\" data-webbit-op=\"issues_rename\" toolname=\"issues_rename\" tooldescription=\"Rename issue\" data-note=\"toolautosubmit\"><input type=\"hidden\" name=\"_csrf\" value=\"\" disabled><div name=\"title\" toolparamdescription=\"New unique issue title\"></div></form>"
@@ -463,7 +414,7 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
 ///|
 async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409, per-session CSRF, auth-before-422, and JSON Op isolation" {
   let app = build_issues_app()
-  let rename_spec = webmcp_rename_spec()
+  let rename_spec = @api.rename_issue_form_spec()
   let list_spec = webmcp_list_spec()
 
   let harness = @tk.TestHarness::new(

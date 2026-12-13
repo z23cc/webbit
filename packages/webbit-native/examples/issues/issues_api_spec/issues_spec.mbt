@@ -148,10 +148,16 @@ pub fn create_issue_input_schema() -> @wb.Schema[CreateIssueInput] {
 pub(all) struct RenameIssueInput {
   id : String
   title : String
+  expected_revision : Int32?
 }
 
 ///|
 pub fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
+  rename_input_schema(conditional=true)
+}
+
+///|
+fn rename_input_schema(conditional~ : Bool) -> @wb.Schema[RenameIssueInput] {
   @wb.object(desc="Rename an existing issue", b => {
     let id = b.req(
       "id",
@@ -165,7 +171,26 @@ pub fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
       s => s.title,
       desc="New unique issue title",
     )
-    r => { id: r.get(id), title: r.get(title), }
+    let expected = if conditional {
+      Some(
+        b.opt(
+          "expected_revision",
+          @wb.int(min=1),
+          s => s.expected_revision,
+          desc="Reject with 409 unless the issue is still at this revision",
+        ),
+      )
+    } else {
+      None
+    }
+    r => {
+      id: r.get(id),
+      title: r.get(title),
+      expected_revision: match expected {
+        Some(field) => r.get(field)
+        None => None
+      },
+    }
   })
 }
 
@@ -228,6 +253,7 @@ pub fn export_job_view_schema() -> @wb.Schema[ExportJobView] {
 pub(all) suberror IssueError {
   TitleTaken(title~ : String)
   NotFound(id~ : String)
+  RevisionConflict(id~ : String, expected~ : Int32, actual~ : Int32)
   ExportNotFound(export_id~ : String)
 }
 
@@ -249,6 +275,14 @@ pub impl @wb.IntoFault for IssueError with fn fault(self) {
         message="issue '\{id}' was not found",
         pointer="/id",
         hint="List issues via issues_list to find a valid id.",
+        suggested_ops=["issues_list"],
+      )
+    RevisionConflict(id~, expected~, actual~) =>
+      @wb.Fault::conflict(
+        code="revision_conflict",
+        message="issue '\{id}' changed to revision \{actual} after revision \{expected}",
+        pointer="/expected_revision",
+        hint="Reload the issue, review the newer title, then submit again.",
         suggested_ops=["issues_list"],
       )
     ExportNotFound(export_id~) =>
@@ -355,18 +389,44 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
   IssueView,
   IssueError,
 ] {
+  rename_op(rename_issue_input_schema(), sample_revision=Some(1))
+}
+
+///|
+/// Render-only projection of `issues_rename` without `expected_revision`.
+/// A form's revision travels in its action (SSR) or path params (WebMCP),
+/// so neither people nor agents can edit or drop it.
+pub fn rename_issue_form_spec() -> @wb.OpSpec[
+  RenameIssueInput,
+  IssueView,
+  IssueError,
+] {
+  rename_op(rename_input_schema(conditional=false), sample_revision=None)
+}
+
+///|
+fn rename_op(
+  input : @wb.Schema[RenameIssueInput],
+  sample_revision~ : Int32?,
+) -> @wb.OpSpec[RenameIssueInput, IssueView, IssueError] {
   @wb.OpSpec::new(
     name="issues_rename",
     toolset="issues",
     summary="Rename an existing issue",
     effect=Mutating,
     idempotent=false,
-    input=rename_issue_input_schema(),
+    input~,
     output=issue_view_schema(),
     http=@wb.HttpBind::new(Patch, "/issues/{id}"),
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
-    input_samples=[{ id: "ISS-1", title: "Updated issue title", }],
+    input_samples=[
+      {
+        id: "ISS-1",
+        title: "Updated issue title",
+        expected_revision: sample_revision,
+      },
+    ],
     output_samples=[
       {
         id: "ISS-1",
@@ -376,7 +436,11 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
         revision: 2,
       },
     ],
-    error_samples=[TitleTaken(title="Taken"), NotFound(id="ISS-999")],
+    error_samples=[
+      TitleTaken(title="Taken"),
+      NotFound(id="ISS-999"),
+      RevisionConflict(id="ISS-1", expected=1, actual=2),
+    ],
   )
 }
 

@@ -1,8 +1,12 @@
 ///|
 test "F2 strict WebMCP verification rejects a multiline title sample" {
-  let input = webmcp_rename_spec().input
+  let input = @api.rename_issue_form_spec().input
   for title in ["East  Wing", "East\nWing"] {
-    let sample : @api.RenameIssueInput = { id: "ISS-1", title, }
+    let sample : @api.RenameIssueInput = {
+      id: "ISS-1",
+      title,
+      expected_revision: None,
+    }
     let roundtrip = input.roundtrips_via_form(sample, Set(["id"]))
     let spec : @wb.OpSpec[
       @api.RenameIssueInput,
@@ -91,7 +95,7 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
   let seed = app.call(
     @api.rename_issue_spec(),
     svc,
-    { id: "ISS-1", title: original, },
+    { id: "ISS-1", title: original, expected_revision: None, },
     principal=@wb.Principal::from_bearer(
       @wb.Identity::new(subject="agent-alice", scopes=["issues:write"]),
     ),

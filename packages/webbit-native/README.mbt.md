@@ -33,9 +33,15 @@ native POST and the browser PATCH share a replay key such as
 `issues-rename-ISS-2-r1` under the same principal. Within the in-memory
 replay window, retrying the original action with the same input returns
 the saved result. Changed input under that key conflicts. Refreshing after
-success shows the new revision and prepares the next edit. Revision here
-identifies an edit for replay. It provides no optimistic locking against
-other writers, and restarting this demo clears both issues and replay data.
+success shows the new revision and prepares the next edit.
+
+For a new write, the shared handler checks `expected_revision` immediately
+before changing the title. The form supplies the revision it displayed.
+If another writer has advanced it, the request fails with
+`409 revision_conflict`. Review the current title before resubmitting the
+draft. A direct HTTP or MCP caller may omit the field for an unconditional
+rename. A retained receipt takes precedence over the current revision
+on an exact retry. Restarting this demo clears both issues and receipts.
 
 ## Startup checks
 

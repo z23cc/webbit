@@ -225,6 +225,15 @@ pub fn build_issues_app() -> @wb.App[IssueService] {
       guard cap.svc.issues.get(input.id) is Some(existing) else {
         raise @api.IssueError::NotFound(id=input.id)
       }
+      // No await between this check and the write below.
+      if input.expected_revision is Some(expected) &&
+        expected != existing.revision {
+        raise @api.IssueError::RevisionConflict(
+          id=input.id,
+          expected~,
+          actual=existing.revision,
+        )
+      }
       for k, other in cap.svc.issues {
         if k != input.id && other.title == input.title {
           raise @api.IssueError::TitleTaken(title=input.title)

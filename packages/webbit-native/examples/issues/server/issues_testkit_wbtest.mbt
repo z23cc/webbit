@@ -200,7 +200,7 @@ async test "testkit: three-transport replay, same-subject revocation, error self
       harness,
       @api.rename_issue_spec(),
       svc,
-      { id: created.id, title: "Initial issue", },
+      { id: created.id, title: "Initial issue", expected_revision: None, },
       http_headers=[("authorization", "Bearer editor-tok")],
       stdio_identity=editor_id,
       expected_code="title_taken",

@@ -39,6 +39,8 @@ pub fn ping_output_schema() -> @schema.Schema[PingOutput]
 
 pub fn ping_spec() -> @spec.OpSpec[Unit, PingOutput, IssueError]
 
+pub fn rename_issue_form_spec() -> @spec.OpSpec[RenameIssueInput, IssueView, IssueError]
+
 pub fn rename_issue_input_schema() -> @schema.Schema[RenameIssueInput]
 
 pub fn rename_issue_spec() -> @spec.OpSpec[RenameIssueInput, IssueView, IssueError]
@@ -48,6 +50,7 @@ pub fn rename_issue_spec() -> @spec.OpSpec[RenameIssueInput, IssueView, IssueErr
 pub(all) suberror IssueError {
   TitleTaken(title~ : String)
   NotFound(id~ : String)
+  RevisionConflict(id~ : String, expected~ : Int32, actual~ : Int32)
   ExportNotFound(export_id~ : String)
 }
 pub impl @spec.IntoFault for IssueError
@@ -115,6 +118,7 @@ pub(all) struct PingOutput {
 pub(all) struct RenameIssueInput {
   id : String
   title : String
+  expected_revision : Int32?
 }
 
 // Type aliases

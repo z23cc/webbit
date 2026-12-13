@@ -432,9 +432,12 @@ pub fn register_issues_workbench(
           ])
         }
         let values = @wb.form_pairs_to_values(pairs)
-        let render_err = fn(f : @wb.Fault) -> @wb.HttpResponse {
+        let render_err = fn(
+          f : @wb.Fault,
+          items : Array[@api.IssueView],
+        ) -> @wb.HttpResponse {
           let html = render_workbench_page(
-            visible,
+            items,
             csrf_opt,
             has_web_asset,
             filters~,
@@ -451,14 +454,17 @@ pub fn register_issues_workbench(
           @wb.decode_form_input(
             pairs,
             @api.rename_issue_spec().input.json_schema(),
-            path_params~,
+            path_params=Map([
+              ("id", id),
+              ("expected_revision", revision.to_string()),
+            ]),
           ) {
           Ok(j) => j
-          Err(f) => return render_err(f)
+          Err(f) => return render_err(f, visible)
         }
         let decoded = match @api.rename_issue_spec().input.decode(input_json) {
           Ok(v) => v
-          Err(errs) => return render_err(@wb.Fault::validation(errs))
+          Err(errs) => return render_err(@wb.Fault::validation(errs), visible)
         }
         match
           app.call(
@@ -473,7 +479,14 @@ pub fn register_issues_workbench(
             @wb.HttpResponse::redirect_see_other(
               @ui.page_url(@wb.encode_form_pairs(filters), selected=id),
             )
-          Err(fault) => render_err(fault)
+          // Re-render the draft against the current revision and key.
+          Err(fault) =>
+            render_err(
+              fault,
+              load_authorized_issues(app, svc, principal, deps, filters).unwrap_or(
+                visible,
+              ),
+            )
         }
       },
     ),

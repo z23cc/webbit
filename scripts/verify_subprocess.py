@@ -328,7 +328,8 @@ def verify_workbench_rename(base: str, cookie_header: str) -> None:
 
     req_patch = urllib.request.Request(
         f"{base}/issues/ISS-2",
-        data=json.dumps({"title": title}).encode("utf-8"),
+        # The form action's revision is part of the SSR input digest.
+        data=json.dumps({"title": title, "expected_revision": 1}).encode("utf-8"),
         headers={
             **same_origin,
             "Content-Type": "application/json",

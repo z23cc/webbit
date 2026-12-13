@@ -68,7 +68,10 @@ fn Workbench::attach_rename(self : Workbench) -> Unit {
       "form[data-webbit-op='issues_rename']",
       @api.rename_issue_spec(),
       self.fetcher,
-      path_params=Map([("id", item.id)]),
+      path_params=Map([
+        ("id", item.id),
+        ("expected_revision", item.revision.to_string()),
+      ]),
       csrf_token=() => self.csrf,
       idempotency_key=() => Some(key),
       enhance_human_submit=false,
@@ -110,17 +113,48 @@ fn Workbench::accept_rename(self : Workbench, updated : @api.IssueView) -> Unit 
   }
   self.items = self.items.map(i => if i.id == updated.id { updated } else { i })
   let selected = self.selected.map(i => i.id)
+  replace_list(
+    @ui.render_list(self.items, self.query, selected).render(),
+    @api.list_issues_output_schema().encode({ items: self.items, }).stringify(),
+  )
   if selected == Some(updated.id) {
-    self.show(Some(updated))
-  } else {
-    replace_list(
-      @ui.render_list(self.items, self.query, selected).render(),
-      @api.list_issues_output_schema()
-      .encode({ items: self.items, })
-      .stringify(),
+    // Keep the editor node with its draft, focus and selection, but submit it
+    // only against the new revision and key so it cannot replay this receipt.
+    if self.rename is Some(handle) {
+      handle.dispose()
+      self.rename = None
+    }
+    self.selected = Some(updated)
+    sync_rename_editor(
+      @ui.rename_action(updated.id, updated.revision, self.query),
+      updated.title,
+      "Rename \{updated.id}",
     )
+    self.attach_rename()
   }
 }
+
+///|
+extern "js" fn sync_rename_editor(
+  action : String,
+  title : String,
+  label : String,
+) -> Unit =
+  #| (action, title, label) => {
+  #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
+  #|   if (!form) return;
+  #|   form.setAttribute("action", action);
+  #|   // defaultValue refreshes a pristine field without overwriting a dirty one.
+  #|   const input = form.elements?.namedItem("title");
+  #|   if (input) input.defaultValue = title;
+  #|   const editor = form.parentElement;
+  #|   const note = editor?.querySelector(".webbit-replace-note");
+  #|   if (!note) return;
+  #|   note.remove();
+  #|   editor.querySelector(".webbit-original-value")?.remove();
+  #|   editor.querySelector(".webbit-abandon-replace")?.parentElement?.remove();
+  #|   form.querySelector("button[type=submit]").textContent = label;
+  #| }
 
 ///|
 /// Retire the previous form before the list request can suspend. Each agent

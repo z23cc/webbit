@@ -32,17 +32,22 @@ moon test --target native packages/webbit-native/examples/issues/server/issues_t
 ## One operation, two clients
 
 In the [Issues app](packages/webbit-native/examples/issues), these two calls
-reach the [same rename handler](packages/webbit-native/examples/issues/server/service.mbt#L220-L242).
+reach the [same rename handler](packages/webbit-native/examples/issues/server/service.mbt).
 
 | Client | Operation | Input |
 | --- | --- | --- |
-| HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release"}` |
-| MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release"}` |
+| HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release","expected_revision":1}` |
+| MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release","expected_revision":1}` |
+
+Both clients can send the revision they read. A new write with a stale
+`expected_revision` returns `409 revision_conflict`. Read the current issue
+and review the change before submitting a new edit. Omitting the field
+allows an unconditional rename. The workbench supplies it automatically.
 
 <details>
 <summary>See the MoonBit operation and its HTTP, MCP and WebMCP bindings</summary>
 
-The [shared Issues spec](packages/webbit-native/examples/issues/issues_api_spec/issues_spec.mbt#L353-L381) defines the schemas and sample data.
+The [shared Issues spec](packages/webbit-native/examples/issues/issues_api_spec/issues_spec.mbt) defines the schemas and sample data.
 
 ```moonbit
 pub fn rename_issue_spec() -> @wb.OpSpec[
@@ -61,7 +66,9 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     http=@wb.HttpBind::new(Patch, "/issues/{id}"),
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
-    input_samples=[{ id: "ISS-1", title: "Updated issue title", }],
+    input_samples=[
+      { id: "ISS-1", title: "Updated issue title", expected_revision: Some(1), },
+    ],
     output_samples=[
       {
         id: "ISS-1",
@@ -71,7 +78,11 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
         revision: 2,
       },
     ],
-    error_samples=[TitleTaken(title="Taken"), NotFound(id="ISS-999")],
+    error_samples=[
+      TitleTaken(title="Taken"),
+      NotFound(id="ISS-999"),
+      RevisionConflict(id="ISS-1", expected=1, actual=2),
+    ],
   )
 }
 ```
@@ -94,7 +105,8 @@ When `available` is true, send a unique key with the original write. Retry
 with the same tenant, subject, operation, key and arguments. For example, on
 a fresh Issues server, the PATCH above with key `rename-42` advances ISS-2
 from revision 1 to 2. Calling `issues_rename` through that server's `/mcp`
-endpoint with the same key returns revision 2 again.
+endpoint with the same key and original `expected_revision=1` returns the
+saved revision 2. The revision check runs only for a new execution.
 
 Both transports must share a store that still holds the result. The demo
 loses its in-memory history on restart. If you get
@@ -180,6 +192,8 @@ The forms also work with JavaScript disabled.
 The same server exposes `/llms.txt`, OpenAPI 3.1 at `/openapi.json`, MCP over
 Streamable HTTP at `/mcp` and server-sent events for export progress. Discovery
 reflects the caller's access and the operations mounted on this host.
+With an authenticator configured, anonymous discovery points to sign-in
+without listing restricted operations.
 
 <details>
 <summary>Check browser forms and experimental WebMCP</summary>

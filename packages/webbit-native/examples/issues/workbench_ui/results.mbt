@@ -20,6 +20,13 @@ pub fn rename_key(id : String, revision : Int32) -> String {
 }
 
 ///|
+/// The `revision` query names the replay key and the expected revision.
+pub fn rename_action(id : String, revision : Int32, query : String) -> String {
+  let suffix = if query == "" { "" } else { "&" + query }
+  "/ui/issues/\{id}/rename?revision=\{revision}\{suffix}"
+}
+
+///|
 pub fn selection_fault() -> @wb.Fault {
   @wb.Fault::validation(
     [],
@@ -90,9 +97,8 @@ pub fn render_results(
   let sections = [render_list(items, query, selected)]
   if selected is Some(focus_id) && lookup(items, focus_id) is Some(item) {
     let focus_title = item.title
-    let suffix = if query == "" { "" } else { "&" + query }
-    let action = "/ui/issues/\{focus_id}/rename?revision=\{item.revision}\{suffix}"
-    let spec = @api.rename_issue_spec()
+    let action = rename_action(focus_id, item.revision, query)
+    let spec = @api.rename_issue_form_spec()
     let render_rename = fn(values, draft, replacing) {
       @wb.render_op_form(
         spec,

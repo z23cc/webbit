@@ -137,7 +137,7 @@ globalThis.history = {
 const requests = [];
 let resolveOpenQuery;
 let resolveOriginalRename;
-const json = (value) => ({ status: 200, text: async () => JSON.stringify(value) });
+const json = (value, status = 200) => ({ status, text: async () => JSON.stringify(value) });
 globalThis.fetch = (target, { method, headers, body }) => {
   const url = new URL(target, origin);
   requests.push({ url, method, headers: new Headers(headers), body });
@@ -157,6 +157,14 @@ globalThis.fetch = (target, { method, headers, body }) => {
     const { title } = JSON.parse(body);
     if (title === updatedOriginal.title) {
       return new Promise((resolve) => { resolveOriginalRename = resolve; });
+    }
+    if (title === 'Stale browser draft') {
+      return Promise.resolve(json({
+        status: 409,
+        code: 'revision_conflict',
+        detail: "issue 'ISS-1' changed to revision 2 after revision 1",
+        pointer: '/expected_revision',
+      }, 409));
     }
     return Promise.resolve(json({ ...updatedOriginal, title, revision: 3 }));
   }
@@ -213,7 +221,10 @@ assert.equal(location.searchParams.get('status'), 'closed');
 assert.equal((await summary()).selected_id, closed.id);
 assert.equal(renameForm()?.getAttribute('action'), '/ui/issues/ISS-2/rename?revision=1&status=closed&limit=20');
 
-assert.deepEqual(await renameForm().agentSubmit({ title: renamed.title }), renamed);
+const submittedForm = renameForm();
+assert.deepEqual(await submittedForm.agentSubmit({ title: renamed.title }), renamed);
+assert.strictEqual(renameForm(), submittedForm, 'a successful rename must keep the editor node');
+assert.equal(new URL(submittedForm.getAttribute('action'), origin).searchParams.get('revision'), '2');
 assert.ok(decodeHtml(results.innerHTML).includes(renamed.title), 'updated title is missing');
 assert.ok(!results.innerHTML.includes('<em>'), 'issue title must be HTML-escaped');
 assert.equal((await summary()).selected_id, closed.id);
@@ -225,10 +236,11 @@ assert.deepEqual(await renameForm().agentSubmit({ title: renamedAgain.title }), 
 const writes = requests.filter(({ method }) => method !== 'GET');
 assert.ok(writes.every(({ headers }) => headers.get('x-csrf-token') === 'synthetic'));
 assert.deepEqual(writes.map(({ method, url, headers, body }) => [
-  method, url.pathname, headers.get('idempotency-key'), JSON.parse(body).title,
+  method, url.pathname, headers.get('idempotency-key'),
+  JSON.parse(body).title, JSON.parse(body).expected_revision,
 ]), [
-  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r1', renamed.title],
-  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r2', renamedAgain.title],
+  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r1', renamed.title, 1],
+  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r2', renamedAgain.title, 2],
 ]);
 
 const invalid = await listForm.agentSubmit({ status: 'closed', limit: '0' });
@@ -296,4 +308,44 @@ await test('a late list snapshot cannot undo a rename receipt or switch the sele
   assert.equal((await summary()).selected_id, null);
   await select(initial.id);
   assert.equal((await summary()).selected_revision, updatedOriginal.revision);
+});
+
+await test('a same-issue receipt preserves a newer draft and advances its revision', async () => {
+  await listForm.agentSubmit({});
+  const form = await select(initial.id);
+  const pending = form.agentSubmit({ title: updatedOriginal.title });
+  const draft = 'Title edited while the rename is in flight';
+  form.__webbitFields = [['title', draft]];
+
+  resolveOriginalRename(json(updatedOriginal));
+  assert.deepEqual(await pending, updatedOriginal);
+  assert.strictEqual(renameForm(), form);
+  assert.deepEqual(form.__webbitFields, [['title', draft]]);
+  assert.equal(new URL(form.getAttribute('action'), origin).searchParams.get('revision'), '2');
+  assert.equal((await summary()).selected_revision, 2);
+
+  assert.deepEqual(await form.agentSubmit({ title: draft }), {
+    ...updatedOriginal, title: draft, revision: 3,
+  });
+  const write = requests.at(-1);
+  assert.equal(write.url.pathname, '/issues/ISS-1');
+  assert.equal(write.headers.get('idempotency-key'), 'issues-rename-ISS-1-r2');
+  assert.equal(JSON.parse(write.body).expected_revision, 2);
+});
+
+await test('a rename conflict leaves the selection and its draft intact', async () => {
+  await listForm.agentSubmit({});
+  const form = await select(initial.id);
+  const before = await summary();
+  const action = form.getAttribute('action');
+  const draft = 'Stale browser draft';
+
+  const result = await form.agentSubmit({ title: draft });
+  assert.equal(result.isError, true);
+  assert.equal(result.fault.code, 'revision_conflict');
+  assert.deepEqual(await summary(), before);
+  assert.equal(location.searchParams.get('selected'), initial.id);
+  assert.strictEqual(renameForm(), form);
+  assert.deepEqual(form.__webbitFields, [['title', draft]]);
+  assert.equal(form.getAttribute('action'), action);
 });
