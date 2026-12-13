@@ -237,6 +237,38 @@ fn fixed_object_schema(properties : Array[(String, Json)]) -> Json {
 }
 
 ///|
+#derive(Eq, ToJson, FromJson)
+priv enum DescribeDetail {
+  Full
+  Call
+  Summary
+}
+
+///|
+priv struct DescribeArgs {
+  toolset : String?
+  tool_name : String?
+  detail : DescribeDetail
+}
+
+///|
+let describe_args : @schema.Schema[DescribeArgs] = @schema.object(b => {
+  let toolset = b.opt("toolset", @schema.string(), a => a.toolset)
+  let tool_name = b.opt("tool_name", @schema.string(), a => a.tool_name)
+  let detail = b.req_default(
+    "detail",
+    @schema.enum_str([("full", Full), ("call", Call), ("summary", Summary)]),
+    Full,
+    a => a.detail,
+  )
+  r => {
+    toolset: r.get(toolset),
+    tool_name: r.get(tool_name),
+    detail: r.get(detail),
+  }
+})
+
+///|
 fn progressive_meta_tool_descriptors() -> Array[Json] {
   let empty_obj_schema = Json::object(
     Map([
@@ -249,12 +281,7 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
   let list_toolsets = Json::object(
     Map([
       ("name", Json::string("webbit_list_toolsets")),
-      (
-        "description",
-        Json::string(
-          "List caller-visible MCP toolsets before describing or calling specific operations.",
-        ),
-      ),
+      ("description", Json::string("List visible toolsets.")),
       ("inputSchema", empty_obj_schema),
       (
         "outputSchema",
@@ -291,33 +318,10 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
       (
         "description",
         Json::string(
-          "Inspect input schemas, effects, replay key requirements and faults for visible MCP tools.",
+          "Use summary to shortlist, call for inputs, effects and replay, full to include outputs and faults.",
         ),
       ),
-      (
-        "inputSchema",
-        Json::object(
-          Map([
-            ("type", Json::string("object")),
-            (
-              "properties",
-              Json::object(
-                Map([
-                  (
-                    "toolset",
-                    Json::object(Map([("type", Json::string("string"))])),
-                  ),
-                  (
-                    "tool_name",
-                    Json::object(Map([("type", Json::string("string"))])),
-                  ),
-                ]),
-              ),
-            ),
-            ("additionalProperties", Json::boolean(false)),
-          ]),
-        ),
-      ),
+      ("inputSchema", describe_args.json_schema()),
       (
         "outputSchema",
         fixed_object_schema([
@@ -353,7 +357,7 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
       (
         "description",
         Json::string(
-          "Invoke by tool_name with JSON object arguments. Check replay in webbit_describe_op before writing. Some operations require idempotency_key.",
+          "Invoke a tool. Check replay before writing. Some tools require idempotency_key beside tool_name.",
         ),
       ),
       (
@@ -660,8 +664,9 @@ fn[Env] McpServer::handle_progressive_describe(
   principal : @core.Principal?,
   deps : @core.RuntimeDeps,
 ) -> Result[Json, @spec.Fault] {
+  // Preserve the meta-tools' first unknown key diagnostic before decoding fields.
   for k, _ in args {
-    if k != "toolset" && k != "tool_name" {
+    if !describe_args.has_scalar_property(k) {
       return Err(
         @spec.Fault::validation([
           {
@@ -673,36 +678,12 @@ fn[Env] McpServer::handle_progressive_describe(
       )
     }
   }
-  let toolset_filter : String? = match args.get("toolset") {
-    None => None
-    Some(String(s)) => Some(s)
-    Some(_) =>
-      return Err(
-        @spec.Fault::validation([
-          {
-            pointer: "/toolset",
-            code: "type.expected_string",
-            message: "expected string",
-          },
-        ]),
-      )
-  }
-  let tool_name_filter : String? = match args.get("tool_name") {
-    None => None
-    Some(String(s)) => Some(s)
-    Some(_) =>
-      return Err(
-        @spec.Fault::validation([
-          {
-            pointer: "/tool_name",
-            code: "type.expected_string",
-            message: "expected string",
-          },
-        ]),
-      )
+  let filters = match describe_args.decode(Json::object(args)) {
+    Ok(v) => v
+    Err(errors) => return Err(@spec.Fault::validation(errors))
   }
   let visible = self.app.discover(
-    toolset?=toolset_filter,
+    toolset?=filters.toolset,
     principal?,
     mcp_only=true,
   )
@@ -710,7 +691,7 @@ fn[Env] McpServer::handle_progressive_describe(
   for op in visible {
     guard op.mcp is Some(mcp) else { continue }
     let resolved = mcp.resolved_name(op.name)
-    if tool_name_filter is Some(target) && resolved != target {
+    if filters.tool_name is Some(target) && resolved != target {
       continue
     }
     let effect_str = match op.effect {
@@ -718,22 +699,28 @@ fn[Env] McpServer::handle_progressive_describe(
       Mutating => "mutating"
       Destructive => "destructive"
     }
-    let (output_schema, mode) = mcp_output_schema(op)
-    let descriptor = Map([
-      ("tool_name", Json::string(resolved)),
-      ("op_name", Json::string(op.name)),
-      ("toolset", Json::string(op.toolset)),
-      ("summary", Json::string(op.summary)),
-      ("effect", Json::string(effect_str)),
-      ("idempotent", Json::boolean(op.idempotent)),
-      ("input_schema", op.input_schema),
-      ("output_schema", output_schema),
-      ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
-      ("_meta", output_mode_meta(mode)),
-    ])
-    if op.replay_info(deps, principal, "arguments.idempotency_key")
-      is Some(info) {
-      descriptor["replay"] = info.to_json()
+    let descriptor = Map([("tool_name", Json::string(resolved))])
+    if filters.detail != Summary {
+      descriptor["op_name"] = Json::string(op.name)
+    }
+    descriptor["toolset"] = Json::string(op.toolset)
+    descriptor["summary"] = Json::string(op.summary)
+    descriptor["effect"] = Json::string(effect_str)
+    if filters.detail != Summary {
+      descriptor["idempotent"] = Json::boolean(op.idempotent)
+      descriptor["input_schema"] = op.input_schema
+      let (output_schema, mode) = mcp_output_schema(op)
+      if filters.detail == Full {
+        descriptor["output_schema"] = output_schema
+        descriptor["fault_catalog"] = Json::array(
+          op.fault_catalog.map(f => f.to_json()),
+        )
+      }
+      descriptor["_meta"] = output_mode_meta(mode)
+      if op.replay_info(deps, principal, "arguments.idempotency_key")
+        is Some(info) {
+        descriptor["replay"] = info.to_json()
+      }
     }
     ops_json.push(Json::object(descriptor))
   }

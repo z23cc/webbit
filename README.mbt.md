@@ -87,7 +87,7 @@ incrementing the issue revision twice. To do this, check the replay contract
 | --- | --- | --- |
 | HTTP | `x-webbit-replay` in `/openapi.json` | `Idempotency-Key` header |
 | Direct MCP | `_meta.webbit_replay` in `tools/list` | `params._meta.idempotencyKey` |
-| Progressive MCP | `replay` in `webbit_describe_op` | `idempotency_key` beside `tool_name` in `webbit_call_op` |
+| Progressive MCP | `replay` in the [call or full description](packages/webbit/README.mbt.md#progressive-mcp-discovery) | `idempotency_key` beside `tool_name` in `webbit_call_op` |
 
 When `available` is true, send a unique key with the original write. Retry
 with the same tenant, subject, operation, key and arguments. For example, on
@@ -189,6 +189,12 @@ moon build --target native
 _build/native/debug/build/z23cc/webbit_native/examples/issues/cmd/main/main.exe \
   --stdio --subject local-agent --scopes issues:read,issues:write
 ```
+
+With the default settings, `tools/list` returns all seven tools in one
+round trip. To try progressive discovery, append `--progressive-threshold 0`.
+Call `webbit_list_toolsets`, then pass `{"toolset":"issues","detail":"call"}`
+to `webbit_describe_op` to get the inputs and retry rules for just that group.
+For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progressive-mcp-discovery).
 
 ## Packages
 

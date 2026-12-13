@@ -405,7 +405,8 @@ you will use to write. Check `available` even when `required` is false.
   `Idempotency-Key` header.
 - Direct MCP publishes `_meta.webbit_replay` on the listed tool. Send the key
   in `params._meta.idempotencyKey`, outside the tool's business arguments.
-- Progressive MCP publishes `replay` on each write in `webbit_describe_op`.
+- Progressive MCP publishes `replay` on each write in the
+  [call and full descriptions](#progressive-mcp-discovery).
   Pass `idempotency_key` alongside `tool_name` in `webbit_call_op` arguments.
 - For `App::call`, supply `principal~`, `deps~` and
   `req=@wb.RequestMeta::new(replay_key=key)`. Typed TestHarness helpers
@@ -510,11 +511,49 @@ an explicit replacement. This works because a blank title cannot be saved.
 For optional fields or lists, preserve the original value until the user
 chooses how to change it.
 
+## Progressive MCP discovery
+
+Direct discovery returns the visible tools and their schemas in one
+`tools/list` response. For a large catalog, group related operations by
+`toolset` and set `exposure=Progressive(threshold=20)` on `McpConfig::new`.
+Here 20 is an example. Only callers with **more than** 20 visible MCP tools
+switch to the three discovery and invocation tools.
+
+Start with `webbit_list_toolsets` if you need the group names. Check
+`tools/list` for the `detail` options on `webbit_describe_op`. Omit `detail`
+on servers that do not advertise it. Pass one of these argument objects
+to `webbit_describe_op` via `tools/call`.
+
+| Goal | Arguments | Returned for each matching operation |
+| --- | --- | --- |
+| Shortlist a large group | `{"toolset":"issues","detail":"summary"}` | `tool_name`, `toolset`, `summary` and `effect` only |
+| Prepare a call | `{"tool_name":"issues_rename","detail":"call"}` | Full description except `output_schema` and `fault_catalog`. Includes inputs, output mode and write replay rules |
+| Inspect the full contract | `{"tool_name":"issues_rename"}` | All fields. Omission is equivalent to `"detail":"full"` |
+
+If you know the tool name, describe it directly. Both filters are exact
+and both must match when supplied together. With no filters you receive
+all visible operations. To avoid extra round trips for a small group, use
+`{"toolset":"issues","detail":"call"}` once for the whole group.
+
+Before invoking a shortlisted tool, fetch its `call` or `full` description.
+Check `input_schema` and the [replay rules](#discovering-how-to-retry) before
+writing. For example, if replay is available, the arguments to
+`webbit_call_op` for a new rename could be
+
+```json
+{
+  "tool_name": "issues_rename",
+  "arguments": {"id": "ISS-2", "title": "Review the release"},
+  "idempotency_key": "rename-42"
+}
+```
+
 ## MCP structured results
 
 For direct tools, read `outputSchema` and `_meta.webbit_output_mode` on the
-tool descriptor. In progressive mode, read each operation's `output_schema`
-and `_meta.webbit_output_mode` from `webbit_describe_op`. The generic
+tool descriptor. In progressive mode, `webbit_describe_op` returns
+`_meta.webbit_output_mode` in both `call` and `full` descriptions.
+Request `full` for the operation's `output_schema`. The generic
 `webbit_call_op` can return different object shapes for different operations.
 
 - `object` means the entire `structuredContent` is the business object.

@@ -3,7 +3,10 @@
 1. CLI hygiene:
    - --http --web-asset <missing> exits cleanly with rc=1 (no SIGABRT).
    - --stdio --web-asset <missing> ignores --web-asset and serves MCP cleanly.
-2. --stdio mode: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault -> EOF exit 0.
+2. --stdio mode:
+   - Direct: initialize -> tools/list (7 tools) -> issues_create -> replay -> validation fault.
+   - Progressive: discover the Issues call contract -> compare wire sizes -> rename -> replay.
+   - Both exit cleanly on EOF.
 3. --http --addr 127.0.0.1:0 --web-asset <web.js> mode (ephemeral port + derived loopback Origin):
    - /llms.txt privacy -> /openapi.json (no /ui/* or /assets/* pollution)
    - Anonymous GET / serves public sign-in shell ONLY (zero private issue titles leaked)
@@ -27,7 +30,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from html import escape
+from itertools import count
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_BIN = (
@@ -108,8 +113,9 @@ def create_mcp_replay_params(tools: list[dict], value: str) -> dict:
     return {section: {key: value}}
 
 
-def verify_stdio(bin_path: str) -> None:
+def verify_stdio(bin_path: str, *, progressive: bool = False) -> None:
     # Passing --web-asset pointing to a nonexistent file in --stdio mode MUST be ignored cleanly.
+    exposure_args = ["--progressive-threshold", "0"] if progressive else []
     proc = subprocess.Popen(
         [
             bin_path,
@@ -122,23 +128,27 @@ def verify_stdio(bin_path: str) -> None:
             "acme",
             "--scopes",
             "issues:read,issues:write",
+            *exposure_args,
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
     )
     stdin, stdout = proc.stdin, proc.stdout
     assert stdin is not None and stdout is not None and proc.stderr is not None
 
-    def rpc(obj: dict) -> dict | None:
-        stdin.write(json.dumps(obj) + "\n")
+    def exchange(obj: dict) -> bytes:
+        stdin.write(json.dumps(obj).encode("utf-8") + b"\n")
         stdin.flush()
         if "id" in obj:
             line = stdout.readline()
             assert line, "unexpected EOF on STDIO stdout"
-            return json.loads(line)
-        return None
+            return line
+        return b""
+
+    def rpc(obj: dict) -> dict | None:
+        line = exchange(obj)
+        return json.loads(line) if line else None
 
     r1 = rpc(
         {
@@ -159,6 +169,23 @@ def verify_stdio(bin_path: str) -> None:
     r2 = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert r2 is not None
     tools = r2["result"]["tools"]
+    if progressive:
+        verify_stdio_progressive(tools, exchange)
+    else:
+        verify_stdio_direct(tools, rpc)
+
+    stdin.close()
+    trailing_out = stdout.read()
+    stderr_data = proc.stderr.read()
+    rc = proc.wait(timeout=5)
+    assert rc == 0, f"STDIO subprocess exited {rc}, stderr={stderr_data!r}"
+    assert trailing_out == b"", f"unexpected trailing stdout: {trailing_out!r}"
+    assert stderr_data == b"", f"unexpected stderr in clean STDIO run: {stderr_data!r}"
+    mode = "progressive" if progressive else "direct"
+    print(f"STDIO subprocess OK ({mode}): tools={len(tools)}")
+
+
+def verify_stdio_direct(tools: list[dict], rpc: Callable[[dict], dict | None]) -> None:
     tool_names = {t["name"] for t in tools}
     expected_tools = {
         "system_ping",
@@ -195,14 +222,60 @@ def verify_stdio(bin_path: str) -> None:
     assert r5["result"]["isError"] is True
     assert r5["result"]["_meta"]["webbit_fault"]["code"] == "input.invalid"
 
-    stdin.close()
-    trailing_out = stdout.read()
-    stderr_text = proc.stderr.read()
-    rc = proc.wait(timeout=5)
-    assert rc == 0, f"STDIO subprocess exited {rc}, stderr={stderr_text!r}"
-    assert trailing_out == "", f"unexpected trailing stdout: {trailing_out!r}"
-    assert stderr_text == "", f"unexpected stderr in clean STDIO run: {stderr_text!r}"
-    print(f"STDIO subprocess OK: {c1['id']}, tools={len(tool_names)}")
+
+def verify_stdio_progressive(tools: list[dict], exchange: Callable[[dict], bytes]) -> None:
+    tool_by_name = {tool["name"]: tool for tool in tools}
+    assert tool_by_name.keys() == {"webbit_list_toolsets", "webbit_describe_op", "webbit_call_op"}
+    schema = tool_by_name["webbit_describe_op"]["inputSchema"]
+    detail = schema["properties"]["detail"]
+    assert detail["type"] == "string" and detail["default"] == "full", detail
+    assert set(detail["enum"]) == {"full", "call", "summary"}, detail
+    assert "detail" not in schema.get("required", []), schema
+
+    ids = count(3)
+
+    def call(name: str, arguments: dict) -> tuple[dict, int]:
+        request = {
+            "jsonrpc": "2.0",
+            "id": next(ids),
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        line = exchange(request)
+        result = json.loads(line)["result"]
+        assert result["isError"] is False, result
+        return result["structuredContent"], len(line.rstrip(b"\r\n"))
+
+    toolsets, _ = call("webbit_list_toolsets", {})
+    assert "issues" in toolsets["toolsets"], toolsets
+    scope = {"toolset": "issues"}
+    default, default_bytes = call("webbit_describe_op", scope)
+    full, _ = call("webbit_describe_op", {**scope, "detail": "full"})
+    call_description, call_bytes = call("webbit_describe_op", {**scope, "detail": "call"})
+    assert default == full
+    assert [op["tool_name"] for op in call_description["operations"]] == [
+        op["tool_name"] for op in full["operations"]
+    ]
+    assert call_bytes * 4 <= default_bytes * 3, (
+        f"expected at least 25% smaller describe response, got {call_bytes}/{default_bytes} bytes"
+    )
+
+    rename = next(op for op in call_description["operations"] if op["tool_name"] == "issues_rename")
+    assert set(rename["input_schema"]["required"]) == {"id", "title"}, rename
+    replay = rename["replay"]
+    assert replay["available"] is True and replay["key"] == "arguments.idempotency_key", replay
+    _, key = replay["key"].split(".", 1)
+
+    edit = {"id": "ISS-2", "title": "Renamed through progressive STDIO"}
+    args = {"tool_name": rename["tool_name"], "arguments": edit, key: "subproc-progressive-rename"}
+    first, _ = call("webbit_call_op", args)
+    retried, _ = call("webbit_call_op", args)
+    assert first == retried, (first, retried)
+    assert (first["id"], first["title"], first["revision"]) == (edit["id"], edit["title"], 2), first
+    issues, _ = call("webbit_call_op", {"tool_name": "issues_list", "arguments": {}})
+    persisted = next(issue for issue in issues["items"] if issue["id"] == edit["id"])
+    assert persisted == first, (persisted, first)
+    print(f"STDIO progressive describe (issues): {call_bytes}/{default_bytes} UTF-8 bytes")
 
 
 def verify_workbench_rename(base: str, cookie_header: str) -> None:
@@ -603,6 +676,7 @@ def main() -> None:
         sys.exit(1)
     verify_cli_errors(bin_path)
     verify_stdio(bin_path)
+    verify_stdio(bin_path, progressive=True)
     verify_http(bin_path, web_js_path)
     verify_http_ipv6_noncanonical(bin_path)
 
