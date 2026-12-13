@@ -230,7 +230,7 @@ pub fn[Env] render_openapi_json(
     op_obj["tags"] = Json::array([Json::string(op.toolset)])
     op_obj["x-webbit-idempotent"] = Json::boolean(op.idempotent)
     if op.replay_info(deps, principal, "Idempotency-Key") is Some(info) {
-      op_obj["x-webbit-replay"] = info.to_json()
+      op_obj["x-webbit-replay"] = info.to_json(include_guidance=!info.available)
       if info.available {
         parameters.push(
           Json::object(

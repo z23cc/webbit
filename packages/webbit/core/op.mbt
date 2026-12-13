@@ -477,7 +477,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       Optional => req.replay_key
       Required => {
         let key = req.replay_key.unwrap_or("").trim()
-        guard !key.is_empty() else {
+        guard key.iter().any(c => !c.is_whitespace()) else {
           return trace_fail(
             None,
             @spec.Fault::validation(

@@ -187,7 +187,7 @@ fn output_mode_meta(
 ) -> Json {
   let fields = Map([("webbit_output_mode", Json::string(mode.label()))])
   if replay is Some(info) {
-    fields["webbit_replay"] = info.to_json()
+    fields["webbit_replay"] = info.to_json(include_guidance=false)
   }
   Json::object(fields)
 }

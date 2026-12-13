@@ -182,7 +182,7 @@ pub struct ReplayInfo {
   guidance : String
   // private fields
 }
-pub fn ReplayInfo::to_json(Self) -> @json.Json
+pub fn ReplayInfo::to_json(Self, include_guidance? : Bool) -> @json.Json
 
 #derive(@debug.Debug)
 pub struct ReplayLease {

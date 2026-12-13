@@ -67,19 +67,24 @@ pub fn OpMeta::replay_info(
     } else {
       "no TTL expiry"
     }
-    "\{mode} replay key at \{key}. Set a unique nonblank string before the first write. Reuse the same identity, key and arguments while retained in the same store (\{retention}). Stop on idempotency.outcome_unknown."
+    "\{mode} replay key at \{key}. Set a unique nonblank string on first use. Keep the same authenticated identity, key and arguments while retained in the same store (\{retention}). Stop on idempotency.outcome_unknown."
   }
   Some({ required, available, guidance, key, ttl_ms, })
 }
 
 ///|
-/// Machine-readable counterpart of the instructions. TTL starts at settlement
-/// and makes no durability promise across a restart or a change of store.
-pub fn ReplayInfo::to_json(self : ReplayInfo) -> Json {
+/// Machine-readable instructions. Omit duplicate text when the transport
+/// already exposes guidance in a human-readable description.
+pub fn ReplayInfo::to_json(
+  self : ReplayInfo,
+  include_guidance~ : Bool = true,
+) -> Json {
   let fields : Map[String, Json] = Map([])
   fields["required"] = Json::boolean(self.required)
   fields["available"] = Json::boolean(self.available)
-  fields["guidance"] = Json::string(self.guidance)
+  if include_guidance {
+    fields["guidance"] = Json::string(self.guidance)
+  }
   if self.available {
     fields["key"] = Json::string(self.key)
     fields["scope"] = Json::array(

@@ -50,7 +50,13 @@ async test "M22 typed calls require a nonblank replay key only when declared" {
     idempotency=@wb.MemoryIdempotencyStore::new(now_ms=@async.now),
   )
   for
-    req in [@wb.RequestMeta::default(), @wb.RequestMeta::new(replay_key=" \t ")] {
+    req in [
+      @wb.RequestMeta::default(),
+      @wb.RequestMeta::new(replay_key=" \t "),
+      @wb.RequestMeta::new(replay_key="\u{3000}"),
+      @wb.RequestMeta::new(replay_key="\u{00A0}"),
+      @wb.RequestMeta::new(replay_key=" \t\u{3000}\u{00A0}\n"),
+    ] {
     let result = app.call(required, (), 1, principal~, deps~, req~)
     guard result is Err(fault) else { fail("expected replay key rejection") }
     assert_eq(
@@ -59,6 +65,16 @@ async test "M22 typed calls require a nonblank replay key only when declared" {
     )
     assert_eq(writes.val, 0)
   }
+
+  let req = @wb.RequestMeta::new(replay_key="写入")
+  for _ in 0..<2 {
+    let result = app.call(required, (), 1, principal~, deps~, req~)
+    guard result is Ok(output) else {
+      fail("expected a successful Unicode key call")
+    }
+    assert_eq(output, 7)
+  }
+  assert_eq(writes.val, 1)
 
   let optional = m22_replay_spec(idempotent=true)
   let (app, writes) = m22_replay_app(optional)
