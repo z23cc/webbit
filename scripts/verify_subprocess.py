@@ -97,6 +97,17 @@ def verify_cli_errors(bin_path: str) -> None:
     assert "PanicError" not in res.stderr, res.stderr
 
 
+def create_mcp_replay_params(tools: list[dict], value: str) -> dict:
+    create = next(tool for tool in tools if tool["name"] == "issues_create")
+    replay = create["_meta"]["webbit_replay"]
+    assert replay["required"] is False and replay["available"] is True, replay
+    path = replay["key"]
+    assert path == "params._meta.idempotencyKey", replay
+    assert path in create["description"], create
+    _, section, key = path.split(".")
+    return {section: {key: value}}
+
+
 def verify_stdio(bin_path: str) -> None:
     # Passing --web-asset pointing to a nonexistent file in --stdio mode MUST be ignored cleanly.
     proc = subprocess.Popen(
@@ -117,13 +128,14 @@ def verify_stdio(bin_path: str) -> None:
         stderr=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    stdin, stdout = proc.stdin, proc.stdout
+    assert stdin is not None and stdout is not None and proc.stderr is not None
 
     def rpc(obj: dict) -> dict | None:
-        proc.stdin.write(json.dumps(obj) + "\n")
-        proc.stdin.flush()
+        stdin.write(json.dumps(obj) + "\n")
+        stdin.flush()
         if "id" in obj:
-            line = proc.stdout.readline()
+            line = stdout.readline()
             assert line, "unexpected EOF on STDIO stdout"
             return json.loads(line)
         return None
@@ -146,7 +158,8 @@ def verify_stdio(bin_path: str) -> None:
 
     r2 = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert r2 is not None
-    tool_names = {t["name"] for t in r2["result"]["tools"]}
+    tools = r2["result"]["tools"]
+    tool_names = {t["name"] for t in tools}
     expected_tools = {
         "system_ping",
         "issues_list",
@@ -161,7 +174,7 @@ def verify_stdio(bin_path: str) -> None:
     create_params = {
         "name": "issues_create",
         "arguments": {"title": "Subprocess issue", "tags": ["ci"]},
-        "_meta": {"idempotencyKey": "subproc-ci-1"},
+        **create_mcp_replay_params(tools, "subproc-ci-1"),
     }
     r3 = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": create_params})
     r4 = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": create_params})
@@ -182,8 +195,8 @@ def verify_stdio(bin_path: str) -> None:
     assert r5["result"]["isError"] is True
     assert r5["result"]["_meta"]["webbit_fault"]["code"] == "input.invalid"
 
-    proc.stdin.close()
-    trailing_out = proc.stdout.read()
+    stdin.close()
+    trailing_out = stdout.read()
     stderr_text = proc.stderr.read()
     rc = proc.wait(timeout=5)
     assert rc == 0, f"STDIO subprocess exited {rc}, stderr={stderr_text!r}"
@@ -421,13 +434,48 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
             assert "Zero-JS Workbench Issue" in updated_html
 
         # 9. JSON REST POST /issues + Streamable HTTP POST /mcp idempotency replay
+        auth = {"Authorization": "Bearer editor-tok"}
+        req_openapi = urllib.request.Request(f"{base}/openapi.json", headers=auth)
+        with urllib.request.urlopen(req_openapi, timeout=5) as resp:
+            assert resp.status == 200
+            create_op = json.load(resp)["paths"]["/issues"]["post"]
+        assert create_op["operationId"] == "issues_create", create_op
+        replay = create_op["x-webbit-replay"]
+        assert replay["required"] is False and replay["available"] is True, replay
+        header = replay["key"]
+        assert header == "Idempotency-Key", replay
+        assert any(
+            p["in"] == "header" and p["name"] == header and p["required"] is False
+            for p in create_op["parameters"]
+        ), create_op
+
+        def mcp_result(verb: str, rpc_id: str, params: dict) -> dict:
+            req = urllib.request.Request(
+                f"{base}/mcp",
+                data=json.dumps(
+                    {"jsonrpc": "2.0", "id": rpc_id, "method": verb, "params": params}
+                ).encode("utf-8"),
+                headers={
+                    **auth,
+                    "Content-Type": "application/json",
+                    "MCP-Protocol-Version": "2025-11-25",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                assert resp.status == 200
+                return json.load(resp)["result"]
+
+        replay_key = "subproc-http-ci-1"
+        tools = mcp_result("tools/list", "http-tools", {})["tools"]
+        arguments = {"title": "CI HTTP issue", "tags": ["http"]}
         req_create = urllib.request.Request(
             f"{base}/issues",
-            data=json.dumps({"title": "CI HTTP issue", "tags": ["http"]}).encode("utf-8"),
+            data=json.dumps(arguments).encode("utf-8"),
             headers={
+                **auth,
                 "Content-Type": "application/json",
-                "Authorization": "Bearer editor-tok",
-                "Idempotency-Key": "subproc-http-ci-1",
+                header: replay_key,
             },
             method="POST",
         )
@@ -436,33 +484,17 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
             created_http = json.loads(resp.read().decode("utf-8"))
             assert created_http["id"] == "ISS-4"
 
-        mcp_body = json.dumps(
+        mcp_res = mcp_result(
+            "tools/call",
+            "http-replay",
             {
-                "jsonrpc": "2.0",
-                "id": "http-replay",
-                "method": "tools/call",
-                "params": {
-                    "name": "issues_create",
-                    "arguments": {"title": "CI HTTP issue", "tags": ["http"]},
-                    "_meta": {"idempotencyKey": "subproc-http-ci-1"},
-                },
-            }
-        ).encode("utf-8")
-        req_mcp = urllib.request.Request(
-            f"{base}/mcp",
-            data=mcp_body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer editor-tok",
-                "MCP-Protocol-Version": "2025-11-25",
+                "name": "issues_create",
+                "arguments": arguments,
+                **create_mcp_replay_params(tools, replay_key),
             },
-            method="POST",
         )
-        with urllib.request.urlopen(req_mcp, timeout=5) as resp:
-            assert resp.status == 200
-            mcp_res = json.loads(resp.read().decode("utf-8"))["result"]
-            assert mcp_res["isError"] is False
-            assert mcp_res["structuredContent"] == created_http
+        assert mcp_res["isError"] is False
+        assert mcp_res["structuredContent"] == created_http
 
         req_evil = urllib.request.Request(
             f"{base}/mcp",

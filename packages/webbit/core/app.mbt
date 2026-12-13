@@ -557,11 +557,12 @@ pub async fn[Env, I, O, E] App::call(
   req~ : RequestMeta = RequestMeta::default(),
 ) -> Result[O, @spec.Fault] {
   if self.ops_by_name.get(spec.name) is Some(registered) {
-    if registered.meta.input_schema != spec.input.json_schema() ||
+    if registered.meta.replay != spec.replay ||
+      registered.meta.input_schema != spec.input.json_schema() ||
       registered.meta.output_schema != spec.output.json_schema() {
       return Err(
         @spec.Fault::internal(
-          "spec '\{spec.name}' does not match registered operation schema",
+          "spec '\{spec.name}' does not match the registered schema or replay policy",
           code="internal.spec_mismatch",
         ),
       )

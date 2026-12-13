@@ -315,6 +315,15 @@ pub fn[Env] Router::verify(
     mount_discovery=self.config.mount_discovery,
     strict~,
   )
+  let has_identity = self.authenticator is Some(_)
+  issues.append(
+    self.app.verify_replay(
+      self.config.deps,
+      http=true,
+      mcp=self.local_mcp,
+      has_identity~,
+    ),
+  )
   if self.config.mcp_mount is Some(mount) {
     if !self.local_mcp {
       for issue in mount.app.verify_mcp(strict~) {
@@ -330,8 +339,14 @@ pub fn[Env] Router::verify(
     for issue in (mount.verify_config)() {
       issues.push(issue)
     }
-    if self.mcp_deps(mount) is Err(issue) {
-      issues.push(issue)
+    match self.mcp_deps(mount) {
+      Err(issue) => issues.push(issue)
+      Ok(deps) =>
+        if !self.local_mcp {
+          issues.append(
+            mount.app.verify_replay(deps, http=false, mcp=true, has_identity~),
+          )
+        }
     }
   }
   if self.config.mount_discovery {
@@ -339,6 +354,7 @@ pub fn[Env] Router::verify(
       issue in verify_discovery_budget(
         self.app,
         self.config.discovery,
+        deps=self.config.deps,
         mcp_mounted=self.config.mcp_mount is Some(_),
         include_mcp_names=self.local_mcp,
       ) {
@@ -744,6 +760,7 @@ async fn[Env] Router::dispatch(
     let body = render_llms_txt(
       self.app,
       self.config.discovery,
+      deps=self.config.deps,
       principal?,
       mcp_mounted=self.config.mcp_mount is Some(_),
       include_mcp_names=self.local_mcp,
@@ -770,7 +787,12 @@ async fn[Env] Router::dispatch(
     if req.verb != Get && req.verb != Head {
       return method_not_allowed([Get, Head, Options])
     }
-    let doc = render_openapi_json(self.app, self.config.discovery, principal?)
+    let doc = render_openapi_json(
+      self.app,
+      self.config.discovery,
+      principal?,
+      deps=self.config.deps,
+    )
     let headers = discovery_cache_headers(principal)
     return HttpResponse::json(200, doc, headers~)
   }

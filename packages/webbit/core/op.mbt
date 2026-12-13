@@ -27,6 +27,7 @@ pub struct OpMeta {
   access : @spec.Access
   effect : @spec.Effect
   idempotent : Bool
+  replay : @spec.ReplayPolicy
   input_schema : Json
   output_schema : Json
   http : @spec.HttpBind?
@@ -147,6 +148,8 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   run : async (C, I) -> O raise E,
 ) -> Op[Env] {
   let access = copy_access(policy.access)
+  let invalid_replay = spec.replay == Required &&
+    (spec.effect == ReadOnly || access is Public)
   let fault_catalog = spec.error_samples.map(e => {
     @spec.IntoFault::fault(e).copy()
   })
@@ -158,6 +161,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       access: copy_access(access),
       effect: spec.effect,
       idempotent: spec.idempotent,
+      replay: spec.replay,
       input_schema: spec.input.json_schema(),
       output_schema: spec.output.json_schema(),
       http: spec.http,
@@ -175,6 +179,11 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     let issues : Array[VerifyIssue] = []
     let push_issue = fn(code : String, message : String) {
       issues.push({ op_name: spec.name, code, message, })
+    }
+    if invalid_replay {
+      push_issue(
+        "verify.invalid_replay_policy", "required replay needs a write operation and an authenticated policy",
+      )
     }
     for
       (direction, errors) in [
@@ -444,6 +453,16 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     if check_access(access, principal_opt, spec.name) is Some(fault) {
       return trace_fail(None, fault)
     }
+    if invalid_replay {
+      return trace_fail(
+        None,
+        @spec.Fault::internal(
+          "invalid replay policy for '\{spec.name}'",
+          code="internal.invalid_replay_policy",
+          hint="The operation must be an authenticated write. Contact the service operator.",
+        ),
+      )
+    }
 
     let cap = (policy.grant_fn)(env, principal_opt) catch {
       e => return trace_fail(None, @spec.IntoFault::fault(e))
@@ -452,6 +471,25 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     let req = match load_req() {
       Err(fault) => return trace_fail(None, fault)
       Ok(meta) => meta
+    }
+    let replay_key = match spec.replay {
+      // Existing in-process keys are opaque. Trimming them could miss a saved result.
+      Optional => req.replay_key
+      Required => {
+        let key = req.replay_key.unwrap_or("").trim()
+        guard !key.is_empty() else {
+          return trace_fail(
+            None,
+            @spec.Fault::validation(
+              [],
+              code="idempotency.key_required",
+              message="this write requires a non-empty idempotency key",
+              hint="Choose one key before submitting this write. Reuse it with unchanged arguments for retries.",
+            ),
+          )
+        }
+        Some(key.to_owned())
+      }
     }
 
     let raw_json = match load_input() {
@@ -485,7 +523,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       trace_result(Some(redacted_in), replayed, result, None)
     }
     let active_lease : (ReplayLease, String, &IdempotencyStore)? = match
-      (spec.effect, req.replay_key) {
+      (spec.effect, replay_key) {
       (ReadOnly, _) | (_, None) => None
       (_, Some(key)) => {
         guard principal_opt is Some(p) else {
@@ -503,7 +541,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             @spec.Fault::internal(
               "replay_key supplied but no IdempotencyStore is configured",
               code="idempotency.store_not_configured",
-              hint="Configure RuntimeDeps with an IdempotencyStore before accepting replay keys.",
+              hint="Replay is unavailable on this host. Stop and contact the service operator. Do not remove the key to retry.",
             ),
           )
         }
@@ -539,7 +577,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
                 code="idempotency.digest_mismatch",
                 message="replay key reused with different arguments",
                 retryable=false,
-                hint="Generate a fresh idempotency key for different arguments.",
+                hint="For a retry, restore the original arguments and keep the key. Use a fresh key only for a separate write.",
               ),
             )
           InFlight =>

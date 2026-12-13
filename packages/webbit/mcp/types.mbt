@@ -156,8 +156,25 @@ pub fn[Env] McpServer::new(
 }
 
 ///|
-/// Verify MCP server configuration invariants alongside `App::verify`.
+/// Verify standalone configuration and replay dependencies alongside `App::verify`.
 pub fn[Env] McpServer::verify(
+  self : McpServer[Env],
+) -> Array[@core.VerifyIssue] {
+  let issues = self.verify_config()
+  issues.append(
+    self.app.verify_replay(
+      self.config.deps,
+      http=false,
+      mcp=true,
+      has_identity=true,
+    ),
+  )
+  issues
+}
+
+///|
+/// HTTP mounts resolve their own effective dependencies in Router::verify.
+fn[Env] McpServer::verify_config(
   self : McpServer[Env],
 ) -> Array[@core.VerifyIssue] {
   let issues : Array[@core.VerifyIssue] = []

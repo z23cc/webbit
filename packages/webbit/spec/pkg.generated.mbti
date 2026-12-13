@@ -108,6 +108,7 @@ pub struct OpSpec[I, O, E] {
   summary : String
   effect : Effect
   idempotent : Bool
+  replay : ReplayPolicy
   input : @schema.Schema[I]
   output : @schema.Schema[O]
   http : HttpBind?
@@ -117,7 +118,13 @@ pub struct OpSpec[I, O, E] {
   output_samples : Array[O]
   error_samples : Array[E]
 }
-pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, replay? : ReplayPolicy, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReplayPolicy {
+  Optional
+  Required
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum RouteOverlap {

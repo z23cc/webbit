@@ -68,11 +68,11 @@ pub fn raw_trusted(String) -> @html.Html
 
 pub fn render_document(title~ : String, @html.Html, head_extra? : Array[@html.Html], lang? : String) -> @html.Html
 
-pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool, include_mcp_names? : Bool) -> String
+pub fn[Env] render_llms_txt(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, deps? : @core.RuntimeDeps, mcp_mounted? : Bool, include_mcp_names? : Bool) -> String
 
 pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], draft? : Bool, fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[@html.Html, @spec.Fault]
 
-pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal) -> @json.Json
+pub fn[Env] render_openapi_json(@core.App[Env], @http.DiscoveryConfig, principal? : @core.Principal, deps? : @core.RuntimeDeps) -> @json.Json
 
 pub fn sse_heartbeat() -> Bytes
 
@@ -178,6 +178,8 @@ pub using @schema {type ReaderError}
 pub using @core {type ReplayLease}
 
 pub using @core {type ReplayOutcome}
+
+pub using @spec {type ReplayPolicy}
 
 pub using @core {type ReplayScope}
 

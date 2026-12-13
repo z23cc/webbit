@@ -22,6 +22,7 @@ pub using @schema {
 pub using @spec {
   type Access,
   type Effect,
+  type ReplayPolicy,
   type HttpMethod,
   type HttpBind,
   type McpBind,

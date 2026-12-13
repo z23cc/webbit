@@ -181,12 +181,23 @@ fn mcp_output_schema(op : @core.OpMeta) -> (Json, @core.McpOutputMode) {
 }
 
 ///|
-fn output_mode_meta(mode : @core.McpOutputMode) -> Json {
-  Json::object(Map([("webbit_output_mode", Json::string(mode.label()))]))
+fn output_mode_meta(
+  mode : @core.McpOutputMode,
+  replay? : @core.ReplayInfo,
+) -> Json {
+  let fields = Map([("webbit_output_mode", Json::string(mode.label()))])
+  if replay is Some(info) {
+    fields["webbit_replay"] = info.to_json()
+  }
+  Json::object(fields)
 }
 
 ///|
-fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
+fn tool_descriptor_json(
+  op : @core.OpMeta,
+  deps : @core.RuntimeDeps,
+  principal : @core.Principal?,
+) -> Json? {
   guard op.mcp is Some(mcp) else { return None }
   let tool_name = mcp.resolved_name(op.name)
   let ann : Map[String, Json] = Map([])
@@ -199,11 +210,17 @@ fn tool_descriptor_json(op : @core.OpMeta) -> Json? {
   let (output_schema, mode) = mcp_output_schema(op)
   let obj : Map[String, Json] = Map([])
   obj["name"] = Json::string(tool_name)
-  obj["description"] = Json::string(op.summary)
+  let replay = op.replay_info(deps, principal, "params._meta.idempotencyKey")
+  obj["description"] = Json::string(
+    match replay {
+      Some(info) => "\{op.summary}\n\{info.guidance}"
+      None => op.summary
+    },
+  )
   obj["inputSchema"] = op.input_schema
   obj["outputSchema"] = output_schema
   obj["annotations"] = Json::object(ann)
-  obj["_meta"] = output_mode_meta(mode)
+  obj["_meta"] = output_mode_meta(mode, replay?)
   Some(Json::object(obj))
 }
 
@@ -274,7 +291,7 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
       (
         "description",
         Json::string(
-          "Inspect JSON input schemas, effect metadata, and fault catalogs for visible MCP tools.",
+          "Inspect input schemas, effects, replay key requirements and faults for visible MCP tools.",
         ),
       ),
       (
@@ -336,7 +353,7 @@ fn progressive_meta_tool_descriptors() -> Array[Json] {
       (
         "description",
         Json::string(
-          "Invoke an MCP-exposed operation by tool_name with JSON object arguments and optional idempotency_key.",
+          "Invoke by tool_name with JSON object arguments. Check replay in webbit_describe_op before writing. Some operations require idempotency_key.",
         ),
       ),
       (
@@ -597,6 +614,7 @@ fn[Env] McpServer::handle_tools_list(
   id : JsonRpcId,
   params : Json?,
   principal : @core.Principal?,
+  deps : @core.RuntimeDeps,
 ) -> McpDispatchOutcome {
   match params {
     None => ()
@@ -626,7 +644,7 @@ fn[Env] McpServer::handle_tools_list(
   } else {
     let out : Array[Json] = []
     for op in self.app.discover(principal?, mcp_only=true) {
-      if tool_descriptor_json(op) is Some(desc) {
+      if tool_descriptor_json(op, deps, principal) is Some(desc) {
         out.push(desc)
       }
     }
@@ -640,6 +658,7 @@ fn[Env] McpServer::handle_progressive_describe(
   self : McpServer[Env],
   args : Map[String, Json],
   principal : @core.Principal?,
+  deps : @core.RuntimeDeps,
 ) -> Result[Json, @spec.Fault] {
   for k, _ in args {
     if k != "toolset" && k != "tool_name" {
@@ -700,22 +719,23 @@ fn[Env] McpServer::handle_progressive_describe(
       Destructive => "destructive"
     }
     let (output_schema, mode) = mcp_output_schema(op)
-    ops_json.push(
-      Json::object(
-        Map([
-          ("tool_name", Json::string(resolved)),
-          ("op_name", Json::string(op.name)),
-          ("toolset", Json::string(op.toolset)),
-          ("summary", Json::string(op.summary)),
-          ("effect", Json::string(effect_str)),
-          ("idempotent", Json::boolean(op.idempotent)),
-          ("input_schema", op.input_schema),
-          ("output_schema", output_schema),
-          ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
-          ("_meta", output_mode_meta(mode)),
-        ]),
-      ),
-    )
+    let descriptor = Map([
+      ("tool_name", Json::string(resolved)),
+      ("op_name", Json::string(op.name)),
+      ("toolset", Json::string(op.toolset)),
+      ("summary", Json::string(op.summary)),
+      ("effect", Json::string(effect_str)),
+      ("idempotent", Json::boolean(op.idempotent)),
+      ("input_schema", op.input_schema),
+      ("output_schema", output_schema),
+      ("fault_catalog", Json::array(op.fault_catalog.map(f => f.to_json()))),
+      ("_meta", output_mode_meta(mode)),
+    ])
+    if op.replay_info(deps, principal, "arguments.idempotency_key")
+      is Some(info) {
+      descriptor["replay"] = info.to_json()
+    }
+    ops_json.push(Json::object(descriptor))
   }
   Ok(Json::object(Map([("operations", Json::array(ops_json))])))
 }
@@ -955,7 +975,7 @@ async fn[Env] McpServer::handle_tools_call(
       return Response(jsonrpc_ok(id, tool_ok_result(payload, Object)))
     }
     if tool_name == "webbit_describe_op" {
-      return match self.handle_progressive_describe(args_map, principal) {
+      return match self.handle_progressive_describe(args_map, principal, deps) {
         Ok(payload) => {
           emit_meta_trace(deps, tool_name, principal, true)
           Response(jsonrpc_ok(id, tool_ok_result(payload, Object)))
@@ -1275,7 +1295,7 @@ async fn[Env] McpServer::dispatch_request(
   match rpc_method {
     "initialize" => self.handle_initialize(id, params)
     "ping" => Response(jsonrpc_ok(id, Json::object(Map([]))))
-    "tools/list" => self.handle_tools_list(id, params, principal)
+    "tools/list" => self.handle_tools_list(id, params, principal, deps)
     "tools/call" =>
       self.handle_tools_call(
         id, env, principal, params, header_replay_key, deps,

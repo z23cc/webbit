@@ -20,6 +20,14 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 5. Keep handlers narrow: `async (C, I) -> O raise E`. Register with `@wb.bind(spec, policy, handler)`.
 6. Always assert `app.verify(strict=true) == []` (or `router.verify(strict=true) == []` for HTTP apps, which also checks `RawRoute` collisions and `/llms.txt` budget) in tests.
 
+For a deduction that must be protected against duplicate submissions, use
+`effect=Mutating, idempotent=false, replay=Required`. The `idempotent`
+hint describes repeated execution without a key. Replay defaults to
+`Optional`, so unkeyed writes execute independently. Required replay needs
+an authenticated policy, a host `IdempotencyStore` and an HTTP authenticator
+when served over HTTP. Check the actual Router or MCP server in addition
+to the TestHarness, which provides its own store.
+
 ## Verified MoonBit 1.0-rc2 Rules & Traps
 
 - **Package manifests**: Always use `moon.work`, `moon.mod`, and `moon.pkg` (never legacy `.json` manifests). Separate top-level blocks with `///|`.

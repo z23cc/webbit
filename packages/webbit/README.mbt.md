@@ -108,6 +108,51 @@ reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
 entry point. Keep the shared spec free of native and DOM dependencies.
 
+## Choosing a write contract
+
+For a stock deduction use `effect=Mutating, idempotent=false, replay=Required`
+in `OpSpec::new`. Two independent requests to deduct two units should deduct
+four. Retrying one keyed request should deduct only two.
+
+- `idempotent=true` describes what repeating the operation does **without**
+  replay protection. It supplies MCP's `idempotentHint`. It does not activate
+  a store or require a key.
+- `replay=Optional` is the default. Unkeyed writes run independently. Reads
+  ignore keys. Keyed writes always need an authenticated principal and a store.
+- `replay=Required` accepts only authenticated writes. Bind with
+  `Policy::require_scopes([...])` or `Policy::authenticated`. An authorized
+  call missing its key returns `422 idempotency.key_required` before the
+  handler runs. A public policy or read-only effect fails declaration checks.
+
+Wire `@wb.RuntimeDeps::new(idempotency=store)` into `RouterConfig` for HTTP
+and `McpConfig` for standalone MCP. Verify the real hosts. Required writes
+need a store on the serving host and an authenticator on the HTTP Router.
+`app.verify()` alone checks declarations. The TestHarness supplies its own
+store, so a passing harness test cannot establish production readiness.
+
+### Discovering how to retry
+
+Inspect the write contract **before the first request** with the same identity
+you will use to write. Check `available` even when `required` is false.
+
+- HTTP publishes `x-webbit-replay` on the OpenAPI operation. Use the
+  `Idempotency-Key` header.
+- Direct MCP publishes `_meta.webbit_replay` on the listed tool. Send the key
+  in `params._meta.idempotencyKey`, outside the tool's business arguments.
+- Progressive MCP publishes `replay` on each write in `webbit_describe_op`.
+  Pass `idempotency_key` alongside `tool_name` in `webbit_call_op` arguments.
+- For `App::call`, supply `principal~`, `deps~` and
+  `req=@wb.RequestMeta::new(replay_key=key)`. Typed TestHarness helpers
+  accept `replay_key=key` directly.
+
+Use a unique nonblank string without surrounding whitespace per intended
+write. HTTP and MCP trim keys. Existing optional in-process keys are used
+verbatim. When available, `key` names the wire location and `ttl_ms` is the
+configured retention after settlement (`null` means no TTL expiry). Replay
+depends on the same store retaining the result. The in-memory store loses
+its history on restart. If replay is unavailable or the result may have
+expired, reconcile an ambiguous write before attempting it again.
+
 ## Mounting HTTP and MCP
 
 Replace `mcp_handler=mcp.http_handler()` with
@@ -251,6 +296,9 @@ Keep the original key and arguments across transports. A retry with a
 different tenant, subject, operation or key identifies a separate write.
 Inspect the structured fault before deciding whether to retry.
 
+- `idempotency.digest_mismatch` (409) means the key already identifies
+  different arguments. Restore the original input for a retry. Use a new
+  key only for a distinct write.
 - `idempotency.store_unavailable` (503) means claim acquisition failed.
   This invocation did not enter the handler. Retry with the same key and
   unchanged input. If a claim survived the failure, the next call must

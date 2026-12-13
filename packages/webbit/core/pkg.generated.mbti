@@ -50,6 +50,7 @@ pub fn[Env] App::same_registry(Self[Env], Self[Env]) -> Bool
 pub fn[Env] App::verify(Self[Env], strict? : Bool, mount_discovery? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::verify_http(Self[Env], Array[RawRouteDecl], local_mcp~ : Bool, mount_discovery? : Bool, strict? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::verify_mcp(Self[Env], strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::verify_replay(Self[Env], RuntimeDeps, http~ : Bool, mcp~ : Bool, has_identity~ : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::visit_http_bindings(Self[Env], Int32, (String, @spec.HttpBind, @spec.Effect, @json.Json) -> Unit) -> Int32
 
 pub struct AuthInput {
@@ -136,6 +137,7 @@ pub struct OpMeta {
   access : @spec.Access
   effect : @spec.Effect
   idempotent : Bool
+  replay : @spec.ReplayPolicy
   input_schema : @json.Json
   output_schema : @json.Json
   http : @spec.HttpBind?
@@ -143,6 +145,7 @@ pub struct OpMeta {
   webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
 }
+pub fn OpMeta::replay_info(Self, RuntimeDeps, Principal?, String) -> ReplayInfo?
 
 pub struct Policy[Env, C] {
   access : @spec.Access
@@ -172,6 +175,14 @@ pub struct RawRouteDecl {
   access : @spec.Access
 }
 pub fn RawRouteDecl::new(@spec.HttpMethod, String, reason~ : String, access~ : @spec.Access) -> Self
+
+pub struct ReplayInfo {
+  required : Bool
+  available : Bool
+  guidance : String
+  // private fields
+}
+pub fn ReplayInfo::to_json(Self) -> @json.Json
 
 #derive(@debug.Debug)
 pub struct ReplayLease {

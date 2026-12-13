@@ -18,6 +18,15 @@ pub(all) enum Effect {
 }
 
 ///|
+/// Whether a write accepts unkeyed calls. Independent of the semantic
+/// idempotence of the operation itself. Reads ignore optional keys.
+#derive(Debug, Eq)
+pub(all) enum ReplayPolicy {
+  Optional
+  Required
+}
+
+///|
 /// Standard HTTP/1.1 request methods supported by `webbit` routing and discovery.
 #derive(Debug, Eq, Hash)
 pub(all) enum HttpMethod {
@@ -701,6 +710,7 @@ pub struct OpSpec[I, O, E] {
   summary : String
   effect : Effect
   idempotent : Bool
+  replay : ReplayPolicy
   input : @schema.Schema[I]
   output : @schema.Schema[O]
   http : HttpBind?
@@ -714,12 +724,15 @@ pub struct OpSpec[I, O, E] {
 ///|
 /// Define a pure multi-target `OpSpec[I, O, E]` contract shared across HTTP,
 /// MCP, WebMCP, and typed `App::call` / `TestHarness` invocations.
+/// Set `idempotent` only when repeating the action is intrinsically safe.
+/// Use `replay=Required` for writes that must carry a replay key.
 pub fn[I, O, E] OpSpec::new(
   name~ : String,
   toolset~ : String = "default",
   summary~ : String,
   effect~ : Effect,
   idempotent~ : Bool = false,
+  replay~ : ReplayPolicy = Optional,
   input~ : @schema.Schema[I],
   output~ : @schema.Schema[O],
   http? : HttpBind,
@@ -735,6 +748,7 @@ pub fn[I, O, E] OpSpec::new(
     summary,
     effect,
     idempotent,
+    replay,
     input,
     output,
     http,

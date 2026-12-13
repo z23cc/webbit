@@ -37,6 +37,7 @@ pub fn[Env] render_llms_txt(
   app : @core.App[Env],
   config : DiscoveryConfig,
   principal? : @core.Principal,
+  deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
   mcp_mounted~ : Bool = false,
   include_mcp_names~ : Bool = true,
 ) -> String {
@@ -78,6 +79,16 @@ pub fn[Env] render_llms_txt(
       }
       let idem = if op.idempotent { ", idempotent" } else { "" }
       line = "\{line} (\{effect_label(op.effect)}\{idem}): \{op.summary}"
+      // The header works on both HTTP operations and mounted MCP requests.
+      if op.replay_info(deps, principal, "Idempotency-Key") is Some(info) {
+        let mode = if info.required { "required" } else { "optional" }
+        let how = if info.available {
+          "Idempotency-Key \{mode}, reuse with unchanged arguments"
+        } else {
+          info.guidance
+        }
+        line = "\{line} | \{how}"
+      }
       if op.fault_catalog.length() > 0 {
         let codes = op.fault_catalog.map(f => f.code).join(", ")
         line = "\{line} | faults: \{codes}"
@@ -175,6 +186,7 @@ pub fn[Env] render_openapi_json(
   app : @core.App[Env],
   config : DiscoveryConfig,
   principal? : @core.Principal,
+  deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
 ) -> Json {
   let doc : Map[String, Json] = Map([])
   doc["openapi"] = Json::string("3.1.0")
@@ -216,6 +228,31 @@ pub fn[Env] render_openapi_json(
     op_obj["operationId"] = Json::string(op.name)
     op_obj["summary"] = Json::string(op.summary)
     op_obj["tags"] = Json::array([Json::string(op.toolset)])
+    op_obj["x-webbit-idempotent"] = Json::boolean(op.idempotent)
+    if op.replay_info(deps, principal, "Idempotency-Key") is Some(info) {
+      op_obj["x-webbit-replay"] = info.to_json()
+      if info.available {
+        parameters.push(
+          Json::object(
+            Map([
+              ("name", Json::string("Idempotency-Key")),
+              ("in", Json::string("header")),
+              ("required", Json::boolean(info.required)),
+              ("description", Json::string(info.guidance)),
+              (
+                "schema",
+                Json::object(
+                  Map([
+                    ("type", Json::string("string")),
+                    ("minLength", Json::number(1.0)),
+                  ]),
+                ),
+              ),
+            ]),
+          ),
+        )
+      }
+    }
 
     match op.access {
       Public => op_obj["security"] = Json::array([])
@@ -307,10 +344,17 @@ pub fn[Env] render_openapi_json(
 pub fn[Env] verify_discovery_budget(
   app : @core.App[Env],
   config : DiscoveryConfig,
+  deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
   mcp_mounted~ : Bool = false,
   include_mcp_names~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
-  let txt = render_llms_txt(app, config, mcp_mounted~, include_mcp_names~)
+  let txt = render_llms_txt(
+    app,
+    config,
+    deps~,
+    mcp_mounted~,
+    include_mcp_names~,
+  )
   if txt.length() > config.llms_max_chars {
     [
       @core.VerifyIssue::new(

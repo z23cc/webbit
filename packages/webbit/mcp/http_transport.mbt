@@ -241,7 +241,7 @@ pub fn[Env] McpServer::http_mount(self : McpServer[Env]) -> @http.McpMount[Env] 
   @http.McpMount::new(
     self.app,
     deps=self.config.deps,
-    verify_config=() => self.verify(),
+    verify_config=() => self.verify_config(),
     handle=(env, deps, resolve_auth, req) => {
       self.handle_http(env, req, deps~, resolve_auth~)
     },
