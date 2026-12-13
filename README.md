@@ -36,6 +36,9 @@ moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
 
 # 4. Run full real-subprocess verification (--stdio + --http + SSR workbench + /assets/web.js)
 python3 scripts/verify_subprocess.py
+
+# 5. Exercise compiled JS with a simulated WebMCP host and out-of-order responses
+node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
 ```
 
 ## Verify candidate packages locally
@@ -59,9 +62,10 @@ See the [authoring guide](packages/webbit/README.mbt.md) and
 3. Open `http://127.0.0.1:8080/` and verify:
    - Anonymous visitors see only the public sign-in shell (zero private issues exposed).
    - Click **Sign in as Demo Editor (human-carol)** (`POST /ui/demo-login`, sets `HttpOnly; SameSite=Lax` cookie `sid=editor-cookie` and redirects `303` to `/`).
-   - Declarative forms `issues_list` (`toolautosubmit`) and `issues_rename` are discovered without duplicate `toolname` errors, and no raw cookie value appears in HTML.
+   - The initial page exposes `issues_list` with `toolautosubmit`. Filter by `closed`. Even a single result requires explicit selection. Click **Select ISS-2**. Exactly one `issues_rename` form appears with the selected ID, current title and revision. No raw cookie value appears in HTML.
    - `issues_create` renders `audit_token` as `type="password"` (never exposed to WebMCP, never echoed on `422` validation failure).
    - With JS disabled, submitting `Create Issue` returns `422 text/html` inline errors on short titles and `303 See Other` PRG on valid titles; invalid filter query `/?status=closed&limit=0` returns `422 text/html`.
-   - With JS enabled, `/assets/web.js` loads cleanly (`200 text/javascript`), dynamically reads the rename target `{id}` from the rendered form's `action`, registers `issues_ui_summary` when `document.modelContext` is present, and degrades cleanly otherwise.
+   - Rename ISS-2, refresh and check that both the filter and selection persist. The revision should advance once. Clearing the filter removes the selection.
+   - With a WebMCP client, run `issues_list` with `status=closed`. Inspect `issues_ui_summary` for `visible_ids`, `selected_id` and `selected_revision`. Run `issues_select` with `{"id":"ISS-2"}`, then submit `issues_rename` with a new title. Verify the summary and the visible row agree. A new search retires the old form immediately.
 
 See `AGENTS.md` for canonical authoring patterns and the required 3-target verification loop.

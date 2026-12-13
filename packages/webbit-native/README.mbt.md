@@ -9,9 +9,27 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end 
   - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, and immediate `notifications/cancelled` propagation.
 - **`z23cc/webbit_native/examples/issues/`**:
   - `issues_api_spec/`: multi-target shared contracts (7 operations, schemas, errors, WebMCP bindings).
+  - `workbench_ui/`: shared issue list, explicit selection and rename rendering for native and JS.
   - `server/` (`+native`): REST + Streamable HTTP MCP + SSE export stream + SSR/WebMCP workbench (`GET /`, `POST /ui/demo-login`, `POST /ui/issues/*`, optional `GET /assets/web.js`).
   - `cmd/main/` (`+native` executable): dual-mode `--http` / `--stdio` server CLI with post-bind canonical loopback/IPv6 origin derivation.
   - `cmd/web/` (`+js` executable): shared-contract browser WebMCP & progressive-enhancement bundle.
+
+## Selecting and renaming an issue
+
+Use `/?status=closed&selected=ISS-2` to open a specific result. Selection
+requires an ID on the authorized page. The same rule applies to the tab-local
+`issues_select` tool. A new `issues_list` query clears that selection.
+The browser tool `issues_ui_summary` reports visible IDs and the selected
+ID and revision. Human form submissions still work with JavaScript disabled.
+
+A rendered rename action includes the original revision and filters. The
+native POST and the browser PATCH share a replay key such as
+`issues-rename-ISS-2-r1` under the same principal. Within the in-memory
+replay window, retrying the original action with the same input returns
+the saved result. Changed input under that key conflicts. Refreshing after
+success shows the new revision and prepares the next edit. Revision here
+identifies an edit for replay. It provides no optimistic locking against
+other writers, and restarting this demo clears both issues and replay data.
 
 ## Startup checks
 

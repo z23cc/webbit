@@ -96,6 +96,8 @@ jobs:
         run: |
           moon check --deny-warn --target js
           moon test --target js
+          moon build --target js
+          node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
 
       - name: Check & test Wasm-GC target
         run: |

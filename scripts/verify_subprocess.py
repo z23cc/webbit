@@ -15,7 +15,8 @@
    - Zero-JS POST /ui/issues/create with extracted _csrf + real loopback Origin:
      422 HTML inline error + writeOnly no-echo, then 303 PRG + GET / reflects new issue
    - POST /issues JSON -> POST /mcp replay -> forbidden Origin 403
-   - POST /exports -> live SSE /exports/{id}/events.
+   - POST /exports -> live SSE /exports/{id}/events
+   - Select a closed issue explicitly -> native rename form and retries -> PATCH replay.
 """
 
 import json
@@ -26,6 +27,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from html import escape
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_BIN = (
@@ -190,6 +192,71 @@ def verify_stdio(bin_path: str) -> None:
     print(f"STDIO subprocess OK: {c1['id']}, tools={len(tool_names)}")
 
 
+def verify_workbench_rename(base: str, cookie_header: str) -> None:
+    cookie = {"Cookie": cookie_header}
+
+    def get_page(path: str) -> str:
+        req = urllib.request.Request(f"{base}{path}", headers=cookie)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            assert "text/html" in resp.headers.get("Content-Type", "")
+            return resp.read().decode("utf-8")
+
+    rename_tool = 'toolname="issues_rename"'
+    closed = get_page("/?status=closed")
+    assert "Closed ticket" in closed
+    assert rename_tool not in closed
+
+    selected_path = "/?status=closed&selected=ISS-2"
+    selected = get_page(selected_path)
+    assert selected.count(rename_tool) == 1
+    action = "/ui/issues/ISS-2/rename?revision=1&status=closed"
+    csrf = extract_form_csrf(selected, escape(action))
+
+    title = "Renamed closed ticket"
+    same_origin = {**cookie, "Origin": base, "Sec-Fetch-Site": "same-origin"}
+    req_rename = urllib.request.Request(
+        f"{base}{action}",
+        data=urllib.parse.urlencode({"_csrf": csrf, "title": title}).encode("utf-8"),
+        headers={**same_origin, "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    # Resubmit the original action so each retry uses the revision-1 replay key.
+    for attempt in range(1, 4):
+        try:
+            with NO_REDIRECT_OPENER.open(req_rename, timeout=5) as resp:
+                raise AssertionError(f"rename attempt {attempt}: expected HTTP 303, got {resp.status}")
+        except urllib.error.HTTPError as err:
+            with err:
+                assert err.code == 303, f"rename attempt {attempt}: expected HTTP 303, got {err.code}"
+                assert err.headers.get("Location") == selected_path
+
+    refreshed = get_page(selected_path)
+    next_action = escape("/ui/issues/ISS-2/rename?revision=2&status=closed")
+    assert f'action="{next_action}"' in refreshed
+    assert f'value="{title}"' in refreshed
+
+    other = get_page("/?selected=ISS-1")
+    assert 'action="/ui/issues/ISS-1/rename?revision=1"' in other
+    assert 'value="Initial issue"' in other
+
+    req_patch = urllib.request.Request(
+        f"{base}/issues/ISS-2",
+        data=json.dumps({"title": title}).encode("utf-8"),
+        headers={
+            **same_origin,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": "issues-rename-ISS-2-r1",
+        },
+        method="PATCH",
+    )
+    with urllib.request.urlopen(req_patch, timeout=5) as resp:
+        assert resp.status == 200
+        replay = json.load(resp)
+        assert (replay["id"], replay["title"], replay["revision"]) == ("ISS-2", title, 2)
+
+
 def verify_http(bin_path: str, web_js_path: str) -> None:
     cmd = [bin_path, "--http", "--addr", "127.0.0.1:0", "--web-asset", web_js_path]
     proc = subprocess.Popen(
@@ -263,7 +330,8 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
             assert resp.headers.get("Cache-Control") == "private, no-store"
             html = resp.read().decode("utf-8")
             assert 'toolname="issues_list"' in html and "toolautosubmit" in html
-            assert 'toolname="issues_rename"' in html
+            assert 'toolname="issues_rename"' not in html
+            assert 'href="/?selected=ISS-1"' in html
             assert 'type="password"' in html
             assert "editor-cookie" not in html, "raw session cookie must never appear in HTML"
             create_csrf = extract_form_csrf(html, "/ui/issues/create")
@@ -437,6 +505,8 @@ def verify_http(bin_path: str, web_js_path: str) -> None:
             assert "event: progress" in sse_wire
             assert exp_id in sse_wire
             assert ": keep-alive" in sse_wire
+
+        verify_workbench_rename(base, cookie_header)
 
         print(
             f"HTTP subprocess OK: {base}, ssr_workbench=ok, web_js=True, "

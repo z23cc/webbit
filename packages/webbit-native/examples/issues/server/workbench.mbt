@@ -27,15 +27,53 @@ fn verify_workbench_csrf(
 }
 
 ///|
-fn render_public_shell(has_web_asset : Bool) -> @wb.Html {
-  let head_extra : Array[@wb.Html] = []
+fn workbench_head(has_web_asset : Bool) -> Array[@wb.Html] {
+  let head = [
+    @wb.raw_trusted(
+      (
+        #|<style>
+        #|* { box-sizing:border-box }
+        #|body { margin:0; font:15px/1.5 system-ui,sans-serif; background:#f6f8fb; color:#16283f }
+        #|main { max-width:69rem; margin:auto; padding:clamp(1rem,4vw,3rem); display:grid; gap:1rem }
+        #|header { grid-column:1/-1 }
+        #|h1,h2,p,ul { margin:0 }
+        #|h1 { font-size:1.6rem; letter-spacing:-.04em }
+        #|h2 { font-size:1.1rem; margin-bottom:.8rem }
+        #|section { background:white; border:1px solid #d8e0eb; border-radius:12px; padding:1.2rem; min-width:0 }
+        #|#issue-results { min-width:0; overflow-wrap:anywhere }
+        #|#issue-results section + section { margin-top:1rem; border-top:3px solid #126857 }
+        #|ul { padding:0; list-style:none }
+        #|li { padding:.7rem 0; border-top:1px solid #e2e8ef }
+        #|li strong:first-child { display:block }
+        #|a { color:#1759ad }
+        #|[aria-current] { color:#126857 }
+        #|form { display:grid; gap:1rem }
+        #|label,legend { font-weight:600; text-transform:capitalize }
+        #|fieldset { margin:0; padding:0; border:0; min-width:0 }
+        #|input,select,button { display:block; width:100%; margin:.2rem 0; font:inherit; padding:.45rem .6rem; border:1px solid #adbacc; border-radius:6px }
+        #|button { background:#1c446e; color:white; border:none; cursor:pointer; font-weight:600 }
+        #|#issue-results button { background:#126857 }
+        #|small,header p { color:#53667e }
+        #|[role=alert] { color:#aa2d21 }
+        #|pre { white-space:pre-wrap }
+        #|@media (min-width:52rem) { main { grid-template-columns:19rem minmax(0,1fr); align-items:start } #issue-results { grid-column:2; grid-row:2/4 } }
+        #|</style>
+      ),
+    ),
+  ]
   if has_web_asset {
-    head_extra.push(
+    head.push(
       @wb.raw_trusted(
         "<script type=\"module\" src=\"/assets/web.js\"></script>",
       ),
     )
   }
+  head
+}
+
+///|
+fn render_public_shell(has_web_asset : Bool) -> @wb.Html {
+  let head_extra = workbench_head(has_web_asset)
   let login_form = @wb.el(
     "form",
     attrs=[("method", "post"), ("action", "/ui/demo-login")],
@@ -55,7 +93,7 @@ fn render_public_shell(has_web_asset : Bool) -> @wb.Html {
       @wb.el("h1", children=[@wb.text("Webbit Issues Workbench")]),
       @wb.el("p", children=[
         @wb.text(
-          "Sign in to inspect issues and use zero-JS + W3C WebMCP declarative forms.",
+          "Sign in to search issues, select a title to edit, or create an issue.",
         ),
       ]),
     ]),
@@ -87,7 +125,7 @@ fn render_workbench_page(
   items : Array[@api.IssueView],
   csrf_opt : String?,
   has_web_asset : Bool,
-  filter_values~ : Map[String, Array[String]] = Map([]),
+  filters~ : Array[(String, String)] = [],
   filter_fault? : @wb.Fault,
   create_values~ : Map[String, Array[String]] = Map([]),
   create_fault? : @wb.Fault,
@@ -95,28 +133,26 @@ fn render_workbench_page(
   rename_values~ : Map[String, Array[String]] = Map([]),
   rename_fault? : @wb.Fault,
 ) -> @wb.Html {
-  let head_extra : Array[@wb.Html] = []
-  if has_web_asset {
-    head_extra.push(
-      @wb.raw_trusted(
-        "<script type=\"module\" src=\"/assets/web.js\"></script>",
-      ),
-    )
-  }
-
+  let head_extra = workbench_head(has_web_asset)
   let sections : Array[@wb.Html] = []
   sections.push(
     @wb.el("header", children=[
       @wb.el("h1", children=[@wb.text("Webbit Issues Workbench")]),
       @wb.el("p", children=[
         @wb.text(
-          "Zero-JS SSR + W3C WebMCP declarative/imperative projection over one shared OpSpec.",
+          "Select an issue to rename it. Filtering the list clears your selection.",
         ),
       ]),
     ]),
   )
 
-  // 1. ReadOnly declarative WebMCP filter form (`toolname="issues_list" toolautosubmit`)
+  let filter_values = @wb.form_pairs_to_values(filters)
+  if !filter_values.is_empty() &&
+    !filter_values.contains("limit") &&
+    @api.list_issues_input_schema().decode(Json::object(Map([])))
+    is Ok(defaults) {
+    filter_values["limit"] = [defaults.limit.to_string()]
+  }
   let filter_form = match
     @wb.render_op_form(
       @api.list_issues_spec(),
@@ -139,113 +175,35 @@ fn render_workbench_page(
     ]),
   )
 
-  // 2. Issue list + single declarative WebMCP rename form for the selected/first issue
-  //    (guarantees strictly unique `toolname="issues_rename"` per HTML document).
-  let list_items : Array[@wb.Html] = []
-  for item in items {
-    let status_str = match item.status {
-      Open => "open"
-      Closed => "closed"
-    }
-    list_items.push(
-      @wb.el("li", attrs=[("data-issue-id", item.id)], children=[
-        @wb.el("strong", children=[@wb.text("\{item.id}: \{item.title}")]),
-        @wb.text(" [\{status_str}]"),
-      ]),
+  let query = @wb.encode_form_pairs(filters)
+  let attrs = [("id", "issue-results"), ("aria-live", "polite")]
+  if rename_target_id is Some(id) {
+    attrs.push(("data-selected", id))
+  }
+  if has_web_asset {
+    attrs.push(("data-query", query))
+    attrs.push(
+      (
+        "data-items",
+        @api.list_issues_output_schema().encode({ items, }).stringify(),
+      ),
     )
+    attrs.push(("data-csrf", csrf_opt.unwrap_or("")))
   }
   sections.push(
-    @wb.el("section", children=[
-      @wb.el("h2", children=[@wb.text("Issues (\{items.length()})")]),
-      @wb.el("ul", children=list_items),
+    @wb.el("div", attrs~, children=[
+      @ui.render_results(
+        items,
+        query,
+        rename_target_id,
+        csrf_opt,
+        rename_values~,
+        rename_fault?,
+      ),
     ]),
   )
 
-  let rename_focus_id : String? = match rename_target_id {
-    Some(id) => Some(id)
-    None => if items.length() > 0 { Some(items[0].id) } else { None }
-  }
-  if rename_focus_id is Some(focus_id) {
-    let mut focus_title = ""
-    for item in items {
-      if item.id == focus_id {
-        focus_title = item.title
-      }
-    }
-    let action = "/ui/issues/\{focus_id}/rename"
-    let spec = @api.rename_issue_spec()
-    let render_rename = fn(values, draft, replacing) {
-      @wb.render_op_form(
-        spec,
-        action~,
-        values~,
-        draft~,
-        fault?=rename_fault,
-        csrf_token?=csrf_opt,
-        submit_label=if replacing {
-          "Replace title of \{focus_id}"
-        } else {
-          "Rename \{focus_id}"
-        },
-        id_prefix="rename",
-      )
-    }
-    // The stored title determines whether replacement is needed, even on a failed draft.
-    let initial = render_rename(Map([("title", [focus_title])]), false, false)
-    let replace_title = match initial {
-      Err(f) => f.code == "form.lossy_prefill" && f.pointer == Some("/title")
-      Ok(_) => false
-    }
-    let rendered = if rename_target_id == Some(focus_id) {
-      render_rename(rename_values, true, replace_title)
-    } else if replace_title {
-      render_rename(Map([]), false, true)
-    } else {
-      initial
-    }
-    let rename_form = match rendered {
-      Ok(h) => h
-      Err(f) =>
-        @wb.el("p", attrs=[("role", "alert")], children=[@wb.text(f.message)])
-    }
-    let rename_children : Array[@wb.Html] = [
-      @wb.el("h2", children=[@wb.text("Rename Issue (\{focus_id})")]),
-    ]
-    if replace_title {
-      rename_children.push(
-        @wb.el("p", attrs=[("class", "webbit-replace-note")], children=[
-          @wb.text(
-            "This form cannot save the stored title unchanged. Type a replacement title, or abandon to keep it unchanged.",
-          ),
-        ]),
-      )
-      rename_children.push(
-        @wb.el(
-          "pre",
-          attrs=[
-            ("class", "webbit-original-value"),
-            ("data-original-for", "title"),
-          ],
-          children=[@wb.text(focus_title)],
-        ),
-      )
-    }
-    rename_children.push(rename_form)
-    if replace_title {
-      rename_children.push(
-        @wb.el("p", children=[
-          @wb.el(
-            "a",
-            attrs=[("href", "/"), ("class", "webbit-abandon-replace")],
-            children=[@wb.text("Abandon replacement")],
-          ),
-        ]),
-      )
-    }
-    sections.push(@wb.el("section", children=rename_children))
-  }
-
-  // 3. Zero-JS Create Issue form (carries secret `audit_token` password input -> intentionally non-WebMCP)
+  // Zero-JS Create Issue form (carries secret `audit_token` password input -> intentionally non-WebMCP)
   let create_form = match
     @wb.render_op_form(
       @api.create_issue_spec(),
@@ -263,7 +221,7 @@ fn render_workbench_page(
   }
   sections.push(
     @wb.el("section", children=[
-      @wb.el("h2", children=[@wb.text("Create Issue (Zero-JS Form)")]),
+      @wb.el("h2", children=[@wb.text("Create Issue")]),
       create_form,
     ]),
   )
@@ -281,27 +239,31 @@ async fn load_authorized_issues(
   svc : IssueService,
   principal : @wb.Principal?,
   deps : @wb.RuntimeDeps,
-  focus_id? : String,
-) -> Array[@api.IssueView] {
-  match
-    app.call(
-      @api.list_issues_spec(),
-      svc,
-      { status: None, tags: [], limit: 50, },
-      principal?,
-      deps~,
-    ) {
-    Ok(out) =>
-      // A filtered selection can be beyond the first unfiltered page. Only
-      // look it up after the app has granted this principal issue-list access.
-      if focus_id is Some(id) &&
-        !out.items.iter().any(item => item.id == id) &&
-        svc.issues.get(id) is Some(item) {
-        [..out.items, item]
-      } else {
-        out.items
-      }
-    Err(_) => []
+  filters : Array[(String, String)],
+) -> Result[Array[@api.IssueView], @wb.Fault] {
+  let spec = @api.list_issues_spec()
+  let json = match @wb.decode_form_input(filters, spec.input.json_schema()) {
+    Ok(value) => value
+    Err(f) => return Err(f)
+  }
+  let input = match spec.input.decode(json) {
+    Ok(value) => value
+    Err(errors) => return Err(@wb.Fault::validation(errors))
+  }
+  match app.call(spec, svc, input, principal?, deps~) {
+    Ok(out) => Ok(out.items)
+    Err(f) => Err(f)
+  }
+}
+
+///|
+fn rename_revision(query : Array[(String, String)]) -> Int32? {
+  guard query.filter(p => p.0 == "revision") is [(_, raw)] else { return None }
+  let revision = @string.parse_int(raw) catch { _ => return None }
+  if revision > 0 && revision.to_string() == raw {
+    Some(revision)
+  } else {
+    None
   }
 }
 
@@ -313,7 +275,7 @@ async fn load_authorized_issues(
 ///
 /// Authorization & privacy invariants:
 /// - Anonymous `GET /` serves only a public sign-in shell (zero private issues exposed).
-/// - The issue list and any off-page replacement target require a successful `app.call(list_issues_spec)`.
+/// - Selection and rename both require membership in the authorized filtered page.
 /// - Invalid filter query parameters return `422 text/html` preserving submitted values.
 /// - CSRF tokens are opaque session-associated strings, never embedding raw `Cookie` headers.
 pub fn register_issues_workbench(
@@ -344,82 +306,32 @@ pub fn register_issues_workbench(
               ("vary", "Authorization, Cookie"),
             ]
             let csrf_opt = workbench_csrf_for(req)
-            let filter_values = @wb.form_pairs_to_values(req.query)
-            let filter_json = match
-              @wb.decode_form_input(
-                req.query,
-                @api.list_issues_spec().input.json_schema(),
-              ) {
-              Ok(j) => j
-              Err(f) => {
-                let html = render_workbench_page(
-                  [],
-                  csrf_opt,
-                  has_web_asset,
-                  filter_values~,
-                  filter_fault=f,
-                ).render()
-                return @wb.HttpResponse::html(
-                  f.http_status(),
-                  html,
-                  headers=private_headers,
-                )
+            let filters = req.query.filter(p => p.0 != "selected")
+            let selection = req.query.filter(p => p.0 == "selected")
+            let render = fn(items, selected, fault : @wb.Fault?) {
+              let html = render_workbench_page(
+                items,
+                csrf_opt,
+                has_web_asset,
+                filters~,
+                filter_fault?=fault,
+                rename_target_id?=selected,
+              ).render()
+              let status = match fault {
+                Some(f) => f.http_status()
+                None => 200
               }
+              @wb.HttpResponse::html(status, html, headers=private_headers)
             }
-            let filter_input = match
-              @api.list_issues_spec().input.decode(filter_json) {
-              Ok(v) => v
-              Err(errs) => {
-                let f = @wb.Fault::validation(errs)
-                let html = render_workbench_page(
-                  [],
-                  csrf_opt,
-                  has_web_asset,
-                  filter_values~,
-                  filter_fault=f,
-                ).render()
-                return @wb.HttpResponse::html(
-                  f.http_status(),
-                  html,
-                  headers=private_headers,
-                )
-              }
-            }
-            match
-              app.call(
-                @api.list_issues_spec(),
-                svc,
-                filter_input,
-                principal=p,
-                deps~,
-              ) {
-              Ok(out) => {
-                // Show the applied limit even when a link omitted the field.
-                if !filter_values.contains("limit") {
-                  filter_values["limit"] = [filter_input.limit.to_string()]
+            match load_authorized_issues(app, svc, Some(p), deps, filters) {
+              Err(f) => render([], None, Some(f))
+              Ok(items) =>
+                match selection {
+                  [] => render(items, None, None)
+                  [(_, id)] if @ui.lookup(items, id) is Some(_) =>
+                    render(items, Some(id), None)
+                  _ => render(items, None, Some(@ui.selection_fault()))
                 }
-                let html = render_workbench_page(
-                  out.items,
-                  csrf_opt,
-                  has_web_asset,
-                  filter_values~,
-                ).render()
-                @wb.HttpResponse::html(200, html, headers=private_headers)
-              }
-              Err(fault) => {
-                let html = render_workbench_page(
-                  [],
-                  csrf_opt,
-                  has_web_asset,
-                  filter_values~,
-                  filter_fault=fault,
-                ).render()
-                @wb.HttpResponse::html(
-                  fault.http_status(),
-                  html,
-                  headers=private_headers,
-                )
-              }
             }
           }
         }
@@ -451,7 +363,8 @@ pub fn register_issues_workbench(
         let csrf_opt = workbench_csrf_for(req)
         let values = @wb.form_pairs_to_values(pairs)
         let render_err = async fn(f : @wb.Fault) -> @wb.HttpResponse {
-          let visible = load_authorized_issues(app, svc, principal, deps)
+          let visible = load_authorized_issues(app, svc, principal, deps, []).unwrap_or([],
+          )
           let html = render_workbench_page(
             visible,
             csrf_opt,
@@ -494,19 +407,37 @@ pub fn register_issues_workbench(
       handle=async fn(svc, principal, req, path_params, pairs) {
         let id = path_params.get("id").unwrap_or("")
         let csrf_opt = workbench_csrf_for(req)
-        let values = @wb.form_pairs_to_values(pairs)
-        let render_err = async fn(f : @wb.Fault) -> @wb.HttpResponse {
-          let visible = load_authorized_issues(
-            app,
-            svc,
-            principal,
-            deps,
-            focus_id=id,
-          )
+        let filters = req.query.filter(p => p.0 != "revision")
+        let visible = match
+          load_authorized_issues(app, svc, principal, deps, filters) {
+          Ok(items) => items
+          Err(f) => return @wb.HttpResponse::problem(f)
+        }
+        // An original form may be retried after its first write advanced the revision.
+        // The original key and input digest decide replay or conflict.
+        guard rename_revision(req.query) is Some(revision) &&
+          @ui.lookup(visible, id) is Some(target) &&
+          revision <= target.revision else {
+          let f = @ui.selection_fault()
           let html = render_workbench_page(
             visible,
             csrf_opt,
             has_web_asset,
+            filters~,
+            filter_fault=f,
+          ).render()
+          return @wb.HttpResponse::html(f.http_status(), html, headers=[
+            ("cache-control", "private, no-store"),
+            ("vary", "Authorization, Cookie"),
+          ])
+        }
+        let values = @wb.form_pairs_to_values(pairs)
+        let render_err = fn(f : @wb.Fault) -> @wb.HttpResponse {
+          let html = render_workbench_page(
+            visible,
+            csrf_opt,
+            has_web_asset,
+            filters~,
             rename_target_id=id,
             rename_values=values,
             rename_fault=f,
@@ -530,8 +461,18 @@ pub fn register_issues_workbench(
           Err(errs) => return render_err(@wb.Fault::validation(errs))
         }
         match
-          app.call(@api.rename_issue_spec(), svc, decoded, principal?, deps~) {
-          Ok(_) => @wb.HttpResponse::redirect_see_other("/")
+          app.call(
+            @api.rename_issue_spec(),
+            svc,
+            decoded,
+            principal?,
+            deps~,
+            req=@wb.RequestMeta::new(replay_key=@ui.rename_key(id, revision)),
+          ) {
+          Ok(_) =>
+            @wb.HttpResponse::redirect_see_other(
+              @ui.page_url(@wb.encode_form_pairs(filters), selected=id),
+            )
           Err(fault) => render_err(fault)
         }
       },

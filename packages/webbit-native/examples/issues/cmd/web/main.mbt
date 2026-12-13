@@ -2,98 +2,130 @@
 priv struct UiSummaryOut {
   attached_forms : Int32
   webmcp_available : Bool
+  visible_ids : Array[String]
+  selected_id : String?
+  selected_revision : Int32?
 }
 
 ///|
 fn ui_summary_schema() -> @schema.Schema[UiSummaryOut] {
   @schema.object(desc="Current browser workbench state", b => {
-    let attached_forms = b.req(
-      "attached_forms",
-      @schema.int(min=0),
-      s => s.attached_forms,
-      desc="Number of progressively enhanced forms mounted",
-    )
-    let webmcp_available = b.req(
-      "webmcp_available",
-      @schema.boolean(),
-      s => s.webmcp_available,
-      desc="Whether document.modelContext is available in this browser",
-    )
+    let forms = b.req("attached_forms", @schema.int(min=0), s => {
+      s.attached_forms
+    })
+    let available = b.req("webmcp_available", @schema.boolean(), s => {
+      s.webmcp_available
+    })
+    let ids = b.req("visible_ids", @schema.array(@schema.string()), s => {
+      s.visible_ids
+    })
+    let id = b.req("selected_id", @schema.nullable(@schema.string()), s => {
+      s.selected_id
+    })
+    let revision = b.req("selected_revision", @schema.nullable(@schema.int()), s => {
+      s.selected_revision
+    })
     r => {
-      attached_forms: r.get(attached_forms),
-      webmcp_available: r.get(webmcp_available),
+      attached_forms: r.get(forms),
+      webmcp_available: r.get(available),
+      visible_ids: r.get(ids),
+      selected_id: r.get(id),
+      selected_revision: r.get(revision),
     }
   })
 }
 
 ///|
-/// Read the target issue `{id}` dynamically from the rendered `<form>` action
-/// attribute (`/ui/issues/{id}/rename`) instead of hardcoding `"ISS-1"`.
-extern "js" fn js_read_rename_target_id(selector : String) -> String =
-  #| (selector) => {
-  #|   try {
-  #|     const g = typeof globalThis !== "undefined" ? globalThis : null;
-  #|     const doc = g && g.document;
-  #|     if (!doc || typeof doc.querySelector !== "function") return "";
-  #|     const form = doc.querySelector(selector);
-  #|     if (!form) return "";
-  #|     const action =
-  #|       typeof form.getAttribute === "function"
-  #|         ? form.getAttribute("action")
-  #|         : form.action;
-  #|     if (typeof action !== "string") return "";
-  #|     const m = action.match(/^\/ui\/issues\/([^/?#]+)\/rename$/);
-  #|     if (!m || !m[1]) return "";
-  #|     return decodeURIComponent(m[1]);
-  #|   } catch (_e) {
-  #|     return "";
-  #|   }
-  #| }
+fn selection_schema() -> @schema.Schema[String] {
+  @schema.object(b => {
+    let id = b.req(
+      "id",
+      @schema.string(min_len=1),
+      id => id,
+      desc="ID in the latest issue list",
+    )
+    r => r.get(id)
+  })
+}
 
 ///|
-fn main {
-  let host = @browser.BrowserModelContextHost::new()
-  let registry = @browser.WebMcpRegistry::new(
-    host as &@browser.ModelContextHost,
-  )
-  let fetcher = @browser.BrowserFetchHost::new()
-  let mut attached = 0
+extern "js" fn initial_attr(name : String) -> String =
+  #| name => globalThis.document?.querySelector?.("#issue-results")?.getAttribute(name) ?? ""
 
-  if @browser.attach_declarative_form(
+///|
+fn start() -> Unit {
+  let json = @json.parse(initial_attr("data-items")) catch { _ => return }
+  guard @api.list_issues_output_schema().decode(json) is Ok(out) else { return }
+  let registry = @browser.WebMcpRegistry::new(
+    @browser.BrowserModelContextHost::new() as &@browser.ModelContextHost,
+  )
+  let state : Workbench = {
+    registry,
+    fetcher: @browser.BrowserFetchHost::new() as &@browser.FetchHost,
+    csrf: match initial_attr("data-csrf") {
+      "" => None
+      token => Some(token)
+    },
+    items: out.items,
+    query: initial_attr("data-query"),
+    selected: @ui.lookup(out.items, initial_attr("data-selected")),
+    rename: None,
+    search: 0,
+    obsolete: false,
+    view: 0,
+  }
+  guard @browser.attach_declarative_form(
       registry,
       "form[data-webbit-op='issues_list']",
       @api.list_issues_spec(),
-      fetcher as &@browser.FetchHost,
+      state as &@browser.FetchHost,
       enhance_human_submit=false,
+      on_result=result => state.finish_search(result),
     )
-    is Ok(_) {
-    attached += 1
+    is Ok(_) else {
+    return
   }
-
-  let rename_selector = "form[data-webbit-op='issues_rename']"
-  let rename_id = js_read_rename_target_id(rename_selector)
-  if rename_id != "" {
-    if @browser.attach_declarative_form(
-        registry,
-        rename_selector,
-        @api.rename_issue_spec(),
-        fetcher as &@browser.FetchHost,
-        path_params=Map([("id", rename_id)]),
-        enhance_human_submit=false,
-      )
-      is Ok(_) {
-      attached += 1
-    }
-  }
-
+  state.attach_rename()
   if registry.is_available() {
     let _ = registry.register_client_tool(
+      name="issues_select",
+      description="Select a visible issue by ID for issues_rename. Run issues_list again to clear the selection.",
+      input=selection_schema(),
+      read_only=false,
+      output=@api.issue_view_schema(),
+      id => {
+        let item = @ui.lookup(state.items, id)
+        state.show(item)
+        match item {
+          Some(issue) => Ok(issue)
+          None => Err(@ui.selection_fault())
+        }
+      },
+    )
+    let _ = registry.register_client_tool(
       name="issues_ui_summary",
-      description="Inspect active browser workbench forms and WebMCP availability",
+      description="Inspect visible issue IDs and the selected rename target and revision",
       input=@schema.empty_object(),
       output=ui_summary_schema(),
       read_only=true,
-      _ => Ok({ attached_forms: attached, webmcp_available: true, }),
+      _ => {
+        Ok({
+          attached_forms: if state.rename is Some(_) {
+            2
+          } else {
+            1
+          },
+          webmcp_available: true,
+          visible_ids: state.items.map(i => i.id),
+          selected_id: state.selected.map(i => i.id),
+          selected_revision: state.selected.map(i => i.revision),
+        })
+      },
     )
   }
+}
+
+///|
+fn main {
+  start()
 }

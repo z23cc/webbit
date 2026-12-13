@@ -1,6 +1,10 @@
 ///|
-fn assert_filtered_replacement(html : String) -> Unit raise {
-  assert_true(html.contains("action=\"/ui/issues/ISS-51/rename\""))
+fn assert_filtered_replacement(html : String, revision : String) -> Unit raise {
+  assert_true(
+    html.contains(
+      "action=\"/ui/issues/ISS-51/rename?revision=\{revision}&amp;tags=last\"",
+    ),
+  )
   assert_eq(
     (
       html.contains(
@@ -41,18 +45,24 @@ async fn check_filtered_rename_failure(
     status: Open,
     revision: 1,
   }
+  let revision = svc.issues["ISS-51"].revision.to_string()
   let before = svc.issues.copy()
   let mutations = svc.mutations
   let headers = [("cookie", "sid=editor-cookie")]
   let initial = router.handle(
     svc,
-    @wb.HttpRequest::new(Get, "/", query=[("tags", "last")], headers~),
+    @wb.HttpRequest::new(
+      Get,
+      "/",
+      query=[("tags", "last"), ("selected", "ISS-51")],
+      headers~,
+    ),
   )
   assert_eq(initial.status, 200)
   let initial_html = initial.body_text().unwrap()
   assert_eq(initial_html.split("data-issue-id=").count(), 2)
   assert_true(initial_html.contains("data-issue-id=\"ISS-51\""))
-  assert_filtered_replacement(initial_html)
+  assert_filtered_replacement(initial_html, revision)
 
   let response = router.handle(
     svc,
@@ -60,6 +70,7 @@ async fn check_filtered_rename_failure(
       Post,
       "/ui/issues/ISS-51/rename",
       [("_csrf", DEMO_EDITOR_CSRF), ("title", draft)],
+      query=[("revision", revision), ("tags", "last")],
       headers=[..headers, ("origin", "https://app.example.com")],
     ),
   )
@@ -68,7 +79,7 @@ async fn check_filtered_rename_failure(
   assert_eq(svc.mutations, mutations)
   let html = response.body_text().unwrap()
   assert_workbench_rename_input(html, draft)
-  assert_filtered_replacement(html)
+  assert_filtered_replacement(html, revision)
 }
 
 ///|

@@ -57,7 +57,11 @@ fn assert_workbench_rename_input(html : String, title : String) -> Unit raise {
 }
 
 ///|
-fn assert_workbench_replacement(html : String, draft : String) -> Unit raise {
+fn assert_workbench_replacement(
+  html : String,
+  draft : String,
+  revision : Int32,
+) -> Unit raise {
   assert_true(
     html.contains(
       "<pre class=\"webbit-original-value\" data-original-for=\"title\">East &lt;Wing&gt;\nWest &amp; Hall</pre>",
@@ -69,7 +73,9 @@ fn assert_workbench_replacement(html : String, draft : String) -> Unit raise {
       "<a href=\"/\" class=\"webbit-abandon-replace\">Abandon replacement</a>",
     ),
   )
-  assert_true(html.contains("action=\"/ui/issues/ISS-1/rename\""))
+  assert_true(
+    html.contains("action=\"/ui/issues/ISS-1/rename?revision=\{revision}\""),
+  )
   assert_true(html.contains(">Replace title of ISS-1</button>"))
   assert_eq(html.split("toolname=\"issues_rename\"").count(), 2)
   assert_workbench_rename_input(html, draft)
@@ -98,9 +104,19 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
   let before = svc.issues.copy()
   let mutations = svc.mutations
   let headers = [("cookie", "sid=editor-cookie")]
-  let workbench = router.handle(svc, @wb.HttpRequest::new(Get, "/", headers~))
+  let selected = @wb.HttpRequest::new(
+    Get,
+    "/",
+    query=[("selected", "ISS-1")],
+    headers~,
+  )
+  let workbench = router.handle(svc, selected)
   assert_eq(workbench.status, 200)
-  assert_workbench_replacement(workbench.body_text().unwrap(), "")
+  assert_workbench_replacement(
+    workbench.body_text().unwrap(),
+    "",
+    stored.revision,
+  )
 
   let replacement = "东区  展厅"
   let cases = [("", 422), (before["ISS-2"].title, 409), (replacement, 303)]
@@ -112,12 +128,13 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
         Post,
         "/ui/issues/ISS-1/rename",
         [("_csrf", DEMO_EDITOR_CSRF), ("title", title)],
+        query=[("revision", stored.revision.to_string())],
         headers=[..headers, ("origin", "https://app.example.com")],
       ),
     )
     assert_eq(response.status, status)
     if status == 303 {
-      assert_eq(response.header("location"), Some("/"))
+      assert_eq(response.header("location"), Some("/?selected=ISS-1"))
       let expected = before.copy()
       expected["ISS-1"] = {
         ..stored,
@@ -131,11 +148,11 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
       assert_eq(svc.mutations, mutations)
       let html = response.body_text().unwrap()
       assert_true(html.contains("role=\"alert\""))
-      assert_workbench_replacement(html, title)
+      assert_workbench_replacement(html, title, stored.revision)
     }
   }
 
-  let ordinary = router.handle(svc, @wb.HttpRequest::new(Get, "/", headers~))
+  let ordinary = router.handle(svc, selected)
   assert_eq(ordinary.status, 200)
   let html = ordinary.body_text().unwrap()
   assert_workbench_rename_input(html, replacement)
