@@ -37,6 +37,7 @@ pub fn[Env] App::add(Self[Env], Op[Env]) -> Unit
 pub fn[Env] App::all_ops(Self[Env]) -> Array[OpMeta]
 pub async fn[Env, I, O, E] App::call(Self[Env], @spec.OpSpec[I, O, E], Env, I, principal? : Principal, deps? : RuntimeDeps, req? : RequestMeta) -> Result[O, @spec.Fault]
 pub fn[Env] App::discover(Self[Env], toolset? : String, principal? : Principal, mcp_only? : Bool) -> Array[OpMeta]
+pub fn[Env] App::discover_http(Self[Env], principal? : Principal, local_mcp? : Bool) -> Array[OpMeta]
 pub async fn[Env] App::invoke(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]
 pub async fn[Env] App::invoke_deferred(Self[Env], String, Env, Principal?, () -> Result[@json.Json, @spec.Fault], deps? : RuntimeDeps, load_req? : () -> Result[RequestMeta, @spec.Fault]) -> Result[@json.Json, @spec.Fault]
 pub async fn[Env] App::invoke_mcp_tool(Self[Env], String, Env, Principal?, @json.Json, deps? : RuntimeDeps, req? : RequestMeta) -> Result[@json.Json, @spec.Fault]?
@@ -47,8 +48,9 @@ pub fn[Env] App::new() -> Self[Env]
 pub fn[Env] App::register_raw_decl(Self[Env], RawRouteDecl) -> Unit
 pub fn[Env] App::same_registry(Self[Env], Self[Env]) -> Bool
 pub fn[Env] App::verify(Self[Env], strict? : Bool) -> Array[VerifyIssue]
-pub fn[Env] App::verify_http(Self[Env], Array[RawRouteDecl], local_mcp~ : Bool, strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::verify_http(Self[Env], Array[RawRouteDecl], local_mcp~ : Bool, mount_discovery? : Bool, strict? : Bool) -> Array[VerifyIssue]
 pub fn[Env] App::verify_mcp(Self[Env], strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::visit_http_bindings(Self[Env], Int32, (String, @spec.HttpBind, @spec.Effect, @json.Json) -> Unit) -> Int32
 
 pub struct AuthInput {
   verb : @spec.HttpMethod

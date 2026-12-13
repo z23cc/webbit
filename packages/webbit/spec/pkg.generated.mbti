@@ -10,7 +10,11 @@ import {
 // Values
 pub fn compare_route_patterns(Array[RouteSegment], Array[RouteSegment]) -> RouteOverlap
 
+pub fn match_segments(Array[RouteSegment], Array[String]) -> (Map[String, String], Int32)?
+
 pub fn parse_route_path(String) -> Result[Array[RouteSegment], String]
+
+pub fn split_http_input(Array[RouteSegment], @json.Json) -> Result[(Array[String], Map[String, @json.Json]), String]
 
 // Errors
 
@@ -41,6 +45,7 @@ pub struct Fault {
   suggested_ops : Array[String]
 }
 pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, retry_after_ms? : Int32, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::copy(Self) -> Self
 pub fn Fault::forbidden(String, code? : String, required_scope? : String) -> Self
 pub fn Fault::from_json(@json.Json, fallback_status? : Int32) -> Self?
 pub fn Fault::http_status(Self) -> Int32

@@ -116,6 +116,14 @@ target registry, configuration check, runtime dependencies and dispatcher.
 Custom adapters using `McpMount::new` must keep those four in sync and use
 the supplied dependencies and lazy authentication callback.
 
+- A Router compiles HTTP bindings at construction and picks up later
+  additions on verification or matching. Finish registration and run
+  strict verification before serving. Adding an operation does not
+  automatically revalidate a running listener.
+- The public `/llms.txt` budget covers the same entries the anonymous
+  caller can discover. HTTP operations appear on their own host. MCP-only
+  operations appear only when the host mounts its own App for MCP.
+  Internal operations and unmounted tools do not create headings.
 - Each Router owns its raw routes. `app.register_raw_decl` adds a declaration
   for `app.verify` only. Register the live page on its Router with `raw_route`.
 - `router.verify` checks HTTP, WebMCP, the local raw routes and discovery
@@ -128,6 +136,21 @@ the supplied dependencies and lazy authentication callback.
   target's own `McpConfig.deps`. The Router still supplies the request
   identity and environment. Follow the `/mcp` link in `/llms.txt` and use
   `tools/list` to discover the target's tools.
+
+## HTTP sample verification
+
+With `strict=true`, Webbit checks each declared input sample against the
+routes in scope without calling handlers. A sample for `GET /books/{slug}`
+with `slug="latest"` triggers `verify.http_sample_shadowed` if the host
+also serves `GET /books/latest`. Static routes keep their runtime priority.
+Choose samples that exercise the intended operation and check edge cases
+with the TestHarness. Passing samples establish reachability for those
+values only.
+
+For POST, PUT and PATCH, `verify.http_roundtrip_mismatch` indicates that
+the path and JSON body cannot reconstruct the sample. Path parameters
+need a concrete scalar value. Null, empty strings and dot segments cannot
+fill a path parameter. Use a body field if null has business meaning.
 
 ## URL query inputs
 

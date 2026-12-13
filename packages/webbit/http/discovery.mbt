@@ -50,8 +50,15 @@ pub fn[Env] render_llms_txt(
   }
   buf.write_char('\n')
 
-  let toolsets = app.list_toolsets(principal?)
-  if toolsets.length() == 0 {
+  let local_mcp = mcp_mounted && include_mcp_names
+  let toolsets : Map[String, Array[@core.OpMeta]] = Map([])
+  for op in app.discover_http(principal?, local_mcp~) {
+    match toolsets.get(op.toolset) {
+      Some(ops) => ops.push(op)
+      None => toolsets[op.toolset] = [op]
+    }
+  }
+  if toolsets.is_empty() {
     buf.write_string(
       "## Operations\n\nNo public operations available. Authenticate to discover scoped capabilities.\n",
     )
@@ -59,18 +66,14 @@ pub fn[Env] render_llms_txt(
   }
 
   buf.write_string("## Operations\n")
-  for ts in toolsets {
-    let ops = app.discover(toolset=ts, principal?)
-    if ops.length() == 0 {
-      continue
-    }
+  for ts, ops in toolsets {
     buf.write_string("\n### \{ts}\n")
     for op in ops {
       let mut line = "- `\{op.name}`"
       if op.http is Some(h) {
         line = "\{line} [\{verb_to_string(h.verb)} \{h.path}]"
       }
-      if mcp_mounted && include_mcp_names && op.mcp is Some(m) {
+      if local_mcp && op.mcp is Some(m) {
         line = "\{line} [mcp:\{m.resolved_name(op.name)}]"
       }
       let idem = if op.idempotent { ", idempotent" } else { "" }
@@ -191,7 +194,7 @@ pub fn[Env] render_openapi_json(
   let paths : Map[String, Map[String, Json]] = Map([])
   let mut uses_bearer = false
 
-  for op in app.discover(principal?) {
+  for op in app.discover_http(principal?) {
     guard op.http is Some(http) else { continue }
     let path_param_names = extract_template_params(http.path)
     let path_param_set : Set[String] = Set([])

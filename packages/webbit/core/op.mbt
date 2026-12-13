@@ -90,13 +90,23 @@ pub struct Op[Env] {
     RuntimeDeps,
     () -> Result[RequestMeta, @spec.Fault],
   ) -> Result[Json, @spec.Fault]
-  priv self_check : (Bool, Set[String], Projections) -> Array[VerifyIssue]
+  priv self_check : (Bool, Set[String], Projections, RouteChecks) -> Array[
+    VerifyIssue,
+  ]
 }
 
 ///|
-/// Return metadata with fresh input and output schemas from the bound declaration.
+/// Return an independent snapshot of the bound declaration.
 pub fn[Env] Op::meta(self : Op[Env]) -> OpMeta {
   (self.describe)()
+}
+
+///|
+fn copy_access(access : @spec.Access) -> @spec.Access {
+  match access {
+    Public => Public
+    Authenticated(scopes) => Authenticated(scopes.copy())
+  }
 }
 
 ///|
@@ -111,13 +121,16 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   policy : Policy[Env, C],
   run : async (C, I) -> O raise E,
 ) -> Op[Env] {
-  let fault_catalog = spec.error_samples.map(e => @spec.IntoFault::fault(e))
+  let access = copy_access(policy.access)
+  let fault_catalog = spec.error_samples.map(e => {
+    @spec.IntoFault::fault(e).copy()
+  })
   let describe = fn() -> OpMeta {
     {
       name: spec.name,
       toolset: spec.toolset,
       summary: spec.summary,
-      access: policy.access,
+      access: copy_access(access),
       effect: spec.effect,
       idempotent: spec.idempotent,
       input_schema: spec.input.json_schema(),
@@ -125,13 +138,14 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       http: spec.http,
       mcp: spec.mcp,
       webmcp: spec.webmcp,
-      fault_catalog,
+      fault_catalog: fault_catalog.map(f => f.copy()),
     }
   }
   let self_check = fn(
     strict : Bool,
     all_op_names : Set[String],
     targets : Projections,
+    checks : RouteChecks,
   ) -> Array[VerifyIssue] {
     let issues : Array[VerifyIssue] = []
     let push_issue = fn(code : String, message : String) {
@@ -167,10 +181,12 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         )
       }
       if @spec.parse_route_path(http.path) is Ok(segments) {
+        let mut path_bound = true
         for seg in segments {
           if seg is Param(param) {
             path_params.insert(param)
             if !spec.input.has_scalar_property(param) {
+              path_bound = false
               push_issue(
                 "verify.unbound_path_param",
                 "path parameter '{\{param}}' must exist as a scalar top-level field in input schema",
@@ -178,7 +194,20 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             }
           }
         }
-        if http.verb != Post && http.verb != Put && http.verb != Patch {
+        let body = http.verb is (Post | Put | Patch)
+        if strict &&
+          path_bound &&
+          spec.input.is_object() &&
+          (body || !path_params.is_empty()) {
+          checks.check_samples(
+            http,
+            segments,
+            spec.input,
+            spec.input_samples,
+            push_issue,
+          )
+        }
+        if !body {
           if spec.input.is_dynamic_map() {
             push_issue(
               "verify.unrepresentable_query_field",
@@ -385,7 +414,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       trace_result(redacted_input, false, Err(fault))
     }
 
-    if check_access(policy.access, principal_opt, spec.name) is Some(fault) {
+    if check_access(access, principal_opt, spec.name) is Some(fault) {
       return trace_fail(None, fault)
     }
 

@@ -94,31 +94,10 @@ fn split_and_decode_request_path(
 }
 
 ///|
-fn match_segments(
-  pattern : Array[@spec.RouteSegment],
-  actual : Array[String],
-) -> (Map[String, String], Int32)? {
-  if pattern.length() != actual.length() {
-    return None
-  }
-  let params : Map[String, String] = Map([])
-  let mut score = 0
-  for idx, seg in pattern {
-    let value = actual[idx]
-    match seg {
-      Static(lit) => if lit == value { score += 2 } else { return None }
-      Param(name) => {
-        params[name] = value
-        score += 1
-      }
-    }
-  }
-  Some((params, score))
-}
-
-///|
 priv struct CompiledOpRoute {
-  op : @core.OpMeta
+  name : String
+  effect : @spec.Effect
+  input_schema : Json
   bind : @spec.HttpBind
   segments : Array[@spec.RouteSegment]
 }
@@ -220,6 +199,8 @@ pub struct Router[Env] {
   priv authenticator : &@core.Authenticator?
   priv config : RouterConfig[Env]
   priv local_mcp : Bool
+  priv mut cursor : Int32
+  priv op_routes : Array[CompiledOpRoute]
   priv raw_decls : Array[@core.RawRouteDecl]
   priv raw_routes : Array[CompiledRawRoute[Env]]
 }
@@ -234,18 +215,32 @@ pub fn[Env] Router::new(
 ) -> Router[Env] {
   let local_mcp = config.mcp_mount is Some(mount) &&
     app.same_registry(mount.app)
-  { app, authenticator, config, local_mcp, raw_decls: [], raw_routes: [], }
+  let router : Router[Env] = {
+    app,
+    authenticator,
+    config,
+    local_mcp,
+    cursor: 0,
+    op_routes: [],
+    raw_decls: [],
+    raw_routes: [],
+  }
+  router.sync_routes()
+  router
 }
 
 ///|
-fn[Env] Router::compile_live_ops(self : Router[Env]) -> Array[CompiledOpRoute] {
-  let out : Array[CompiledOpRoute] = []
-  for op in self.app.all_ops() {
-    if op.http is Some(http) && @spec.parse_route_path(http.path) is Ok(segs) {
-      out.push({ op, bind: http, segments: segs, })
+fn[Env] Router::sync_routes(self : Router[Env]) -> Unit {
+  self.cursor = self.app.visit_http_bindings(self.cursor, (
+    name,
+    bind,
+    effect,
+    input_schema,
+  ) => {
+    if @spec.parse_route_path(bind.path) is Ok(segments) {
+      self.op_routes.push({ name, bind, effect, input_schema, segments, })
     }
-  }
-  out
+  })
 }
 
 ///|
@@ -313,9 +308,11 @@ pub fn[Env] Router::verify(
   self : Router[Env],
   strict~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
+  self.sync_routes()
   let issues = self.app.verify_http(
     self.raw_decls,
     local_mcp=self.local_mcp,
+    mount_discovery=self.config.mount_discovery,
     strict~,
   )
   if self.config.mcp_mount is Some(mount) {
@@ -564,8 +561,10 @@ fn[Env] Router::match_route(
     }
   }
 
-  for entry in self.compile_live_ops() {
-    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+  self.sync_routes()
+  for entry in self.op_routes {
+    if @spec.match_segments(entry.segments, actual_segments)
+      is Some((params, score)) {
       add_allowed(entry.bind.verb)
       if entry.bind.verb == Get {
         add_allowed(Head)
@@ -579,7 +578,8 @@ fn[Env] Router::match_route(
   }
 
   for entry in self.raw_routes {
-    if match_segments(entry.segments, actual_segments) is Some((params, score)) {
+    if @spec.match_segments(entry.segments, actual_segments)
+      is Some((params, score)) {
       add_allowed(entry.route.decl.verb)
       if entry.route.decl.verb == verb {
         consider(MatchedRaw(entry, params), score, true)
@@ -615,7 +615,7 @@ pub fn[Env] Router::resolve_op_name(
     return None
   }
   match self.match_route(verb, actual_segments).0 {
-    Some(MatchedOp(entry, _)) => Some(entry.op.name)
+    Some(MatchedOp(entry, _)) => Some(entry.name)
     _ => None
   }
 }
@@ -774,26 +774,26 @@ async fn[Env] Router::dispatch(
   let (matched, allowed_methods) = self.match_route(req.verb, actual_segments)
   match matched {
     Some(MatchedOp(entry, path_params)) => {
-      trace_target.val = entry.op.name
+      trace_target.val = entry.name
       let principal = match
         resolve_standard_principal(auth_state, req, self.config.trusted_origins) {
         Ok(p) => p
         Err(fault) => return HttpResponse::problem(fault)
       }
-      if auth_state is AuthCookie(_) && entry.op.effect != ReadOnly {
+      if auth_state is AuthCookie(_) && entry.effect != ReadOnly {
         if enforce_cookie_csrf_headers(req, self.config.trusted_origins)
           is Some(fault) {
           return HttpResponse::problem(fault)
         }
       }
       let res = self.app.invoke_deferred(
-        entry.op.name,
+        entry.name,
         env,
         principal,
-        () => merge_http_input(req, path_params, entry.op.input_schema),
+        () => merge_http_input(req, path_params, entry.input_schema),
         deps=self.config.deps,
         load_req=() => {
-          if entry.op.effect == ReadOnly {
+          if entry.effect == ReadOnly {
             Ok(@core.RequestMeta::default())
           } else {
             match extract_replay_key(req) {

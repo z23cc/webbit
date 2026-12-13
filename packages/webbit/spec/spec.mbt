@@ -336,6 +336,16 @@ pub struct Fault {
 }
 
 ///|
+/// Copy a fault without sharing its mutable collections.
+pub fn Fault::copy(self : Fault) -> Fault {
+  {
+    ..self,
+    field_errors: self.field_errors.copy(),
+    suggested_ops: self.suggested_ops.copy(),
+  }
+}
+
+///|
 fn Fault::make(
   code~ : String,
   category~ : FaultCategory,

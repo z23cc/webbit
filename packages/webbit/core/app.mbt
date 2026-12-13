@@ -63,6 +63,30 @@ pub fn[Env] App::register_raw_decl(
 }
 
 ///|
+/// Visit HTTP bindings added since the previous cursor (initially zero).
+/// The registry is append-only. The visitor receives an isolated input schema
+/// and no output schema, error catalog or handler.
+pub fn[Env] App::visit_http_bindings(
+  self : App[Env],
+  cursor : Int32,
+  visit : (String, @spec.HttpBind, @spec.Effect, Json) -> Unit,
+) -> Int32 {
+  let end = self.ops.length()
+  for i in cursor.max(0)..<end {
+    let m = self.ops[i].meta
+    if m.http is Some(http) {
+      visit(
+        m.name,
+        http,
+        m.effect,
+        m.input_schema.transform(Replacer((_, v) => Some(v))),
+      )
+    }
+  }
+  end
+}
+
+///|
 /// Return read-only metadata for all registered operations in registration order.
 pub fn[Env] App::all_ops(self : App[Env]) -> Array[OpMeta] {
   self.ops.map(op => op.meta())
@@ -175,7 +199,8 @@ fn check_route_registration(
   owner : String,
   verb : @spec.HttpMethod,
   path : String,
-  existing : Array[(@spec.HttpMethod, String, Array[@spec.RouteSegment])],
+  existing : Array[CheckedRoute],
+  auto_head~ : Bool,
   issues : Array[VerifyIssue],
 ) -> Unit {
   if is_reserved_path(path) {
@@ -195,26 +220,26 @@ fn check_route_registration(
       })
     Ok(segments) => {
       for prev in existing {
-        if prev.0 != verb {
+        if prev.verb != verb {
           continue
         }
-        match @spec.compare_route_patterns(prev.2, segments) {
+        match @spec.compare_route_patterns(prev.segments, segments) {
           Identical =>
             issues.push({
               op_name: owner,
               code: "verify.duplicate_http_route",
-              message: "duplicate HTTP route for '\{path}' (collides with '\{prev.1}')",
+              message: "duplicate HTTP route for '\{path}' (collides with '\{prev.path}')",
             })
           Ambiguous =>
             issues.push({
               op_name: owner,
               code: "verify.ambiguous_http_route",
-              message: "ambiguous HTTP route '\{path}' overlaps '\{prev.1}' with equal specificity",
+              message: "ambiguous HTTP route '\{path}' overlaps '\{prev.path}' with equal specificity",
             })
           Disjoint | Ordered => ()
         }
       }
-      existing.push((verb, path, segments))
+      existing.push({ verb, path, segments, auto_head, })
     }
   }
 }
@@ -239,7 +264,7 @@ pub fn[Env] App::verify(
   self : App[Env],
   strict~ : Bool = true,
 ) -> Array[VerifyIssue] {
-  self.check_declarations(HttpAndMcp, self.raw_routes, strict)
+  self.check_declarations(HttpAndMcp, self.raw_routes, strict, true)
 }
 
 ///|
@@ -248,6 +273,7 @@ pub fn[Env] App::verify_http(
   self : App[Env],
   routes : Array[RawRouteDecl],
   local_mcp~ : Bool,
+  mount_discovery~ : Bool = true,
   strict~ : Bool = true,
 ) -> Array[VerifyIssue] {
   self.check_declarations(
@@ -258,6 +284,7 @@ pub fn[Env] App::verify_http(
     },
     routes,
     strict,
+    mount_discovery,
   )
 }
 
@@ -267,7 +294,7 @@ pub fn[Env] App::verify_mcp(
   self : App[Env],
   strict~ : Bool = true,
 ) -> Array[VerifyIssue] {
-  self.check_declarations(McpOnly, [], strict)
+  self.check_declarations(McpOnly, [], strict, false)
 }
 
 ///|
@@ -276,14 +303,13 @@ fn[Env] App::check_declarations(
   targets : Projections,
   routes : Array[RawRouteDecl],
   strict : Bool,
+  mount_discovery : Bool,
 ) -> Array[VerifyIssue] {
   let issues : Array[VerifyIssue] = []
   let seen_names : Set[String] = Set([])
   let seen_mcp_names : Set[String] = Set([])
   let seen_webmcp_names : Set[String] = Set([])
-  let seen_http_routes : Array[
-    (@spec.HttpMethod, String, Array[@spec.RouteSegment]),
-  ] = []
+  let checks : RouteChecks = { routes: [], mount_discovery, }
   let all_op_names : Set[String] = Set([])
   for op in self.ops {
     all_op_names.insert(op.meta.name)
@@ -316,7 +342,8 @@ fn[Env] App::check_declarations(
         m.name,
         http.verb,
         http.path,
-        seen_http_routes,
+        checks.routes,
+        auto_head=http.verb == Get,
         issues,
       )
     }
@@ -358,9 +385,6 @@ fn[Env] App::check_declarations(
         })
       }
     }
-    for issue in (op.self_check)(strict, all_op_names, targets) {
-      issues.push(issue)
-    }
   }
 
   for route in routes {
@@ -375,9 +399,15 @@ fn[Env] App::check_declarations(
       route.path,
       route.verb,
       route.path,
-      seen_http_routes,
+      checks.routes,
+      auto_head=false,
       issues,
     )
+  }
+  for op in self.ops {
+    for issue in (op.self_check)(strict, all_op_names, targets, checks) {
+      issues.push(issue)
+    }
   }
   issues
 }
@@ -421,6 +451,25 @@ pub fn[Env] App::mcp_tool_count(
     }
   }
   count
+}
+
+///|
+/// Discover operations callable on this HTTP host, including MCP-only tools
+/// when this same registry serves the mounted MCP endpoint.
+pub fn[Env] App::discover_http(
+  self : App[Env],
+  principal? : Principal,
+  local_mcp~ : Bool = false,
+) -> Array[OpMeta] {
+  let out = []
+  for op in self.ops {
+    let m = op.meta
+    if (m.http is Some(_) || (local_mcp && m.mcp is Some(_))) &&
+      access_allows(m.access, principal) {
+      out.push(op.meta())
+    }
+  }
+  out
 }
 
 ///|

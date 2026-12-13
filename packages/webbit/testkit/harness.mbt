@@ -444,46 +444,17 @@ pub fn[I, O, E] build_http_request(
     Ok(s) => s
     Err(e) => return Err(e)
   }
-  let encoded = spec.input.encode(input)
-  let props : Map[String, Json] = match encoded {
-    Object(m) => m
-    _ =>
-      return Err("operation '\{spec.name}' input did not encode to JSON object")
+  let (parts, rest) = match
+    @spec.split_http_input(segments, spec.input.encode(input)) {
+    Ok(pair) => pair
+    Err(msg) => return Err("\{spec.name}: \{msg}")
   }
-  let path_keys : Set[String] = Set([])
-  let path_parts : Array[String] = []
-  for seg in segments {
-    match seg {
-      Static(lit) => path_parts.push(lit)
-      Param(name) => {
-        path_keys.insert(name)
-        match props.get(name) {
-          Some(v) =>
-            match @schema.url_scalar(v) {
-              Some(s) => {
-                if s == "" || s == "." || s == ".." {
-                  return Err(
-                    "path parameter '\{name}' on '\{spec.name}' cannot be empty or a dot segment",
-                  )
-                }
-                path_parts.push(percent_encode_segment(s))
-              }
-              None =>
-                return Err(
-                  "path parameter '\{name}' on '\{spec.name}' is not a scalar",
-                )
-            }
-          None =>
-            return Err("missing path parameter '\{name}' on '\{spec.name}'")
-        }
-      }
+  for i, segment in segments {
+    if segment is Param(_) {
+      parts[i] = percent_encode_segment(parts[i])
     }
   }
-  let concrete_path = if path_parts.length() == 0 {
-    "/"
-  } else {
-    "/" + path_parts.join("/")
-  }
+  let concrete_path = "/" + parts.join("/")
 
   let all_headers = match replay_key {
     Some(k) =>
@@ -498,22 +469,16 @@ pub fn[I, O, E] build_http_request(
     http_bind.verb == Put ||
     http_bind.verb == Patch
   if is_body_verb {
-    let body_map : Map[String, Json] = Map([])
-    for k, v in props {
-      if !path_keys.contains(k) {
-        body_map[k] = v
-      }
-    }
     Ok(
       @http.HttpRequest::json(
         http_bind.verb,
         concrete_path,
-        Json::object(body_map),
+        Json::object(rest),
         headers=all_headers,
       ),
     )
   } else {
-    let query = match spec.input.query_pairs(props, path_keys) {
+    let query = match spec.input.query_pairs(rest, Set([])) {
       Ok(pairs) => pairs
       Err(e) => return Err("\{spec.name} \{e.pointer}: \{e.message}")
     }

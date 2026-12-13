@@ -27,7 +27,10 @@ test "segment router prefers static segments and decodes percent-encoded segment
     _ => abort("expected valid request path")
   }
   match
-    (match_segments(static_pat, actual), match_segments(param_pat, actual)) {
+    (
+      @spec.match_segments(static_pat, actual),
+      @spec.match_segments(param_pat, actual),
+    ) {
     (Some((_, s_score)), Some((params, p_score))) => {
       assert_true(s_score > p_score)
       assert_eq(params.get("id"), Some("export"))
