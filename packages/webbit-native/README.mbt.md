@@ -13,6 +13,14 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters and end-to-end 
   - `cmd/main/` (`+native` executable): dual-mode `--http` / `--stdio` server CLI with post-bind canonical loopback/IPv6 origin derivation.
   - `cmd/web/` (`+js` executable): shared-contract browser WebMCP & progressive-enhancement bundle.
 
+## Startup checks
+
+HTTP verifies the Router at bind and again before accepting connections.
+If the second check fails, the listener closes. STDIO checks the target
+App's common contracts, MCP tools and server configuration before reading
+the first frame. Unused HTTP routes and form bindings are outside that check.
+Finish registration before serving and keep it fixed while running.
+
 ## Consume local candidate archives
 
 Extract both module ZIPs as siblings of your application. Create a parent

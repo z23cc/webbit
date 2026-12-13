@@ -300,7 +300,7 @@ async test "settlement exceptions never release the claim or fabricate a stored 
       let router = @wb.Router::new(
         app,
         authenticator=SettlementActor::{ },
-        config=@wb.RouterConfig::new(deps~, mcp_handler=server.http_handler()),
+        config=@wb.RouterConfig::new(deps~, mcp_mount=server.http_mount()),
       )
       let rpc = router.handle(
         (),

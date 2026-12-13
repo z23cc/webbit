@@ -144,19 +144,46 @@ pub(all) enum McpAuthOutcome {
 }
 
 ///|
-/// Configuration for `Router[Env]` including single ownership of `RuntimeDeps`,
+/// A service's registry, standalone dependencies, configuration check and
+/// dispatcher travel together. The router supplies the resolved dependencies.
+pub struct McpMount[Env] {
+  priv app : @core.App[Env]
+  priv deps : @core.RuntimeDeps
+  priv verify_config : () -> Array[@core.VerifyIssue]
+  priv handle : async (
+    Env,
+    @core.RuntimeDeps,
+    async () -> McpAuthOutcome,
+    HttpRequest,
+  ) -> HttpResponse
+}
+
+///|
+/// Custom adapters must dispatch to `app` using the dependencies passed to
+/// `handle`. For a Webbit MCP server use `server.http_mount()` directly.
+pub fn[Env] McpMount::new(
+  app : @core.App[Env],
+  deps~ : @core.RuntimeDeps,
+  verify_config~ : () -> Array[@core.VerifyIssue],
+  handle~ : async (
+    Env,
+    @core.RuntimeDeps,
+    async () -> McpAuthOutcome,
+    HttpRequest,
+  ) -> HttpResponse,
+) -> McpMount[Env] {
+  { app, deps, verify_config, handle, }
+}
+
+///|
+/// Configuration for `Router[Env]` including local `RuntimeDeps`,
 /// trusted browser origins for Cookie CSRF, discovery mounts, and optional `/mcp`.
 pub struct RouterConfig[Env] {
   priv trusted_origins : Array[String]
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
-  mcp_handler : (async (
-    Env,
-    @core.RuntimeDeps,
-    async () -> McpAuthOutcome,
-    HttpRequest,
-  ) -> HttpResponse)?
+  mcp_mount : McpMount[Env]?
 }
 
 ///|
@@ -166,19 +193,14 @@ pub fn[Env] RouterConfig::new(
   discovery~ : DiscoveryConfig = DiscoveryConfig::new(),
   deps~ : @core.RuntimeDeps = @core.RuntimeDeps::default(),
   mount_discovery~ : Bool = true,
-  mcp_handler? : async (
-    Env,
-    @core.RuntimeDeps,
-    async () -> McpAuthOutcome,
-    HttpRequest,
-  ) -> HttpResponse,
+  mcp_mount? : McpMount[Env],
 ) -> RouterConfig[Env] {
   {
     trusted_origins: trusted_origins.copy(),
     discovery,
     deps,
     mount_discovery,
-    mcp_handler,
+    mcp_mount,
   }
 }
 
@@ -197,6 +219,8 @@ pub struct Router[Env] {
   app : @core.App[Env]
   priv authenticator : &@core.Authenticator?
   priv config : RouterConfig[Env]
+  priv local_mcp : Bool
+  priv raw_decls : Array[@core.RawRouteDecl]
   priv raw_routes : Array[CompiledRawRoute[Env]]
 }
 
@@ -208,7 +232,9 @@ pub fn[Env] Router::new(
   authenticator? : &@core.Authenticator,
   config~ : RouterConfig[Env] = RouterConfig::new(),
 ) -> Router[Env] {
-  { app, authenticator, config, raw_routes: [], }
+  let local_mcp = config.mcp_mount is Some(mount) &&
+    app.same_registry(mount.app)
+  { app, authenticator, config, local_mcp, raw_decls: [], raw_routes: [], }
 }
 
 ///|
@@ -223,31 +249,90 @@ fn[Env] Router::compile_live_ops(self : Router[Env]) -> Array[CompiledOpRoute] {
 }
 
 ///|
-/// Register a `RawRoute[Env]` on the router and register its `RawRouteDecl` on
-/// `App` so `verify()` checks route collisions and reserved paths automatically.
+/// Keep even malformed declarations for verification on this listener.
 pub fn[Env] Router::raw_route(
   self : Router[Env],
   route : RawRoute[Env],
 ) -> Unit {
-  self.app.register_raw_decl(route.decl)
+  self.raw_decls.push(route.decl)
   if @spec.parse_route_path(route.decl.path) is Ok(segs) {
     self.raw_routes.push({ route, segments: segs, })
   }
 }
 
 ///|
-/// Run full static verification (`App::verify` + `/llms.txt` token budget).
+/// Resolve the same dependencies for startup checks and direct Sans-IO calls.
+fn[Env] Router::mcp_deps(
+  self : Router[Env],
+  mount : McpMount[Env],
+) -> Result[@core.RuntimeDeps, @core.VerifyIssue] {
+  if self.local_mcp {
+    return Ok(self.config.deps)
+  }
+  if self.config.deps.idempotency is Some(host_store) &&
+    mount.deps.idempotency is Some(target) {
+    // Trait wrappers can be freshly allocated on each conversion on JS and Wasm.
+    guard host_store.replay_namespace() is Some(a) &&
+      target.replay_namespace() is Some(b) else {
+      return Err(
+        @core.VerifyIssue::new(
+          op_name="/mcp",
+          code="verify.unverified_replay_store",
+          message="both stores must identify their replay namespaces for a cross-App mount",
+        ),
+      )
+    }
+    if physical_equal(a, b) {
+      return Err(
+        @core.VerifyIssue::new(
+          op_name="/mcp",
+          code="verify.shared_replay_store",
+          message="different Apps must use independent replay namespaces",
+        ),
+      )
+    }
+  }
+  Ok(mount.deps)
+}
+
+///|
+/// Check local HTTP and WebMCP bindings, routes, discovery budget and the
+/// actual MCP service. Unmounted projections are outside this check.
 pub fn[Env] Router::verify(
   self : Router[Env],
   strict~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
-  let issues = self.app.verify(strict~)
+  let issues = self.app.verify_http(
+    self.raw_decls,
+    local_mcp=self.local_mcp,
+    strict~,
+  )
+  if self.config.mcp_mount is Some(mount) {
+    if !self.local_mcp {
+      for issue in mount.app.verify_mcp(strict~) {
+        issues.push(
+          @core.VerifyIssue::new(
+            op_name=issue.op_name,
+            code=issue.code,
+            message="external MCP app: \{issue.message}",
+          ),
+        )
+      }
+    }
+    for issue in (mount.verify_config)() {
+      issues.push(issue)
+    }
+    if self.mcp_deps(mount) is Err(issue) {
+      issues.push(issue)
+    }
+  }
   if self.config.mount_discovery {
     for
       issue in verify_discovery_budget(
         self.app,
         self.config.discovery,
-        mcp_mounted=self.config.mcp_handler is Some(_),
+        mcp_mounted=self.config.mcp_mount is Some(_),
+        include_mcp_names=self.local_mcp,
       ) {
       issues.push(issue)
     }
@@ -556,23 +641,30 @@ async fn[Env] Router::dispatch(
   req : HttpRequest,
   trace_target : Ref[String],
 ) -> HttpResponse {
-  let mcp_mounted = self.config.mcp_handler is Some(_)
   if split_and_decode_request_path(req.path) is Some(Ok(["mcp"])) {
     trace_target.val = "/mcp"
-    match self.config.mcp_handler {
-      Some(handler) =>
-        return handler(
+    match self.config.mcp_mount {
+      Some(mount) => {
+        let deps = match self.mcp_deps(mount) {
+          Ok(deps) => deps
+          Err(issue) =>
+            return HttpResponse::problem(
+              @spec.Fault::internal("invalid MCP mount", hint=issue.message),
+            )
+        }
+        return (mount.handle)(
           env,
-          self.config.deps,
+          deps,
           () => self.authenticate_for_mcp(req),
           req,
         )
+      }
       None =>
         return HttpResponse::problem(
           @spec.Fault::not_found(
             code="mcp.not_mounted",
             message="MCP handler is not mounted on this router",
-            hint="Mount webbit/mcp via RouterConfig::new(mcp_handler=...).",
+            hint="Mount webbit/mcp via RouterConfig::new(mcp_mount=server.http_mount()).",
           ),
         )
     }
@@ -638,7 +730,8 @@ async fn[Env] Router::dispatch(
       self.app,
       self.config.discovery,
       principal?,
-      mcp_mounted~,
+      mcp_mounted=self.config.mcp_mount is Some(_),
+      include_mcp_names=self.local_mcp,
     )
     let headers = discovery_cache_headers(principal)
     return HttpResponse::text(

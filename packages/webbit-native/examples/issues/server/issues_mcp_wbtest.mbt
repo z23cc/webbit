@@ -29,7 +29,7 @@ fn build_issues_mcp_stack(
         description="Agent-first issue tracker",
       ),
       deps=router_deps,
-      mcp_handler=mcp.http_handler(),
+      mcp_mount=mcp.http_mount(),
     ),
   )
   (router, mcp)

@@ -370,7 +370,7 @@ pub fn build_issues_stack(
         description="Reference agent-first issue tracker",
       ),
       deps~,
-      mcp_handler=mcp.http_handler(),
+      mcp_mount=mcp.http_mount(),
     ),
   )
   register_issues_sse_route(router)

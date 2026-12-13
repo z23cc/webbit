@@ -174,7 +174,7 @@ fn build_runtime_test_stack(
     config=@wb.RouterConfig::new(
       discovery=@wb.DiscoveryConfig::new(title="Runtime Test", version="1.0.0"),
       deps~,
-      mcp_handler=mcp.http_handler(),
+      mcp_mount=mcp.http_mount(),
     ),
   )
   router.raw_route(

@@ -90,7 +90,7 @@ pub struct Op[Env] {
     RuntimeDeps,
     () -> Result[RequestMeta, @spec.Fault],
   ) -> Result[Json, @spec.Fault]
-  priv self_check : (Bool, Set[String]) -> Array[VerifyIssue]
+  priv self_check : (Bool, Set[String], Projections) -> Array[VerifyIssue]
 }
 
 ///|
@@ -131,6 +131,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   let self_check = fn(
     strict : Bool,
     all_op_names : Set[String],
+    targets : Projections,
   ) -> Array[VerifyIssue] {
     let issues : Array[VerifyIssue] = []
     let push_issue = fn(code : String, message : String) {
@@ -148,14 +149,17 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         )
       }
     }
-    if (spec.http is Some(_) || spec.mcp is Some(_) || spec.webmcp is Some(_)) &&
-      !spec.input.is_object() {
+    let check_http = !(targets is McpOnly)
+    let http_bound = check_http &&
+      (spec.http is Some(_) || spec.webmcp is Some(_))
+    let mcp_bound = !(targets is HttpOnly) && spec.mcp is Some(_)
+    if (http_bound || mcp_bound) && !spec.input.is_object() {
       push_issue(
         "verify.non_object_input", "HTTP, MCP, and WebMCP bound operations must declare an object root input schema",
       )
     }
     let path_params : Set[String] = Set([])
-    if spec.http is Some(http) {
+    if check_http && spec.http is Some(http) {
       if spec.effect != ReadOnly && http.verb.is_safe() {
         push_issue(
           "verify.unsafe_effect_on_safe_method",
@@ -207,7 +211,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         }
       }
     }
-    if spec.webmcp is Some(wm) {
+    if check_http && spec.webmcp is Some(wm) {
       if wm.auto_submit && spec.effect != ReadOnly {
         push_issue(
           "verify.webmcp_unsafe_autosubmit", "WebMCP auto_submit=true is forbidden for non-ReadOnly operations",

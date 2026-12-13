@@ -26,7 +26,7 @@ async test "live native runtime: real TCP HTTP + Streamable HTTP MCP + OS-pipe S
         description="Agent-first issue tracker",
       ),
       deps~,
-      mcp_handler=mcp.http_handler(),
+      mcp_mount=mcp.http_mount(),
     ),
   )
   register_issues_sse_route(router)

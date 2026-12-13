@@ -95,7 +95,7 @@ fn mcp_problem(
 /// 2. Supplied `MCP-Protocol-Version` header validation -> `400` across ALL verbs.
 /// 3. Verb gate (`OPTIONS -> 204`, non-`POST -> 405 Allow: POST, OPTIONS`), JSON `Content-Type` (`415`), `Idempotency-Key` (`400`).
 /// 4. Lazy `resolve_auth()` (Bearer / Cookie + CSRF) -> `401`/`403` on failure.
-/// 5. Stateless JSON-RPC 2.0 dispatch sharing `deps` from `RouterConfig`.
+/// 5. Stateless JSON-RPC 2.0 dispatch with the supplied or standalone dependencies.
 /// Note: in this stateless HTTP profile, `notifications/cancelled` returns `202`
 /// without cross-request in-flight task tracking; use STDIO `InFlightRegistry`
 /// or stateful sessions for cooperative cancellation.
@@ -236,17 +236,14 @@ pub async fn[Env] McpServer::handle_http(
 }
 
 ///|
-/// Produce a closure ready to pass to `RouterConfig::new(mcp_handler=...)`.
-/// Threads `RouterConfig.deps` and lazy auth directly into `handle_http`.
-pub fn[Env] McpServer::http_handler(
-  self : McpServer[Env],
-) -> async (
-  Env,
-  @core.RuntimeDeps,
-  async () -> @http.McpAuthOutcome,
-  @http.HttpRequest,
-) -> @http.HttpResponse {
-  async fn(env, router_deps, resolve_auth, req) {
-    self.handle_http(env, req, deps=router_deps, resolve_auth~)
-  }
+/// Bind this server for `RouterConfig::new(mcp_mount=server.http_mount())`.
+pub fn[Env] McpServer::http_mount(self : McpServer[Env]) -> @http.McpMount[Env] {
+  @http.McpMount::new(
+    self.app,
+    deps=self.config.deps,
+    verify_config=() => self.verify(),
+    handle=(env, deps, resolve_auth, req) => {
+      self.handle_http(env, req, deps~, resolve_auth~)
+    },
+  )
 }

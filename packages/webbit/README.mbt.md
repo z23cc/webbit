@@ -99,13 +99,35 @@ handler. For writes, check any expected record version atomically with the
 change. A replay key deduplicates retries within its scope and retention
 window. It cannot prevent a second editor from overwriting stale data.
 
-In tests, assert `router.verify(strict=true) == []` or use `app.verify` for
-an application without HTTP. Inspect each issue's `op_name`, `code` and
+In tests, assert `app.verify(strict=true) == []` for all declarations and
+`router.verify(strict=true) == []` for each HTTP listener.
+Inspect each issue's `op_name`, `code` and
 `message` on failure. Missing samples and missing remediation hints are
 reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 `app.call(spec, env, input)` takes three positional arguments even if the
 environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
 entry point. Keep the shared spec free of native and DOM dependencies.
+
+## Mounting HTTP and MCP
+
+Replace `mcp_handler=mcp.http_handler()` with
+`mcp_mount=mcp.http_mount()` in `RouterConfig::new`. The mount carries the
+target registry, configuration check, runtime dependencies and dispatcher.
+Custom adapters using `McpMount::new` must keep those four in sync and use
+the supplied dependencies and lazy authentication callback.
+
+- Each Router owns its raw routes. `app.register_raw_decl` adds a declaration
+  for `app.verify` only. Register the live page on its Router with `raw_route`.
+- `router.verify` checks HTTP, WebMCP, the local raw routes and discovery
+  budget, plus the mounted MCP service. Use `TestHarness::verify` to check
+  the harness and all App declarations together.
+- With the same App, MCP HTTP shares the Router's replay store and trace
+  sink. Pass the same dependencies to `McpConfig` for in-process STDIO
+  to share that history too.
+- With a different App of the same environment type, MCP HTTP uses the
+  target's own `McpConfig.deps`. The Router still supplies the request
+  identity and environment. Follow the `/mcp` link in `/llms.txt` and use
+  `tools/list` to discover the target's tools.
 
 ## URL query inputs
 
@@ -201,7 +223,16 @@ Replace `StoredReplay.output` with `StoredReplay.outcome` and construct records
 with `StoredReplay::new(digest_sha256~, outcome~)`. Persist both
 `ReplayOutcome::Succeeded(Json)` and `ReplayOutcome::OutputContractViolation`.
 Isolate mutable JSON on write and read. Preserve the historical outcome on
-replay. The `IdempotencyStore` methods are unchanged.
+replay. The claim and settlement methods are unchanged.
+
+When both sides of a cross-App mount use replay, each store must implement
+`replay_namespace()` and return a stable `Some(Ref[Unit])` for its storage
+namespace. The memory store does this automatically. Wrappers must share the
+same reference for the same namespace. Creating a fresh token on each call
+or per wrapper defeats the check. A missing token (the default) or a shared
+token blocks this mount. Verify external storage isolation by writing and
+replaying the same key in both orders. Webbit cannot infer the backing
+namespace from two independent clients.
 
 Before migrating retained keys, drain in-flight writes and account for
 digests that change when defaults are normalized. Keep the original binding

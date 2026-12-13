@@ -4,6 +4,7 @@ package "z23cc/webbit/core"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "moonbitlang/core/ref",
   "z23cc/webbit/spec",
 }
 
@@ -44,7 +45,10 @@ pub fn[Env] App::list_toolsets(Self[Env], principal? : Principal, mcp_only? : Bo
 pub fn[Env] App::mcp_tool_count(Self[Env], principal? : Principal) -> Int32
 pub fn[Env] App::new() -> Self[Env]
 pub fn[Env] App::register_raw_decl(Self[Env], RawRouteDecl) -> Unit
+pub fn[Env] App::same_registry(Self[Env], Self[Env]) -> Bool
 pub fn[Env] App::verify(Self[Env], strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::verify_http(Self[Env], Array[RawRouteDecl], local_mcp~ : Bool, strict? : Bool) -> Array[VerifyIssue]
+pub fn[Env] App::verify_mcp(Self[Env], strict? : Bool) -> Array[VerifyIssue]
 
 pub struct AuthInput {
   verb : @spec.HttpMethod
@@ -233,6 +237,7 @@ pub(open) trait Authenticator {
 }
 
 pub(open) trait IdempotencyStore {
+  fn replay_namespace(Self) -> @ref.Ref[Unit]? = _
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
   async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel

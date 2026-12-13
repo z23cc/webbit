@@ -236,22 +236,24 @@ pub fn[Env] TestHarness::new(
       discovery~,
       deps~,
       mount_discovery~,
-      mcp_handler=mcp.http_handler(),
+      mcp_mount=mcp.http_mount(),
     ),
   )
   { app, router, mcp, clock, store, trace, deps, }
 }
 
 ///|
-/// Collect all static verification issues across `Router::verify` (covering
-/// `App::verify`, route overlaps, and `/llms.txt` budget) AND `McpServer::verify`.
+/// Review the App's declarations as well as the routes and MCP service installed
+/// on the harness. The harness always mounts its own App.
 pub fn[Env] TestHarness::verify(
   self : TestHarness[Env],
   strict~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
   let issues = self.router.verify(strict~)
-  for issue in self.mcp.verify() {
-    issues.push(issue)
+  for issue in self.app.verify(strict~) {
+    if !issues.contains(issue) {
+      issues.push(issue)
+    }
   }
   issues
 }

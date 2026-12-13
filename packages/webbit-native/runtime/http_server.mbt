@@ -1439,8 +1439,8 @@ async fn[Env] NativeHttpServer::serve_connection(
 /// Re-verifies `router.verify(strict=true)` before accepting connections and closes
 /// the listening socket automatically on exit.
 pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit {
-  verify_router_startup(self.router)
   defer self.close()
+  verify_router_startup(self.router)
   let conn_sem : @async.Semaphore? = self.config.max_connections.map(n => {
     @async.Semaphore(n)
   })

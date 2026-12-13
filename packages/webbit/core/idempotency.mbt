@@ -86,9 +86,17 @@ pub(all) enum BeginReplay {
 /// - Core does NOT call `abort` if `complete` fails after the handler already
 ///   committed, preserving at-most-once semantics.
 pub(open) trait IdempotencyStore {
+  /// A stable token shared by all handles to one replay namespace. Required
+  /// only when two different Apps both enable replay on the same Router.
+  fn replay_namespace(Self) -> Ref[Unit]? = _
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
   async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel
+}
+
+///|
+impl IdempotencyStore with fn replay_namespace(_) {
+  None
 }
 
 ///|
@@ -111,6 +119,7 @@ priv enum MemorySlot {
 /// `complete`/`abort`, and monotonic `ttl_ms` expiry for completed results.
 /// Requires an explicit `now_ms` clock.
 pub struct MemoryIdempotencyStore {
+  priv space : Ref[Unit]
   priv slots : Map[ReplayScope, MemorySlot]
   priv now_ms : () -> Int64
   priv mut next_token : Int64
@@ -121,7 +130,14 @@ pub struct MemoryIdempotencyStore {
 pub fn MemoryIdempotencyStore::new(
   now_ms~ : () -> Int64,
 ) -> MemoryIdempotencyStore {
-  { slots: Map([]), now_ms, next_token: 1L, }
+  { space: { val: (), }, slots: Map([]), now_ms, next_token: 1L, }
+}
+
+///|
+pub impl IdempotencyStore for MemoryIdempotencyStore with fn replay_namespace(
+  self,
+) {
+  Some(self.space)
 }
 
 ///|

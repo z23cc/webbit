@@ -42,9 +42,8 @@ fn is_implemented_version(ver : String) -> Bool {
 
 ///|
 /// Configuration for `McpServer[Env]`.
-/// When mounted on `Router` via `mcp.http_handler()`, HTTP requests automatically
-/// inherit `RouterConfig.deps` as the single source of truth for idempotency and
-/// tracing; `deps` on `McpConfig` is used for standalone / STDIO sessions.
+/// A same-App HTTP mount uses `RouterConfig.deps`. External mounts,
+/// standalone requests and STDIO sessions use this server's dependencies.
 pub struct McpConfig {
   server_info : ServerInfo
   exposure : ExposureMode

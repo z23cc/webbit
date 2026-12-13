@@ -220,10 +220,62 @@ fn check_route_registration(
 }
 
 ///|
-/// Static graph verification executed inside `moon test` and at server startup.
+/// True when both handles refer to the same live operation registry.
+pub fn[Env] App::same_registry(self : App[Env], other : App[Env]) -> Bool {
+  physical_equal(self.ops, other.ops)
+}
+
+///|
+priv enum Projections {
+  HttpOnly
+  McpOnly
+  HttpAndMcp
+}
+
+///|
+/// Review all declarations, including raw routes registered directly on this App.
+/// Use Router::verify to check the routes installed on an individual listener.
 pub fn[Env] App::verify(
   self : App[Env],
   strict~ : Bool = true,
+) -> Array[VerifyIssue] {
+  self.check_declarations(HttpAndMcp, self.raw_routes, strict)
+}
+
+///|
+/// Check one HTTP host's routes and WebMCP bindings, optionally serving its own MCP tools.
+pub fn[Env] App::verify_http(
+  self : App[Env],
+  routes : Array[RawRouteDecl],
+  local_mcp~ : Bool,
+  strict~ : Bool = true,
+) -> Array[VerifyIssue] {
+  self.check_declarations(
+    if local_mcp {
+      HttpAndMcp
+    } else {
+      HttpOnly
+    },
+    routes,
+    strict,
+  )
+}
+
+///|
+/// Check an MCP host independently of HTTP routes and browser projections.
+pub fn[Env] App::verify_mcp(
+  self : App[Env],
+  strict~ : Bool = true,
+) -> Array[VerifyIssue] {
+  self.check_declarations(McpOnly, [], strict)
+}
+
+///|
+fn[Env] App::check_declarations(
+  self : App[Env],
+  targets : Projections,
+  routes : Array[RawRouteDecl],
+  strict : Bool,
 ) -> Array[VerifyIssue] {
   let issues : Array[VerifyIssue] = []
   let seen_names : Set[String] = Set([])
@@ -259,7 +311,7 @@ pub fn[Env] App::verify(
         message: "op summary must not be empty",
       })
     }
-    if m.http is Some(http) {
+    if !(targets is McpOnly) && m.http is Some(http) {
       check_route_registration(
         m.name,
         http.verb,
@@ -268,7 +320,7 @@ pub fn[Env] App::verify(
         issues,
       )
     }
-    if m.mcp is Some(mcp) {
+    if !(targets is HttpOnly) && m.mcp is Some(mcp) {
       let tool_name = mcp.resolved_name(m.name)
       if !is_wire_safe_tool_name(tool_name) {
         issues.push({
@@ -290,7 +342,7 @@ pub fn[Env] App::verify(
         })
       }
     }
-    if m.webmcp is Some(wm) {
+    if !(targets is McpOnly) && m.webmcp is Some(wm) {
       let tool_name = wm.resolved_name(m.name)
       if !is_wire_safe_tool_name(tool_name) || tool_name.length() > 64 {
         issues.push({
@@ -306,12 +358,12 @@ pub fn[Env] App::verify(
         })
       }
     }
-    for issue in (op.self_check)(strict, all_op_names) {
+    for issue in (op.self_check)(strict, all_op_names, targets) {
       issues.push(issue)
     }
   }
 
-  for route in self.raw_routes {
+  for route in routes {
     if route.reason.trim().to_owned() == "" {
       issues.push({
         op_name: route.path,

@@ -85,7 +85,7 @@ pub struct McpServer[Env] {
 pub async fn[Env] McpServer::dispatch_json(Self[Env], Env, @core.Principal?, @json.Json, header_replay_key? : String, deps? : @core.RuntimeDeps, protocol_version? : String) -> McpDispatchOutcome
 pub async fn[Env] McpServer::dispatch_raw(Self[Env], Env, @core.Principal?, String, header_replay_key? : String, deps? : @core.RuntimeDeps, protocol_version? : String) -> McpDispatchOutcome
 pub async fn[Env] McpServer::handle_http(Self[Env], Env, @http.HttpRequest, deps? : @core.RuntimeDeps, resolve_auth? : async () -> @http.McpAuthOutcome) -> @http.HttpResponse
-pub fn[Env] McpServer::http_handler(Self[Env]) -> async (Env, @core.RuntimeDeps, async () -> @http.McpAuthOutcome, @http.HttpRequest) -> @http.HttpResponse
+pub fn[Env] McpServer::http_mount(Self[Env]) -> @http.McpMount[Env]
 pub fn[Env] McpServer::new(@core.App[Env], config? : McpConfig) -> Self[Env]
 pub fn[Env] McpServer::verify(Self[Env]) -> Array[@core.VerifyIssue]
 

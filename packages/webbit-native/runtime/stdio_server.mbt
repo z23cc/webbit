@@ -100,7 +100,7 @@ fn extract_inline_request_id(parsed : Json) -> @wb.JsonRpcId? {
 fn[Env] verify_stdio_startup(
   session : @wb.StdioSession[Env],
 ) -> Unit raise RuntimeError {
-  let issues = session.server.app.verify(strict=true)
+  let issues = session.server.app.verify_mcp(strict=true)
   for issue in session.server.verify() {
     issues.push(issue)
   }

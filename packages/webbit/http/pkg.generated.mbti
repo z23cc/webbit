@@ -25,7 +25,7 @@ pub fn is_json_content_type(String) -> Bool
 
 pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
 
-pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool) -> String
+pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, mcp_mounted? : Bool, include_mcp_names? : Bool) -> String
 
 pub fn[Env] render_openapi_json(@core.App[Env], DiscoveryConfig, principal? : @core.Principal) -> @json.Json
 
@@ -33,7 +33,7 @@ pub fn sse_heartbeat() -> Bytes
 
 pub fn verb_to_string(@spec.HttpMethod) -> String
 
-pub fn[Env] verify_discovery_budget(@core.App[Env], DiscoveryConfig, mcp_mounted? : Bool) -> Array[@core.VerifyIssue]
+pub fn[Env] verify_discovery_budget(@core.App[Env], DiscoveryConfig, mcp_mounted? : Bool, include_mcp_names? : Bool) -> Array[@core.VerifyIssue]
 
 // Errors
 
@@ -92,6 +92,11 @@ pub(all) enum McpAuthOutcome {
   Rejected(HttpResponse)
 }
 
+pub struct McpMount[Env] {
+  // private fields
+}
+pub fn[Env] McpMount::new(@core.App[Env], deps~ : @core.RuntimeDeps, verify_config~ : () -> Array[@core.VerifyIssue], handle~ : async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse) -> Self[Env]
+
 pub struct MemoryBodySink {
   chunks : Array[Bytes]
   mut flushes : Int32
@@ -122,10 +127,10 @@ pub struct RouterConfig[Env] {
   discovery : DiscoveryConfig
   deps : @core.RuntimeDeps
   mount_discovery : Bool
-  mcp_handler : (async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse)?
+  mcp_mount : McpMount[Env]?
   // private fields
 }
-pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_handler? : async (Env, @core.RuntimeDeps, async () -> McpAuthOutcome, HttpRequest) -> HttpResponse) -> Self[Env]
+pub fn[Env] RouterConfig::new(trusted_origins? : Array[String], discovery? : DiscoveryConfig, deps? : @core.RuntimeDeps, mount_discovery? : Bool, mcp_mount? : McpMount[Env]) -> Self[Env]
 pub fn[Env] RouterConfig::trusted_origins(Self[Env]) -> Array[String]
 
 #derive(Eq, @debug.Debug)

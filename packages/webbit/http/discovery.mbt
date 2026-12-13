@@ -38,6 +38,7 @@ pub fn[Env] render_llms_txt(
   config : DiscoveryConfig,
   principal? : @core.Principal,
   mcp_mounted~ : Bool = false,
+  include_mcp_names~ : Bool = true,
 ) -> String {
   let buf = StringBuilder()
   buf.write_string("# \{config.title} (v\{config.version})\n\n")
@@ -69,7 +70,7 @@ pub fn[Env] render_llms_txt(
       if op.http is Some(h) {
         line = "\{line} [\{verb_to_string(h.verb)} \{h.path}]"
       }
-      if mcp_mounted && op.mcp is Some(m) {
+      if mcp_mounted && include_mcp_names && op.mcp is Some(m) {
         line = "\{line} [mcp:\{m.resolved_name(op.name)}]"
       }
       let idem = if op.idempotent { ", idempotent" } else { "" }
@@ -304,8 +305,9 @@ pub fn[Env] verify_discovery_budget(
   app : @core.App[Env],
   config : DiscoveryConfig,
   mcp_mounted~ : Bool = false,
+  include_mcp_names~ : Bool = true,
 ) -> Array[@core.VerifyIssue] {
-  let txt = render_llms_txt(app, config, mcp_mounted~)
+  let txt = render_llms_txt(app, config, mcp_mounted~, include_mcp_names~)
   if txt.length() > config.llms_max_chars {
     [
       @core.VerifyIssue::new(

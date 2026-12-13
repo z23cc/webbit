@@ -83,6 +83,7 @@ pub using @http {
   render_llms_txt,
   render_openapi_json,
   type McpAuthOutcome,
+  type McpMount,
   type RouterConfig,
   type Router,
 }
