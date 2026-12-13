@@ -3,6 +3,7 @@ pub using @schema {
   type Schema,
   type FieldError,
   type ObjectBuilder,
+  type RecordBuilder,
   type ObjectReader,
   type FieldKey,
   type ReaderError,
@@ -16,6 +17,7 @@ pub using @schema {
   map,
   empty_object,
   object,
+  record,
 }
 
 ///|

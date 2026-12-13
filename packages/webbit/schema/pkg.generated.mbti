@@ -50,6 +50,8 @@ pub fn[T] nullable(Schema[T], desc? : String) -> Schema[T?]
 
 pub fn[S] object((ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError, strict? : Bool, desc? : String) -> Schema[S]
 
+pub fn[S, A, Next] record((A) -> Next, (RecordBuilder[S, (A) -> Next]) -> RecordBuilder[S, S], strict? : Bool, desc? : String) -> Schema[S]
+
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> Schema[String]
 
 pub fn unwrap_nullable_schema(@json.Json) -> @json.Json
@@ -84,6 +86,13 @@ pub struct ObjectReader {
   // private fields
 }
 pub fn[A] ObjectReader::get(Self, FieldKey[A]) -> A raise ReaderError
+
+pub struct RecordBuilder[S, Next] {
+  // private fields
+}
+pub fn[S, A, Next] RecordBuilder::opt(Self[S, (A?) -> Next], String, Schema[A], (S) -> A?, desc? : String, secret? : Bool) -> Self[S, Next]
+pub fn[S, A, Next] RecordBuilder::req(Self[S, (A) -> Next], String, Schema[A], (S) -> A, desc? : String, secret? : Bool) -> Self[S, Next]
+pub fn[S, A, Next] RecordBuilder::req_default(Self[S, (A) -> Next], String, Schema[A], A, (S) -> A, desc? : String, secret? : Bool) -> Self[S, Next]
 
 pub struct Schema[T] {
   // private fields

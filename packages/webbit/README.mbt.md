@@ -18,7 +18,9 @@ put the extracted core and your application in the same `moon.work`.
    recovery hint and, for field errors, a JSON pointer such as `/id`.
 2. Use an object input for HTTP and MCP. Declare each path parameter as a
    top-level scalar. Use `@wb.empty_object()` for a parameterless operation.
-   The same builder supplies encoding, decoding, field descriptions and redaction.
+   Use `@wb.record` for a straightforward DTO. Each field supplies one
+   constructor argument, in order. Webbit checks every field before running
+   the constructor. The same fields drive encoding, validation and redaction.
 3. Set the effect, opt into each binding, and supply example inputs, outputs and
    errors. This complete spec is also used by the archive consumer tests.
 
@@ -60,13 +62,11 @@ pub fn get_book_spec() -> @wb.OpSpec[BookInput, Book, CatalogError] {
     summary="Get a book by ID",
     effect=ReadOnly,
     idempotent=true,
-    input=@wb.object(b => {
-      let id = b.req("id", @wb.string(min_len=1), book => book.id)
-      r => { id: r.get(id), }
+    input=@wb.record(id => BookInput::{ id, }, b => {
+      b.req("id", @wb.string(min_len=1), v => v.id)
     }),
-    output=@wb.object(b => {
-      let title = b.req("title", @wb.string(min_len=1), book => book.title)
-      r => { title: r.get(title), }
+    output=@wb.record(title => Book::{ title, }, b => {
+      b.req("title", @wb.string(min_len=1), v => v.title)
     }),
     http=@wb.HttpBind::new(Get, "/books/{id}"),
     mcp=@wb.McpBind::default(),
@@ -211,15 +211,14 @@ pub fn take_spec() -> @wb.OpSpec[Take, Balance, StockError] {
     effect=Mutating,
     idempotent=false,
     replay=Required,
-    input=@wb.object(b => {
-      let id = b.req("id", @wb.string(min_len=1), v => v.id)
-      let qty = b.req("qty", @wb.int(min=1), v => v.qty)
-      let note = b.opt("note", @wb.string(max_len=20), v => v.note)
-      r => { id: r.get(id), qty: r.get(qty), note: r.get(note), }
+    input=@wb.record(id => qty => note => Take::{ id, qty, note, }, b => {
+      b
+      .req("id", @wb.string(min_len=1), v => v.id)
+      .req("qty", @wb.int(min=1), v => v.qty)
+      .opt("note", @wb.string(max_len=20), v => v.note)
     }),
-    output=@wb.object(b => {
-      let remaining = b.req("remaining", @wb.int(min=0), v => v.remaining)
-      r => { remaining: r.get(remaining), }
+    output=@wb.record(remaining => Balance::{ remaining, }, b => {
+      b.req("remaining", @wb.int(min=0), v => v.remaining)
     }),
     http=@wb.HttpBind::new(Post, "/items/{id}/take"),
     mcp=@wb.McpBind::default(),
@@ -229,6 +228,18 @@ pub fn take_spec() -> @wb.OpSpec[Take, Balance, StockError] {
   )
 }
 ```
+
+Read `id => qty => note => Take::{ id, qty, note, }` from left to right.
+The first `.req` supplies `id`, the second supplies `qty`, and `.opt` supplies
+`note`. Each getter (such as `v => v.qty`) reads the same field for encoding.
+Use `.req_default("qty", @wb.int(min=1), 1, v => v.qty)` if an omitted
+quantity should mean one. A supplied `null` still fails validation.
+
+When adding a field, update the DTO, the constructor and its chain together.
+The compiler checks the number and types of the arguments. Use distinct
+sample values for same-typed fields so strict verification can detect swaps.
+If you prefer to assemble by name, use `@wb.object` with typed handles.
+Both constructors produce the same `Schema` for equivalent mappings.
 
 ### Bind the handler
 
@@ -294,8 +305,17 @@ in the test file. For a real listener provide a real authenticator and a
 replay store, then verify the listener [before startup](#mounting-http-and-mcp).
 
 `check_three_transport_replay_parity` checks the traces, typed responses and
-write count on each leg. Use `assert_eq` for typed outcomes and `fault_view()`
-for fault codes. The test-only imports above use `for "wbtest"` for
+write count on each leg. For a successful deduction, this helper and
+`h.call` return `Ok(balance)`. Assert `Ok(200, balance)` for `h.http_call`
+and `ToolOk(balance)` for `h.mcp_http_call`.
+
+Use `fault_view()` to inspect `status`, `code` and `pointer` on failure.
+For example, a zero quantity with a valid key yields `422 input.invalid`
+at `/qty`. An authenticated caller missing the required scope gets
+`403 auth.forbidden`. Check the successful result directly because
+a missing fault alone does not prove the response decoded correctly.
+
+The test-only imports above use `for "wbtest"` for
 `*_wbtest.mbt`. A black-box `*_test.mbt` uses `for "test"` instead.
 
 `stock/server/take_wbtest.mbt`
@@ -339,6 +359,14 @@ async test "stock replays one deduction across transports" {
     replay_key="order-1",
   )
   assert_eq(direct, Ok({ remaining: 3, }))
+  assert_eq(
+    h.http_call(spec, stock, input, replay_key="order-1"),
+    Ok(200, { remaining: 3, }),
+  )
+  assert_eq(
+    h.mcp_http_call(spec, stock, input, replay_key="order-1"),
+    ToolOk({ remaining: 3, }),
+  )
   let missing = h.http_call(spec, stock, input)
   assert_eq(
     missing.fault_view().map(f => (f.status, f.code)),

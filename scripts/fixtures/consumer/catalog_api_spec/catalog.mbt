@@ -35,13 +35,11 @@ pub fn get_book_spec() -> @wb.OpSpec[BookInput, Book, CatalogError] {
     summary="Get a book by ID",
     effect=ReadOnly,
     idempotent=true,
-    input=@wb.object(b => {
-      let id = b.req("id", @wb.string(min_len=1), book => book.id)
-      r => { id: r.get(id), }
+    input=@wb.record(id => BookInput::{ id, }, b => {
+      b.req("id", @wb.string(min_len=1), v => v.id)
     }),
-    output=@wb.object(b => {
-      let title = b.req("title", @wb.string(min_len=1), book => book.title)
-      r => { title: r.get(title), }
+    output=@wb.record(title => Book::{ title, }, b => {
+      b.req("title", @wb.string(min_len=1), v => v.title)
     }),
     http=@wb.HttpBind::new(Get, "/books/{id}"),
     mcp=@wb.McpBind::default(),

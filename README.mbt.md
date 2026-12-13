@@ -136,7 +136,11 @@ echo "$demo/stock"
 ```
 
 Edit `stock/stock_api_spec/take.mbt` for the contract and `stock/server/app.mbt`
-for the handler. The deduction uses `replay=Required`, so an authorized call
+for the handler. In `@wb.record`, declare fields in the order the constructor
+takes them. Each field supplies one argument after validation. For mappings
+that need named field handles, use `@wb.object`.
+
+The deduction uses `replay=Required`, so an authorized call
 without a key fails before any mutation. The Issues demo uses the default
 `replay=Optional`, so unkeyed writes execute independently.
 [Choosing a write contract](packages/webbit/README.mbt.md#choosing-a-write-contract)

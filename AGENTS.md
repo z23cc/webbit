@@ -17,9 +17,9 @@ For a complete write, start from [the tested stock example](packages/webbit/READ
 `scripts/verify_packages.py` extracts its exact files from the packaged README and
 runs them in a separate workspace. Edit that guide to change the example.
 
-1. Put pure multi-target DTOs, `suberror` + exhaustive `IntoFault`, `@wb.object(...)` schemas, and `@wb.OpSpec::new(...)` in a spec package (name it `*_api_spec`, not `contract`, to avoid default blackbox alias collisions) importing only `"z23cc/webbit" @wb`.
+1. Put pure multi-target DTOs, `suberror` + exhaustive `IntoFault`, `@wb.record(...)` schemas, and `@wb.OpSpec::new(...)` in a spec package (name it `*_api_spec`, not `contract`, to avoid default blackbox alias collisions) importing only `"z23cc/webbit" @wb`.
 2. Derive `#derive(Debug, Eq)` on input/output/error structs (`bind` requires `I : Eq, O : Eq` for sample round-trip verification).
-3. Use `object` root schemas for all HTTP/MCP-bound inputs (`@wb.empty_object()` for parameterless ops); every `{param}` in `HttpBind::new(verb, path)` must be a scalar top-level field of `input`.
+3. Use object-shaped root schemas for all HTTP/MCP-bound inputs (`@wb.empty_object()` for parameterless ops); every `{param}` in `HttpBind::new(verb, path)` must be a scalar top-level field of `input`.
 4. Use stock policies (`@wb.Policy::public_unit()`, `@wb.Policy::require_scopes([...])`) or `@wb.Policy::authenticated(scopes~, grant=...)`. Never branch on client-supplied origin inside handlers.
 5. Keep handlers narrow: `async (C, I) -> O raise E`. Register with `@wb.bind(spec, policy, handler)`.
 6. Always assert `app.verify(strict=true) == []` (or `router.verify(strict=true) == []` for HTTP apps, which also checks `RawRoute` collisions and `/llms.txt` budget) in tests.
@@ -35,7 +35,7 @@ to the TestHarness, which provides its own store.
 ## Verified MoonBit 1.0-rc2 Rules & Traps
 
 - **Package manifests**: Always use `moon.work`, `moon.mod`, and `moon.pkg` (never legacy `.json` manifests). Separate top-level blocks with `///|`.
-- **Async tests**: Declare `moonbitlang/async` in the consumer module and import it in the test package. Put test-only imports in `for "wbtest"` for `*_wbtest.mbt` or `for "test"` for `*_test.mbt`. Compare typed outcomes with `assert_eq` or extract `fault_view()`.
+- **Async tests**: Declare `moonbitlang/async` in the consumer module and import it in the test package. Put test-only imports in `for "wbtest"` for `*_wbtest.mbt` or `for "test"` for `*_test.mbt`. For a successful response with a body, assert `Ok(status, value)` for HTTP and `ToolOk(value)` for MCP. Inspect failures with `fault_view()`.
 - **Modern constructors & stdlib**:
   - Use `Map([])` (not `Map::new()` or ambiguous `{}`), `StringBuilder()` (not `StringBuilder::new()`), and `.trim().to_owned()` (not `.to_string()`).
   - Use `#derive(Debug, Eq)` (not trailing `derive(...)`).
@@ -49,7 +49,8 @@ to the TestHarness, which provides its own store.
   - Never use `try ... catch { err => { cleanup; raise err } }` for async cleanup (`[0092] fragile_catch_all`). Use `defer` / `errdefer`.
   - Any `async` cleanup or post-commit settlement called inside `defer` / `errdefer` or protected from cancellation must be marked `nocancel` (`[0098] cancellable_defer`), as in `IdempotencyStore::abort` and `IdempotencyStore::complete`.
 - **Bidirectional schemas (single-pass cached, no macros)**:
-  - Use `@wb.object(b => { let f = b.req("k", ..., s => s.f); ...; r => { f: r.get(f), ... } })`. `ObjectBuilder` decodes each field once per call (no $O(2^d)$ re-decoding) and keeps JSON Schema, RFC 6901 pointers, encoding, and `secret=true` redaction in one source of truth.
+  - Use `@wb.record(id => qty => Take::{ id, qty, }, b => b.req("id", @wb.string(), v => v.id).req("qty", @wb.int(min=1), v => v.qty))`. Match the constructor order. Give same-typed fields distinct values in samples so strict verification can detect swaps.
+  - For named field handles, use `@wb.object(b => { let f = b.req("k", ..., s => s.f); ...; r => { f: r.get(f), ... } })`. `ObjectBuilder` decodes each field once per call (no $O(2^d)$ re-decoding) and keeps JSON Schema, RFC 6901 pointers, encoding, and `secret=true` redaction in one source of truth.
   - Use `b.req_default(...)` for defaulted fields, `@wb.enum_str(...)` for closed string enums, `@wb.nullable(...)` for explicit JSON `null` (`b.opt` rejects explicit `null` unless wrapped in `nullable(...)`), and `String` IDs when 64-bit precision matters.
 
 ## Required Verification Loop
