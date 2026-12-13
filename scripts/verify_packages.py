@@ -42,10 +42,7 @@ def package(folder: str, workspace: Path) -> Path:
     return archive
 
 
-def verify_consumer(workspace: Path) -> None:
-    for target in ("native", "js", "wasm-gc"):
-        moon(workspace, "check", "--deny-warn", "--frozen", "--target", target)
-
+def verify_tests(workspace: Path, package: str, *names: str) -> None:
     # moon can exit successfully when a test is skipped or no JS entry is built.
     command = [
         "moon",
@@ -55,7 +52,7 @@ def verify_consumer(workspace: Path) -> None:
         "--frozen",
         "--target",
         "native",
-        "consumer/native",
+        package,
     ]
     print("+", *command, flush=True)
     result = subprocess.run(
@@ -63,9 +60,51 @@ def verify_consumer(workspace: Path) -> None:
     )
     print(result.stdout, end="", flush=True)
     result.check_returncode()
-    for transport in ("loopback HTTP", "MCP STDIO"):
-        if f'("consumer catalog over {transport}") ok' not in result.stdout:
-            raise ValueError(f"Missing successful consumer test for {transport}")
+    for name in names:
+        if f'("{name}") ok' not in result.stdout:
+            raise ValueError(f"Missing successful consumer test for {name}")
+
+
+def verify_stock(workspace: Path, guide: str) -> Path:
+    # Only copy the named snippets, exactly as a reader would, from the packed README.
+    archive = workspace.parent / "stock-example.zip"
+    with ZipFile(archive, "w") as bundle:
+        for name in (
+            "moon.work",
+            "stock/moon.mod",
+            "stock/stock_api_spec/moon.pkg",
+            "stock/stock_api_spec/take.mbt",
+            "stock/server/moon.pkg",
+            "stock/server/app.mbt",
+            "stock/server/take_wbtest.mbt",
+        ):
+            blocks = re.findall(
+                rf"^`{re.escape(name)}`\n\n```[^\n]*\n(.*?)^```$",
+                guide,
+                re.MULTILINE | re.DOTALL,
+            )
+            if len(blocks) != 1:
+                raise ValueError(f"Expected one README block for {name}")
+            bundle.writestr(name, blocks[0])
+    with ZipFile(archive) as bundle:
+        bundle.extractall(workspace)
+    moon(workspace, "check", "--deny-warn", "--frozen", "--target", "native")
+    verify_tests(
+        workspace, "stock/server", "stock replays one deduction across transports"
+    )
+    return archive
+
+
+def verify_consumer(workspace: Path) -> None:
+    for target in ("native", "js", "wasm-gc"):
+        moon(workspace, "check", "--deny-warn", "--frozen", "--target", target)
+
+    verify_tests(
+        workspace,
+        "consumer/native",
+        "consumer catalog over loopback HTTP",
+        "consumer catalog over MCP STDIO",
+    )
 
     moon(workspace, "build", "--frozen", "--target", "js", "consumer/web")
     name = module_id(workspace / "consumer").split("@")[0]
@@ -76,6 +115,7 @@ def verify_consumer(workspace: Path) -> None:
 
 def main() -> None:
     output = ROOT / "_build/candidates"
+    (output.parent / "stock-example.zip").unlink(missing_ok=True)
     for module in ("z23cc-webbit", "z23cc-webbit_native"):
         for old in output.glob(f"{module}-[0-9]*.zip"):
             old.unlink()
@@ -107,7 +147,9 @@ def main() -> None:
         core = module_id(workspace / "webbit")
         native = module_id(workspace / "webbit-native")
         runtime = module_id(workspace / cache)
+        stock = verify_stock(workspace, guide)
         for folder, deps in (
+            ("stock", [core, runtime]),
             ("consumer", [core, native, runtime]),
             ("webbit-native", [core, runtime]),
         ):
@@ -118,12 +160,13 @@ def main() -> None:
                     raise ValueError(f"{folder}/moon.mod must import {dep}")
         print(f"Local workspace: {core}, {native}, {runtime}", flush=True)
         (workspace / "moon.work").write_text(
-            'members = ["./webbit", "./webbit-native", "./consumer"]\n'
+            'members = ["./webbit", "./webbit-native", "./consumer", "./stock"]\n'
         )
         verify_consumer(workspace)
         output.mkdir(parents=True, exist_ok=True)
         for archive in archives:
             print("Verified", shutil.copy2(archive, output))
+        print("Verified", shutil.copy2(stock, output.parent))
 
 
 if __name__ == "__main__":

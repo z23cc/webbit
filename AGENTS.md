@@ -13,6 +13,10 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
 
 ## Canonical Authoring Recipe (1 Op Slice)
 
+For a complete write, start from [the tested stock example](packages/webbit/README.mbt.md#try-a-keyed-write).
+`scripts/verify_packages.py` extracts its exact files from the packaged README and
+runs them in a separate workspace. Edit that guide to change the example.
+
 1. Put pure multi-target DTOs, `suberror` + exhaustive `IntoFault`, `@wb.object(...)` schemas, and `@wb.OpSpec::new(...)` in a spec package (name it `*_api_spec`, not `contract`, to avoid default blackbox alias collisions) importing only `"z23cc/webbit" @wb`.
 2. Derive `#derive(Debug, Eq)` on input/output/error structs (`bind` requires `I : Eq, O : Eq` for sample round-trip verification).
 3. Use `object` root schemas for all HTTP/MCP-bound inputs (`@wb.empty_object()` for parameterless ops); every `{param}` in `HttpBind::new(verb, path)` must be a scalar top-level field of `input`.
@@ -31,6 +35,7 @@ to the TestHarness, which provides its own store.
 ## Verified MoonBit 1.0-rc2 Rules & Traps
 
 - **Package manifests**: Always use `moon.work`, `moon.mod`, and `moon.pkg` (never legacy `.json` manifests). Separate top-level blocks with `///|`.
+- **Async tests**: Declare `moonbitlang/async` in the consumer module and import it in the test package. Put test-only imports in `for "wbtest"` for `*_wbtest.mbt` or `for "test"` for `*_test.mbt`. Compare typed outcomes with `assert_eq` or extract `fault_view()`.
 - **Modern constructors & stdlib**:
   - Use `Map([])` (not `Map::new()` or ambiguous `{}`), `StringBuilder()` (not `StringBuilder::new()`), and `.trim().to_owned()` (not `.to_string()`).
   - Use `#derive(Debug, Eq)` (not trailing `derive(...)`).

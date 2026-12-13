@@ -120,7 +120,8 @@ pub fn FaultView::from_json(raw : Json) -> FaultView? {
 }
 
 ///|
-/// Typed outcome for direct `App::invoke` calls through `TestHarness::call`.
+/// Direct calls surface all `App::call` failures as `Fault`, including
+/// `internal.output_decode`. The older DecodeError case is kept for callers.
 #derive(Debug, Eq)
 pub(all) enum CallOutcome[O] {
   Ok(O)
@@ -265,7 +266,7 @@ fn format_schema_errors(errs : Array[@schema.FieldError]) -> String {
 }
 
 ///|
-/// Invoke an operation directly via `App::invoke` with strongly typed `I` / `O`.
+/// Run the same typed contract checks as the application, with the harness store and trace.
 pub async fn[Env, I, O, E] TestHarness::call(
   self : TestHarness[Env],
   spec : @spec.OpSpec[I, O, E],
@@ -274,28 +275,10 @@ pub async fn[Env, I, O, E] TestHarness::call(
   principal? : @core.Principal,
   replay_key? : String,
 ) -> CallOutcome[O] {
-  let req = match replay_key {
-    Some(k) => @core.RequestMeta::new(replay_key=k)
-    None => @core.RequestMeta::default()
-  }
-  match
-    self.app.invoke(
-      spec.name,
-      env,
-      principal,
-      spec.input.encode(input),
-      deps=self.deps,
-      req~,
-    ) {
+  let req = @core.RequestMeta::new(replay_key?)
+  match self.app.call(spec, env, input, principal?, deps=self.deps, req~) {
+    Ok(output) => Ok(output)
     Err(fault) => Fault(fault)
-    Ok(out_json) =>
-      match spec.output.decode(out_json) {
-        Ok(val) => Ok(val)
-        Err(errs) =>
-          DecodeError(
-            "failed to decode output for '\{spec.name}': \{format_schema_errors(errs)}",
-          )
-      }
   }
 }
 

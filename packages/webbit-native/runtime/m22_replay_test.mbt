@@ -236,3 +236,92 @@ test "M22 App verify rejects Required replay with Public access" {
     "verify.invalid_replay_policy",
   ])
 }
+
+///|
+async fn m23_assert_spec_mismatch(
+  bound : @wb.OpSpec[Int32, Int32, @wb.PolicyError],
+  mismatch : @wb.OpSpec[Int32, Int32, @wb.PolicyError],
+) -> Unit {
+  let (app, writes) = m22_replay_app(bound)
+  let h = @tk.TestHarness::new(app)
+  assert_eq(app.verify(strict=true), [])
+  let principal = @wb.Principal::from_bearer(
+    @wb.Identity::new(subject="editor", tenant="example"),
+  )
+  let replay_key = "m23"
+  let req = @wb.RequestMeta::new(replay_key~)
+  guard app.call(mismatch, (), 2, principal~, deps=h.deps, req~) is Err(fault) else {
+    fail("expected App.call to reject the mismatched spec")
+  }
+  assert_eq(fault.code, "internal.spec_mismatch")
+  let result = h.call(mismatch, (), 2, principal~, replay_key~)
+  assert_eq((result, writes.val, h.trace.events.length()), (Fault(fault), 0, 0))
+
+  assert_eq(h.call(bound, (), 1, principal~, replay_key~), Ok(7))
+  assert_eq(
+    (writes.val, h.trace.events.map(event => event.replayed)),
+    (1, [false]),
+  )
+}
+
+///|
+async test "M23 harness rejects a replay policy mismatch before writing" {
+  let required = m22_replay_spec(replay=Required)
+  let optional = m22_replay_spec(replay=Optional)
+  m23_assert_spec_mismatch(required, optional)
+  m23_assert_spec_mismatch(optional, required)
+}
+
+///|
+async test "M23 harness rejects an input schema mismatch before writing" {
+  let bound = m22_replay_spec(replay=Required)
+  let mismatch = @wb.OpSpec::new(
+    name=bound.name,
+    summary=bound.summary,
+    effect=bound.effect,
+    replay=bound.replay,
+    input=@wb.object(b => {
+      let qty = b.req("qty", @wb.int(min=2), v => v)
+      r => r.get(qty)
+    }),
+    output=bound.output,
+  )
+  m23_assert_spec_mismatch(bound, mismatch)
+}
+
+///|
+async test "M23 harness rejects an output schema mismatch before writing" {
+  let bound = m22_replay_spec(replay=Required)
+  let mismatch = @wb.OpSpec::new(
+    name=bound.name,
+    summary=bound.summary,
+    effect=bound.effect,
+    replay=bound.replay,
+    input=bound.input,
+    output=@wb.int(min=8),
+  )
+  m23_assert_spec_mismatch(bound, mismatch)
+}
+
+///|
+async test "M23 harness requires a replay key and replays a matching required call" {
+  let spec = m22_replay_spec(replay=Required)
+  let (app, writes) = m22_replay_app(spec)
+  let h = @tk.TestHarness::new(app)
+  assert_eq(app.verify(strict=true), [])
+  let principal = @wb.Principal::from_bearer(
+    @wb.Identity::new(subject="editor", tenant="example"),
+  )
+  guard h.call(spec, (), 1, principal~) is Fault(fault) else {
+    fail("expected a missing replay key fault")
+  }
+  assert_eq((fault.code, writes.val), ("idempotency.key_required", 0))
+
+  let trace_start = h.trace.events.length()
+  for _ in 0..<2 {
+    assert_eq(h.call(spec, (), 1, principal~, replay_key="m23"), Ok(7))
+  }
+  assert_eq((writes.val, h.trace.events.length()), (1, trace_start + 2))
+  assert_eq(h.trace.events[trace_start].replayed, false)
+  assert_eq(h.trace.events[trace_start + 1].replayed, true)
+}

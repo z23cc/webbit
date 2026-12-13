@@ -2,6 +2,10 @@
 
 Agent-first Web framework core for MoonBit (`moonc v1.0.0-rc2`) with **zero third-party dependencies** across `native`, `js`, and `wasm-gc`.
 
+Start with [a read](#author-one-operation) or [a keyed write](#try-a-keyed-write).
+Both use the same three steps. Describe the operation with `OpSpec`, bind one
+handler and policy, then check the registered application with `verify`.
+
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Declare
@@ -107,6 +111,268 @@ reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 `app.call(spec, env, input)` takes three positional arguments even if the
 environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
 entry point. Keep the shared spec free of native and DOM dependencies.
+
+## Try a keyed write
+
+Start with five bolts. Deduct two via HTTP, then repeat the request over MCP
+HTTP and MCP STDIO. All three calls must report three left, with one write.
+
+Use an empty directory with the core candidate extracted to `webbit/`.
+Copy the files below or unpack `_build/stock-example.zip` from the repository's
+`python3 scripts/verify_packages.py`. Run these commands from the directory
+containing `moon.work`. The final argument to `moon test` is the package
+directory containing the test's `moon.pkg` (`stock/server` here).
+
+```sh
+moon check --deny-warn --target native
+moon test --target native stock/server
+```
+
+### Set up the application
+
+The application imports the core. Its async test also needs `moonbitlang/async`.
+The test uses no ports or network services.
+
+`moon.work`
+
+```text
+members = ["./webbit", "./stock"]
+```
+
+`stock/moon.mod`
+
+```text
+name = "demo/stock"
+
+version = "0.1.0"
+
+import {
+  "z23cc/webbit@0.1.0",
+  "moonbitlang/async@0.22.11",
+}
+```
+
+### Declare the operation
+
+HTTP gets `id` from the path and the other fields from JSON. MCP accepts the
+same fields at the top level. For `note`, use `None` in MoonBit or omit the
+JSON field. A supplied string may contain up to 20 characters. A JSON `null`
+requires an explicitly nullable schema.
+
+`stock/stock_api_spec/moon.pkg`
+
+```text
+import {
+  "z23cc/webbit" @wb,
+}
+```
+
+`stock/stock_api_spec/take.mbt`
+
+```moonbit nocheck
+///|
+#derive(Debug, Eq)
+pub(all) struct Take {
+  id : String
+  qty : Int32
+  note : String?
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct Balance {
+  remaining : Int32
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) suberror StockError {
+  Insufficient
+}
+
+///|
+pub impl @wb.IntoFault for StockError with fn fault(self) {
+  match self {
+    Insufficient =>
+      @wb.Fault::conflict(
+        code="stock.insufficient",
+        message="Not enough stock",
+        pointer="/qty",
+        hint="Check availability and reduce the quantity",
+      )
+  }
+}
+
+///|
+pub fn take_spec() -> @wb.OpSpec[Take, Balance, StockError] {
+  @wb.OpSpec::new(
+    name="stock_take",
+    summary="Deduct units from stock",
+    effect=Mutating,
+    idempotent=false,
+    replay=Required,
+    input=@wb.object(b => {
+      let id = b.req("id", @wb.string(min_len=1), v => v.id)
+      let qty = b.req("qty", @wb.int(min=1), v => v.qty)
+      let note = b.opt("note", @wb.string(max_len=20), v => v.note)
+      r => { id: r.get(id), qty: r.get(qty), note: r.get(note), }
+    }),
+    output=@wb.object(b => {
+      let remaining = b.req("remaining", @wb.int(min=0), v => v.remaining)
+      r => { remaining: r.get(remaining), }
+    }),
+    http=@wb.HttpBind::new(Post, "/items/{id}/take"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[{ id: "bolts", qty: 2, note: None, }],
+    output_samples=[{ remaining: 3, }],
+    error_samples=[Insufficient],
+  )
+}
+```
+
+### Bind the handler
+
+The policy checks the scope before granting access to the stock. This
+in-memory example shares one inventory and treats unknown items as empty.
+
+`stock/server/moon.pkg`
+
+```text
+import {
+  "demo/stock/stock_api_spec" @api,
+  "z23cc/webbit" @wb,
+}
+
+import {
+  "moonbitlang/async",
+  "z23cc/webbit/testkit" @tk,
+} for "wbtest"
+
+supported_targets = "+native"
+```
+
+`stock/server/app.mbt`
+
+```moonbit nocheck
+///|
+pub struct Stock {
+  units : Map[String, Int32]
+  mut writes : Int32
+}
+
+///|
+pub fn Stock::new() -> Stock {
+  { units: { "bolts": 5 }, writes: 0, }
+}
+
+///|
+pub fn stock_app() -> @wb.App[Stock] {
+  let app : @wb.App[Stock] = @wb.App::new()
+  let policy = @wb.Policy::authenticated(scopes=["stock:write"], grant=(
+    stock,
+    _,
+  ) => stock)
+  app.add(
+    @wb.bind(@api.take_spec(), policy, (stock, input) => {
+      let remaining = stock.units.get(input.id).unwrap_or(0) - input.qty
+      if remaining < 0 {
+        raise Insufficient
+      }
+      stock.units[input.id] = remaining
+      stock.writes += 1
+      { remaining, }
+    }),
+  )
+  app
+}
+```
+
+### Prove that retries share the result
+
+The test fixture supplies one identity for both HTTP entry points. Keep it
+in the test file. For a real listener provide a real authenticator and a
+replay store, then verify the listener [before startup](#mounting-http-and-mcp).
+
+`check_three_transport_replay_parity` checks the traces, typed responses and
+write count on each leg. Use `assert_eq` for typed outcomes and `fault_view()`
+for fault codes. The test-only imports above use `for "wbtest"` for
+`*_wbtest.mbt`. A black-box `*_test.mbt` uses `for "test"` instead.
+
+`stock/server/take_wbtest.mbt`
+
+```moonbit nocheck
+///|
+struct TestAuth {
+  identity : @wb.Identity
+}
+
+///|
+impl @wb.Authenticator for TestAuth with fn authenticate(self, _) {
+  Authenticated(self.identity, via=Bearer)
+}
+
+///|
+async test "stock replays one deduction across transports" {
+  let identity = @wb.Identity::new(subject="buyer", scopes=["stock:write"])
+  let auth : TestAuth = { identity, }
+  let h = @tk.TestHarness::new(stock_app(), authenticator=auth)
+  assert_eq(h.verify(strict=true), [])
+  let stock = Stock::new()
+  let spec = @api.take_spec()
+  let input : @api.Take = { id: "bolts", qty: 2, note: None, }
+  let result = @tk.check_three_transport_replay_parity(
+    h,
+    spec,
+    stock,
+    input,
+    http_headers=[],
+    stdio_identity=identity,
+    replay_key="order-1",
+    get_mutations=s => s.writes,
+  )
+  assert_eq(result, Ok({ remaining: 3, }))
+  let direct = h.call(
+    spec,
+    stock,
+    input,
+    principal=@wb.Principal::from_bearer(identity),
+    replay_key="order-1",
+  )
+  assert_eq(direct, Ok({ remaining: 3, }))
+  let missing = h.http_call(spec, stock, input)
+  assert_eq(
+    missing.fault_view().map(f => (f.status, f.code)),
+    Some((422, "idempotency.key_required")),
+  )
+  let changed = h.mcp_http_call(
+    spec,
+    stock,
+    { ..input, qty: 1, },
+    replay_key="order-1",
+  )
+  assert_eq(
+    changed.fault_view().map(f => f.code),
+    Some("idempotency.digest_mismatch"),
+  )
+  let too_many = h.http_call(
+    spec,
+    stock,
+    { ..input, qty: 4, },
+    replay_key="order-2",
+  )
+  assert_eq(
+    too_many.fault_view().map(f => (f.status, f.code, f.pointer)),
+    Some((409, "stock.insufficient", Some("/qty"))),
+  )
+  assert_eq((stock.units.get("bolts"), stock.writes), (Some(3), 1))
+}
+```
+
+Direct calls through `h.call` use `App::call` with the harness store and
+trace. Pass the principal explicitly. Passing a different
+input schema, output schema or replay policy under the same name returns
+`Fault` with `internal.spec_mismatch` before any write. Direct output decode
+failures also return `Fault` with the application's `internal.output_decode` code.
 
 ## Choosing a write contract
 

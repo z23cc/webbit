@@ -1,6 +1,26 @@
 # webbit
 
-An agent-first Web framework for MoonBit (`moonc v1.0.0-rc2`), organized as a dual-module `moon.work` workspace.
+Webbit is an agent-first web framework for MoonBit. Define a typed operation
+once. HTTP clients and MCP agents run the same policy, handler, validation
+and replay logic. Agents can discover how to retry a write before calling it.
+
+## Start with one operation
+
+- [Read a book](packages/webbit/README.mbt.md#author-one-operation) to learn how a schema, policy and handler fit together.
+- [Deduct stock once](packages/webbit/README.mbt.md#try-a-keyed-write) to test a write across HTTP, MCP HTTP and MCP STDIO. The example checks that three calls produce one mutation.
+- [Run the Issues application](#quickstart-examplesissues) for a native server, browser forms and an MCP server.
+
+Try the stock example in a fresh workspace from this checkout (`moonc v1.0.0-rc2`).
+
+```sh
+moon check --target native
+python3 scripts/verify_packages.py
+demo=$(mktemp -d)
+unzip -q _build/candidates/z23cc-webbit-0.1.0.zip -d "$demo/webbit"
+unzip -q _build/stock-example.zip -d "$demo"
+(cd "$demo" && moon test --target native stock/server)
+echo "$demo/stock"
+```
 
 ## Workspace Modules
 
@@ -43,13 +63,11 @@ node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/exam
 
 ## Verify candidate packages locally
 
-After `moon check --target native` has resolved dependencies, run
-`python3 scripts/verify_packages.py` from this directory. It builds two ZIPs,
-checks the license, readme, manifests and dependency versions, then extracts
-them into a temporary workspace with a [third module](scripts/fixtures/consumer).
-Only the cached `moonbitlang/async` dependency is copied. The consumer runs
-a real loopback HTTP test, a testkit STDIO call and a JS build using the
-same catalog spec. Verified archives go to `_build/candidates/`.
+The package check above validates both modules' licenses, readmes, manifests
+and dependency versions. It extracts the stock files directly from the packaged
+guide, runs their test, and saves them as `_build/stock-example.zip`.
+The [catalog consumer](scripts/fixtures/consumer) exercises real loopback HTTP,
+testkit STDIO and a JS build. Verified module archives go to `_build/candidates/`.
 Nothing is published. Registry installation remains a separate check.
 
 See the [authoring guide](packages/webbit/README.mbt.md) and

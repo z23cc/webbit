@@ -96,10 +96,13 @@ import {
 }
 ```
 
-Follow the core module's **Author one operation** guide for the shared spec.
+The core module's **Author one operation** guide covers the shared spec.
+Start with **Try a keyed write** in the same guide for a runnable test of
+one deduction over HTTP, MCP HTTP and STDIO, before binding a socket.
 Import `"z23cc/webbit_native/runtime"` in the host package and set
 `supported_targets = "+native"`. Import `"moonbitlang/async"` in the package
-running `async test` as well. Use `for "test"` for test-only imports.
+running `async test` as well. Use `for "test"` for `*_test.mbt` imports
+and `for "wbtest"` for `*_wbtest.mbt` imports.
 The JS executable uses `supported_targets = "+js"` and imports
 `"z23cc/webbit/browser"` directly.
 
