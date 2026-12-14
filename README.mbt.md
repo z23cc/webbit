@@ -14,6 +14,7 @@ points run the same validation, policy and handler.
 
 [Write your first operation](packages/webbit/README.mbt.md#author-one-operation) ·
 [Try a keyed write](#try-a-keyed-write) ·
+[Persistent Starter Template](https://github.com/z23cc/webbit-starter) ·
 [Run the Issues app](#run-the-issues-app) ·
 [Coding Agent Skill](skills/webbit/SKILL.md)
 
@@ -168,10 +169,15 @@ explains how this differs from `idempotent=true`.
 
 ### Keep a write across restarts
 
-The [SQLite ledger](examples/ledger) commits the stock change and replay
-receipt together. With the module ZIPs from the previous step and SQLite
-development files installed, run `sh examples/ledger/check.sh`. Two HTTP
-processes compete for the same deduction. A new MCP STDIO process then
+For a cloneable project template consuming public Mooncakes `0.4.0` with a
+NUL-safe atomic SQLite `IdempotencyStore`, pre-replay resource ACL revocation,
+`RuntimeObserver`, `serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification,
+start from **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**.
+
+Inside this repository, the [SQLite ledger](examples/ledger) commits the stock
+change and replay receipt together. With the module ZIPs from the previous step
+and SQLite development files installed, run `sh examples/ledger/check.sh`. Two
+HTTP processes compete for the same deduction. A new MCP STDIO process then
 replays the original balance from disk.
 
 ## Run the Issues app
