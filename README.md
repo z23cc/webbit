@@ -14,7 +14,8 @@ points run the same validation, policy and handler.
 
 [Write your first operation](packages/webbit/README.mbt.md#author-one-operation) ·
 [Try a keyed write](#try-a-keyed-write) ·
-[Run the Issues app](#run-the-issues-app)
+[Run the Issues app](#run-the-issues-app) ·
+[Coding Agent Skill](skills/webbit/SKILL.md)
 
 ## Quick check
 
