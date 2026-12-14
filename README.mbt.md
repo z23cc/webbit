@@ -1,6 +1,10 @@
 # Webbit
 
 [![CI](https://github.com/z23cc/webbit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/z23cc/webbit/actions/workflows/ci.yml)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.4.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+
+**English** | [简体中文](README_zh.md)
 
 Webbit is an **agent-first web framework for MoonBit**. Define an operation
 once and expose it over HTTP and the Model Context Protocol (MCP). Both entry
@@ -12,24 +16,67 @@ points run the same validation, policy and handler.
 - **Calling the app?** Discover available tools and retry rules before writing.
   Structured errors tell you which input failed and what to try next.
 
-[Write your first operation](packages/webbit/README.mbt.md#author-one-operation) ·
-[Try a keyed write](#try-a-keyed-write) ·
-[Persistent Starter Template](https://github.com/z23cc/webbit-starter) ·
-[Run the Issues app](#run-the-issues-app) ·
-[Coding Agent Skill](skills/webbit/SKILL.md)
+[Quick start](#quick-start) ·
+[Author one operation](packages/webbit/README.mbt.md#author-one-operation) ·
+[Starter Template](https://github.com/z23cc/webbit-starter) ·
+[Coding Agent Skill](skills/webbit/SKILL.md) ·
+[Issues demo](#run-the-issues-app)
 
-## Quick check
+## Why Webbit
 
-Run the commands below from the repository root with the CI toolchain
-(`moonc v1.0.0-rc2+ca74ebe6d`).
-This [test suite](examples/issues/server/issues_testkit_wbtest.mbt)
-uses `TestHarness` to create an issue over HTTP, retry over MCP HTTP and MCP
-STDIO, and check that the handler wrote once. It runs in process without
-opening a port.
+- **One contract, multiple transports**: a single `OpSpec` drives REST HTTP,
+  MCP (Streamable HTTP + STDIO), OpenAPI 3.1, `/llms.txt`, and zero-JS SSR /
+  WebMCP HTML forms with identical schemas, policies, and handlers.
+- **Write safety for retrying agents**: cross-transport idempotent replay
+  (`replay=Required` / `Optional`), pre-replay per-record ACLs (`authorize`),
+  explicit `OutcomeUnknown` signaling, and `reconcile_ops` recovery hints.
+- **Machine-actionable errors & progressive discovery**: structured `Fault`
+  payloads carry RFC 6901 `pointer`, `retryable`, `hint`, and `suggested_ops`;
+  progressive MCP discovery (`webbit_list_toolsets` / `webbit_describe_op`)
+  keeps large catalogs compact for agent context windows.
+- **Zero-dependency core**: `z23cc/webbit` has zero third-party dependencies
+  and zero `extern "js"`, compiling cleanly to `native`, `js`, and `wasm-gc`.
+- **Fail-closed startup checks**: `verify(strict=true)` validates route
+  collisions, path/query round-trips, defaults, samples, and `/llms.txt`
+  budgets before a listener accepts traffic.
+
+## Quick start
+
+Requires MoonBit `1.0-rc2`.
+
+### Clone the production starter (recommended)
+
+For a ready-to-run service using Mooncakes `0.4.0` with a NUL-safe atomic
+SQLite `IdempotencyStore`, pre-replay ACL revocation, `RuntimeObserver`,
+`serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification, start from
+[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter):
 
 ```sh
-moon test --target native examples/issues/server/issues_testkit_wbtest.mbt
+git clone https://github.com/z23cc/webbit-starter
+cd webbit-starter
+moon test --target native
 ```
+
+### Add to an existing MoonBit module
+
+```sh
+moon add z23cc/webbit@0.4.0
+moon add z23cc/webbit_native@0.4.0
+# Optional experimental JS browser WebMCP bridge:
+moon add z23cc/webbit_browser@0.1.1
+```
+
+Then follow [Author one operation](packages/webbit/README.mbt.md#author-one-operation)
+or [Try a keyed write](packages/webbit/README.mbt.md#try-a-keyed-write) in the
+core guide.
+
+### Using a Coding Agent
+
+Point Claude Code, Codex, Cursor, or another coding agent at
+[`skills/webbit/SKILL.md`](skills/webbit/SKILL.md) (also bundled in
+[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)). It gives
+agents the exact `0.4.0` package layout, schema idioms, replay patterns, and
+verification loop so new services compile on the first pass.
 
 ## One operation, two clients
 
@@ -141,10 +188,25 @@ result's `_meta.webbit_fault` include the same recovery fields.
 
 ## Try a keyed write
 
-To start your own app, use Python 3 and `unzip` to unpack the
-[stock example](packages/webbit/README.mbt.md#try-a-keyed-write) in a fresh
-workspace. Start with five units and deduct two. All three transports report
-three units left, and the write counter stays at one.
+The [stock example](packages/webbit/README.mbt.md#try-a-keyed-write) walks
+through a complete keyed deduction: start with five units and deduct two over
+HTTP, MCP HTTP, and MCP STDIO. All three transports report three units left
+and the write counter stays at one.
+
+- In `@wb.record`, declare fields in the order the constructor takes them.
+  Each field supplies one argument after validation. For mappings that need
+  named field handles, use `@wb.object`.
+- The deduction uses `replay=Required`, so an authorized call without a key
+  fails before any mutation. The Issues demo uses the default `replay=Optional`,
+  so unkeyed writes execute independently.
+  [Choosing a write contract](packages/webbit/README.mbt.md#choosing-a-write-contract)
+  explains how this differs from `idempotent=true`.
+
+<details>
+<summary>Offline tryout from a local repository checkout (archive ZIPs)</summary>
+
+From a checkout of this repository, Python 3 and `unzip` can unpack the
+self-contained stock example alongside the local candidate archive:
 
 ```sh
 moon check --target native
@@ -157,15 +219,9 @@ echo "$demo/stock"
 ```
 
 Edit `stock/stock_api_spec/take.mbt` for the contract and `stock/server/app.mbt`
-for the handler. In `@wb.record`, declare fields in the order the constructor
-takes them. Each field supplies one argument after validation. For mappings
-that need named field handles, use `@wb.object`.
+for the handler.
 
-The deduction uses `replay=Required`, so an authorized call
-without a key fails before any mutation. The Issues demo uses the default
-`replay=Optional`, so unkeyed writes execute independently.
-[Choosing a write contract](packages/webbit/README.mbt.md#choosing-a-write-contract)
-explains how this differs from `idempotent=true`.
+</details>
 
 ### Keep a write across restarts
 
@@ -175,12 +231,23 @@ NUL-safe atomic SQLite `IdempotencyStore`, pre-replay resource ACL revocation,
 start from **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**.
 
 Inside this repository, the [SQLite ledger](examples/ledger) commits the stock
-change and replay receipt together. With the module ZIPs from the previous step
-and SQLite development files installed, run `sh examples/ledger/check.sh`. Two
-HTTP processes compete for the same deduction. A new MCP STDIO process then
-replays the original balance from disk.
+change and replay receipt together. After building local candidate archives
+with `python3 scripts/verify_packages.py` (with SQLite development files
+installed), run `sh examples/ledger/check.sh`. Two HTTP processes compete for
+the same deduction, and a new MCP STDIO process then replays the original
+balance from disk.
 
 ## Run the Issues app
+
+### Zero-port replay check
+
+Run this [in-process `TestHarness` suite](examples/issues/server/issues_testkit_wbtest.mbt)
+from the repository root to create an issue over HTTP, retry over MCP HTTP and
+MCP STDIO, and verify that the handler wrote once without opening a port:
+
+```sh
+moon test --target native examples/issues/server/issues_testkit_wbtest.mbt
+```
 
 ### HTTP and browser
 
@@ -238,31 +305,16 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
 
 ## Packages
 
-- [`z23cc/webbit`](packages/webbit/README.mbt.md) has **zero third-party
-  dependencies** and **zero `extern "js"`**, targeting native, JS and Wasm-GC.
-  Import it as `@wb` for schemas, operations, policies, HTTP, MCP and HTML.
-  Import [`testkit`](packages/webbit/testkit) separately.
-- [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) uses
-  `moonbitlang/async` for HTTP/1.1 and MCP STDIO with optional transport
-  [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability)
-  hooks. See
-  the [runnable stock listener](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example),
-  [startup checks](packages/webbit-native/README.mbt.md#startup-checks) and
-  [timeouts and shutdown](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown).
-- [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) is the
-  separate experimental `0.x` W3C WebMCP and progressive-enhancement browser
-  bridge, decoupled from the core API freeze.
+| Module | Version | Targets | Role |
+| --- | --- | --- | --- |
+| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.4.0` | `native`, `js`, `wasm-gc` | Zero-dependency, zero-`extern "js"` core (`@wb` facade for schemas, specs, policies, HTTP, MCP, HTML; separate [`testkit`](packages/webbit/testkit)). |
+| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.4.0` | `native` | `moonbitlang/async` HTTP/1.1 & MCP STDIO runtime, [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability), [startup checks](packages/webbit-native/README.mbt.md#startup-checks), [timeouts & `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown), and [stock listener guide](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example). |
+| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.1` | `js` (portable core on all targets) | Experimental `0.x` W3C WebMCP and progressive-enhancement browser bridge, decoupled from the core API freeze. |
 
 The [Issues app](examples/issues) lives as a standalone top-level module
 (`z23cc/issues_example`) in this repository. The native archive ships only the
 runtime and its tests. Use a checkout to build the example or to copy its
-application code.
-
-Install the published modules from Mooncakes with `moon add z23cc/webbit@0.4.0`
-in your application module. Add `moon add z23cc/webbit_native@0.4.0` for a
-native listener, and optionally `moon add z23cc/webbit_browser@0.1.1` for a JS
-browser bundle. For offline local candidates, [build and unpack the archives](#try-a-keyed-write).
-Keep local workspace copies out of registry builds.
+application code. Keep local workspace copies out of registry builds.
 
 ## Compatibility in 0.4.x
 
@@ -300,7 +352,8 @@ write and receipt untouched.
 
 ## Verify a checkout
 
-Run these checks from the repository root with MoonBit, Python 3 and Node.js.
+Run these checks from the repository root with the CI toolchain
+(`moonc v1.0.0-rc2+ca74ebe6d`), Python 3 and Node.js.
 
 ```sh
 moon build --target native
