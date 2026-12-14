@@ -5,13 +5,20 @@ description: Author, test, and verify MoonBit Agent-First HTTP + MCP services wi
 
 # Webbit 0.3 Authoring Skill
 
-Follow this canonical recipe to build compiling, verified MoonBit HTTP + MCP services on the first pass (`moonc v1.0.0-rc2`).
+Canonical, first-pass-compiling recipe for MoonBit Agent-First HTTP + MCP services (`moonc v1.0.0-rc2`).
+For extended walkthroughs in `.mooncakes/`, see `z23cc/webbit/README.mbt.md` (**Author one operation**, **Try a keyed write**, **Custom replay stores**) and `z23cc/webbit_native/README.mbt.md` (**Serve the keyed stock example**, **Runtime observability**).
 
 ## 1. Module & Package Layout
 
-Add matching core/native versions in `moon.mod`:
+`moon.mod`:
 
 ```text
+name = "acme/orders"
+
+version = "0.1.0"
+
+preferred_target = "native"
+
 import {
   "z23cc/webbit@0.3.0",
   "z23cc/webbit_native@0.3.0",
@@ -21,52 +28,268 @@ import {
 
 Add `"z23cc/webbit_browser@0.1.0"` only in browser JS bundles (`supported_targets = "+js"`).
 
-Split every application cleanly:
-- `<name>_api_spec/`: pure multi-target DTOs, `suberror` + `IntoFault`, `@wb.record` / `@wb.object` schemas, and `@wb.OpSpec::new(...)`. Import **only** `"z23cc/webbit" @wb`. Do not name this package `contract` (avoids blackbox alias collisions).
-- `server/` (`supported_targets = "+native"`): policies, `@wb.bind(...)`, handlers, and `App[Env]` wiring. Put test-only imports (`moonbitlang/async`, `z23cc/webbit/testkit`) in `for "wbtest"` (for `*_wbtest.mbt`) or `for "test"` (for `*_test.mbt`).
+Split every service into three packages:
+- `<name>_api_spec/`: pure multi-target (`native` / `js` / `wasm-gc`) DTOs, errors, schemas, and `OpSpec`s. Import **only** `"z23cc/webbit" @wb`. Do not name this package `contract`.
+- `server/` (`supported_targets = "+native"`): policies, `@wb.bind`, handlers, custom stores, and tests (`for "wbtest"` for `*_wbtest.mbt` or `for "test"` for `*_test.mbt`).
 - `cmd/main/` (`supported_targets = "+native"`, `pkgtype(kind: "executable")`): native HTTP/1.1 + STDIO MCP entrypoint.
 
-## 2. Canonical Spec & Fault Contracts
+## 2. Minimal Compiling Skeleton
 
-- Derive `#derive(Debug, Eq)` on all input/output/error types (add `ToJson, FromJson` for `@wb.enum_str` enums).
-- Use object-shaped root schemas for HTTP/MCP inputs (`@wb.empty_object()` when parameterless). Every `{param}` in `HttpBind::new(verb, path)` must be a top-level scalar field of `input`.
-- Use `@wb.record(a => b => Foo::{ a, b, }, ...)` matching constructor argument order, or `@wb.object(...)` for named field handles. Give same-typed fields distinct values in `input_samples` / `output_samples` so strict verification catches field swaps.
-- Map every domain `suberror` exhaustively via `IntoFault` with stable `code`, RFC 6901 `pointer` (for field errors), recovery `hint`, and `suggested_ops` (supported on `Fault::validation(..., suggested_ops=[...])` as well).
-- For non-repeatable writes (deductions, creations, state transitions), set `effect=Mutating, idempotent=false, replay=Required`. (`idempotent=true` describes safety *without* a key; it does not enable replay storage.)
+### Spec (`<name>_api_spec/spec.mbt`)
 
-## 3. Critical Authorization & Write-Safety Rules
+```moonbit
+///|
+#derive(Debug, Eq, ToJson, FromJson)
+pub(all) enum Tier {
+  Free
+  Pro
+}
 
-1. **`Policy::require_scopes` injects `Principal`, NOT `Env`**:
-   - Use `@wb.Policy::authenticated(scopes=["..."], grant=(env, p) => (env, p))` whenever the handler needs `Env`.
-   - Never branch on client-supplied `Origin` inside handlers.
-2. **Per-record ACL & revocation belong in `bind(..., authorize?=...)`, NOT inside the handler**:
-   - Cached replays skip the handler. Pass `authorize=(cap, input) => ...` to `@wb.bind(...)` so resource-level authorization runs after input decoding and `grant`, and **before** `IdempotencyStore::begin`.
-3. **Uncertain external writes MUST return `@wb.Fault::outcome_unknown(...)`**:
-   - Normal domain errors call `IdempotencyStore::abort` and release the replay key.
-   - If a remote/external write times out or fails after it may have committed, return `@wb.Fault::outcome_unknown(...)` (sets `write_outcome=Unknown`). The kernel skips `abort`, clears `lease.active`, calls `abandon(lease)`, and retains the claim as `Uncertain` for reconciliation.
-4. **Persistent `IdempotencyStore` & `abandon(lease) nocancel`**:
-   - Never ship `MemoryIdempotencyStore` for durable writes that must survive restarts.
-   - Implement `async fn abandon(Self, ReplayLease) -> Unit nocancel` on custom stores to immediately roll back uncommitted local DB transactions and release locks/handles on cancellation or `OutcomeUnknown`.
-   - Release the replay key inside `abandon` **only** when the local transaction atomically covered *all* side effects of the operation and physically rolled back.
-   - Store keys with exact byte length (`BLOB` / `sqlite3_bind_blob` with `Bytes::length()`), never C NUL-terminated string APIs. Never hijack `PRAGMA user_version` for framework tables.
-   - Verify every custom store with `@tk.check_idempotency_store_conformance(...)`.
-5. **Non-blocking Native Runtime Observability (`0.3.0`)**:
-   - Pass `observer=obs as &@rt.RuntimeObserver` into `HttpServerConfig::new` and `StdioServerConfig::new` to observe connections, HTTP status/latency, timeouts (`header`/`body`/`handler`/`write`), graceful/forced shutdown, and STDIO frame rejections/busy/cancel/backpressure.
-   - Keep `RuntimeObserver::on_event` synchronous, O(1) memory, non-blocking, and panic-free.
+///|
+#derive(Debug, Eq)
+pub(all) struct TakeInput {
+  account_id : String
+  amount : Int32
+  reason : String?
+}
 
-## 4. Verified MoonBit 1.0-rc2 Traps
+///|
+#derive(Debug, Eq)
+pub(all) struct AccountView {
+  account_id : String
+  remaining : Int32
+  tier : Tier
+}
 
-- Always use modern manifests (`moon.work`, `moon.mod`, `moon.pkg`); separate top-level declarations with `///|`.
-- When a library `moon.pkg` sets `options(link: ...)`, explicitly add `pkgtype(kind: "library")`.
-- Prefer `Map([])`, `StringBuilder()`, `.trim().to_owned()`, and `#derive(Debug, Eq)`. Avoid reserved keywords (`define`, `method`) as field/param names.
-- Never use `try?` or `try ... catch { err => { cleanup; raise err } }` for async cleanup; use `defer` / `errdefer` with `nocancel` cleanup helpers and arrow lambdas `(a, b) => ...` for async callbacks.
-- When publishing a module with external dependencies (`moon.mod` has an `import` block), run `moon publish` without `--frozen` so Moon's extracted-package self-check can sync `.mooncakes/`.
+///|
+#derive(Debug, Eq)
+pub(all) suberror OrderError {
+  NotFound
+  Insufficient
+  BadReason
+  BillingUncertain
+}
 
-## 5. Mandatory Verification Gate
+///|
+pub impl @wb.IntoFault for OrderError with fn fault(self) {
+  match self {
+    NotFound =>
+      @wb.Fault::not_found(
+        code="orders.not_found",
+        message="Account not found",
+        hint="Check the account_id.",
+      )
+    Insufficient =>
+      @wb.Fault::conflict(
+        code="orders.insufficient",
+        message="Not enough credits",
+        pointer="/amount",
+        hint="Inspect remaining balance via orders_get.",
+        suggested_ops=["orders_get"],
+      )
+    BadReason =>
+      @wb.Fault::validation(
+        [{ pointer: "/reason", code: "orders.bad_reason", message: "Invalid reason" }],
+        code="orders.bad_reason",
+        message="Invalid reason",
+        hint="Check account status via orders_get.",
+        suggested_ops=["orders_get"],
+      )
+    BillingUncertain =>
+      @wb.Fault::outcome_unknown(
+        code="orders.billing_uncertain",
+        message="Upstream billing timed out after possible commit",
+        suggested_ops=["orders_get"],
+      )
+  }
+}
 
-Assert `app.verify(strict=true) == []`, `router.verify(strict=true) == []` (or `harness.verify(strict=true) == []`), `@tk.check_three_transport_replay_parity(...)`, and `@tk.check_idempotency_store_conformance(...)` in tests, then run:
+///|
+pub fn take_spec() -> @wb.OpSpec[TakeInput, AccountView, OrderError] {
+  let tier_schema = @wb.enum_str([("free", Tier::Free), ("pro", Tier::Pro)])
+  @wb.OpSpec::new(
+    name="orders_take",
+    summary="Deduct credits from an account",
+    effect=Mutating,
+    idempotent=false,
+    replay=Required,
+    input=@wb.record(
+      account_id => amount => reason => TakeInput::{ account_id, amount, reason, },
+      b => {
+        b
+        .req("account_id", @wb.string(min_len=1), v => v.account_id)
+        .req("amount", @wb.int(min=1), v => v.amount)
+        .opt("reason", @wb.string(max_len=80), v => v.reason)
+      },
+    ),
+    output=@wb.record(
+      account_id => remaining => tier => AccountView::{ account_id, remaining, tier, },
+      b => {
+        b
+        .req("account_id", @wb.string(min_len=1), v => v.account_id)
+        .req("remaining", @wb.int(min=0), v => v.remaining)
+        .req("tier", tier_schema, v => v.tier)
+      },
+    ),
+    http=@wb.HttpBind::new(Post, "/accounts/{account_id}/take"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[{ account_id: "acct-1", amount: 2, reason: Some("api") }],
+    output_samples=[{ account_id: "acct-1", remaining: 8, tier: Pro }],
+    error_samples=[NotFound, Insufficient, BadReason, BillingUncertain],
+  )
+}
+```
+
+### Server Policy, Pre-Replay ACL & Wiring (`server/app.mbt`)
+
+```moonbit
+///|
+pub fn build_app() -> @wb.App[Env] {
+  let app : @wb.App[Env] = @wb.App::new()
+  // Policy::require_scopes injects Principal (NOT Env); use Policy::authenticated to pass Env!
+  let write_policy = @wb.Policy::authenticated(
+    scopes=["orders:write"],
+    grant=(env, principal) => (env, principal),
+  )
+  app.add(
+    @wb.bind(
+      @api.take_spec(),
+      write_policy,
+      // Runs after input decode + grant and BEFORE IdempotencyStore::begin
+      // so revoked principals cannot replay cached receipts for that record.
+      authorize=(cap, input) => {
+        let (env, principal) = cap
+        if !env.can_access(principal.identity.subject, input.account_id) {
+          raise @wb.PolicyError::Forbidden("account access revoked")
+        }
+      },
+      (cap, input) => {
+        let (env, _) = cap
+        env.take(input)
+      },
+    ),
+  )
+  app
+}
+```
+
+### Dual-Mode Entrypoint (`cmd/main/main.mbt`)
+
+```moonbit
+///|
+struct StatsObserver {
+  mut http_requests : Int32
+}
+
+///|
+impl @rt.RuntimeObserver for StatsObserver with fn on_event(self, event) {
+  match event {
+    HttpRequestCompleted(..) => self.http_requests += 1
+    _ => ()
+  }
+}
+
+// HTTP:
+// let deps = @wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore)
+// let mcp = @wb.McpServer::new(app, config=@wb.McpConfig::new(deps~))
+// let router = @wb.Router::new(
+//   app,
+//   authenticator=auth as &@wb.Authenticator,
+//   config=@wb.RouterConfig::new(deps~, mcp_mount=mcp.http_mount()),
+// )
+// let server = @rt.NativeHttpServer::bind(
+//   router, env, addr="127.0.0.1:0",
+//   config=@rt.HttpServerConfig::new(observer=obs as &@rt.RuntimeObserver),
+// )
+// defer server.close()
+// server.serve()
+//
+// STDIO:
+// @rt.serve_stdio(
+//   @wb.StdioSession::new(mcp, identity~),
+//   env,
+//   config=@rt.StdioServerConfig::new(observer=obs as &@rt.RuntimeObserver),
+// )
+```
+
+Keep `RuntimeObserver::on_event` synchronous, O(1) memory, non-blocking, and panic-free.
+
+## 3. Critical Authorization, Write-Safety & Store Rules
+
+1. **Object-shaped inputs & distinct samples**: Use `@wb.empty_object()` when parameterless; every `{param}` in `HttpBind::new` must be a top-level scalar field of `input`. Give same-typed fields distinct values in samples so strict verify detects field swaps.
+2. **`idempotent=true` vs `replay=Required`**: `idempotent=true` describes safety *without* a key; it does NOT activate replay storage. Use `effect=Mutating, idempotent=false, replay=Required` for non-repeatable writes.
+3. **Uncertain writes (`Fault::outcome_unknown`)**: Normal domain errors call `IdempotencyStore::abort` and release the replay key. When an external write times out after possible commit, return `@wb.Fault::outcome_unknown(...)` (`write_outcome=Unknown`). The kernel skips `abort`, clears `lease.active`, invokes `abandon(lease)`, and retains the claim as `Uncertain`.
+4. **Custom & persistent `IdempotencyStore` (`abandon(lease) nocancel`)**:
+   - Do not ship `MemoryIdempotencyStore` for durable writes that must survive restarts.
+   - Implement `pub impl @wb.IdempotencyStore for MyStore with fn abandon(self, lease) { ... }` (`nocancel`) to immediately close/roll back uncommitted local DB handles or locks on cancellation or `OutcomeUnknown`.
+   - Release the replay key inside `abandon` **only** when a single local DB transaction atomically covered *all* side effects and physically rolled back.
+   - Bind keys with exact byte length (`BLOB` / `Bytes::length()`), never C NUL-terminated strings; never hijack `PRAGMA user_version`.
+
+## 4. Built-In Fault Reference
+
+| Trigger | HTTP Status | `code` | Notes |
+| --- | --- | --- | --- |
+| `PolicyError::Unauthenticated(_)` | `401` | `auth.unauthorized` | Missing or invalid credentials |
+| `PolicyError::Forbidden(_)` | `403` | `auth.forbidden` | Missing scope or `authorize` rejected (blocks cached replay too) |
+| Schema validation / `Fault::validation` | `422` | `input.invalid` (or custom) | Carries `field_errors` & optional `suggested_ops` |
+| Missing key on `replay=Required` | `422` | `idempotency.key_required` | Rejected before handler runs |
+| Same key, different input digest | `409` | `idempotency.digest_mismatch` | `retryable=false` |
+| Live concurrent execution | `409` | `idempotency.in_flight` | Retry after advertised interval |
+| `Fault::outcome_unknown(...)` / unresolved claim | `409` | `idempotency.outcome_unknown` (or custom) | `retryable=false`, `write_outcome=Unknown`; stop retrying & reconcile |
+| Store capacity full | `503` | `idempotency.capacity_exhausted` | `retryable=false` |
+
+## 5. Testing Recipes (Zero-Guesswork)
+
+- **`TestHarness::new` uses its own built-in `MemoryIdempotencyStore`** (it does not accept a custom store).
+  - Use `TestHarness` for `h.verify(strict=true) == []`, `@tk.check_three_transport_replay_parity(...)`, `h.http_call(...)` (`Ok(status, val)`), `h.mcp_http_call(...)` (`ToolOk(val)`), `h.mcp_stdio_call(...)`, and `h.trace.events` (`ev.tenant == Some("...")`).
+  - Use `app.call(spec, env, input, principal~, deps=@wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore, trace=trace as &@wb.TraceSink), req=@wb.RequestMeta::new(replay_key=...))` to test a custom `IdempotencyStore` (e.g., `OutcomeUnknown` -> `abandon` called once, `abort` never called, retry returns `idempotency.outcome_unknown`).
+- **Store conformance suite**:
+  ```moonbit
+  let clock = @tk.VirtualClock::new(start_ms=10_000L)
+  assert_eq(
+    @tk.check_idempotency_store_conformance(
+      store as &@wb.IdempotencyStore,
+      advance_ms=ms => clock.advance(ms),
+      releases_on_local_rollback=false, // set true ONLY for single-DB atomic rollback stores
+    ),
+    None,
+  )
+  ```
+- **Live HTTP `RuntimeObserver` test** (add `"moonbitlang/async/http" @ahttp` and `"z23cc/webbit_native/runtime" @rt` under `for "wbtest"`):
+  ```moonbit
+  let obs = @rt.MemoryRuntimeObserver::new()
+  let server = @rt.NativeHttpServer::bind(
+    router, env, addr="127.0.0.1:0",
+    config=@rt.HttpServerConfig::new(shutdown_grace_ms=500, observer=obs as &@rt.RuntimeObserver),
+  )
+  let port = server.port()
+  @async.with_task_group(group => {
+    let srv = group.spawn(() => server.serve())
+    let (resp, _) = @ahttp.get("http://127.0.0.1:\{port}/accounts/acct-1", headers={ "Authorization": "Bearer tok" })
+    assert_eq(resp.code, 200)
+    server.close()
+    srv.wait()
+  })
+  assert_true(obs.events.iter().any(e => e is HttpConnectionOpened(..)))
+  assert_true(obs.events.iter().any(e => e is HttpRequestCompleted(status=200, ..)))
+  assert_true(obs.events.iter().any(e => e is HttpShutdownCompleted(forced=false)))
+  ```
+
+## 6. Strict `--deny-warn` & MoonBit 1.0-rc2 Traps
+
+- **Empty Map**: `{}` is a hard error (`ambiguous_braces`); always write `Map([])`.
+- **Boolean negation**: `not(expr)` is deprecated and fails `--deny-warn`; always write `!expr`.
+- **Trait impl visibility**: Trait implementations on `pub` types (e.g., `IntoFault`, `IdempotencyStore`, `Authenticator`, `RuntimeObserver`) MUST use `pub impl ... with fn ...`, otherwise `--deny-warn` rejects them as `unused_value`.
+- **No `pub typealias`**: Not valid syntax on MoonBit 1.0-rc2.
+- **Unused `mut` / unused imports / unused private helpers**: All fail `--deny-warn`. Keep public app entrypoints `pub`.
+- **Library link flags**: Whenever a library `moon.pkg` sets `options(link: ...)`, also declare `pkgtype(kind: "library")`.
+- **Modern stdlib & async**: Use `StringBuilder()`, `.trim().to_owned()`, `#derive(Debug, Eq)`, `///|` block separators, arrow lambdas `(a, b) => ...`, and `defer`/`errdefer` + `nocancel` cleanup (no `try?`, no fragile catch-all). `moon fmt` may strip redundant package aliases in `moon.pkg`.
+- **Publishing with external deps**: Run `moon publish` without `--frozen` so Moon's extracted-package check can sync `.mooncakes/`.
+
+## 7. Mandatory Verification Gate
 
 ```sh
+moon update
 moon check --deny-warn --target native
 moon check --deny-warn --target js <name>_api_spec
 moon check --deny-warn --target wasm-gc <name>_api_spec
