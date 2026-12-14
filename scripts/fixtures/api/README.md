@@ -1,7 +1,7 @@
 # Public API freeze
 
-`0.1.sha256` records the public MoonBit interfaces for the 0.1 release
-series. `python3 scripts/verify_packages.py` extracts the candidate archives,
+`0.2.sha256` records the public MoonBit interfaces for the 0.2 release
+series (`0.1.sha256` is retained as the historical 0.1 baseline). `python3 scripts/verify_packages.py` extracts the candidate archives,
 generates their interfaces and checks both the `.mbti` snapshots and this
 baseline. The baseline covers the core packages on native, JS and wasm-gc
 and the runtime on native. The experimental JS browser bridge has its own

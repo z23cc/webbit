@@ -101,9 +101,11 @@ the final flush.
 
 Cancellation received before the worker starts skips the operation. Once a
 handler starts, cancellation is cooperative. For a required keyed write,
-an interrupted handler leaves a claim for reconciliation. An optional
-keyed write normally releases its claim on client cancellation. A missing
-reply alone cannot confirm rollback.
+an interrupted handler clears `lease.active`, invokes
+`IdempotencyStore::abandon(lease)` so local database connections or write locks
+can be reclaimed, and leaves the claim for reconciliation by default. An
+optional keyed write normally releases its claim via `abort` on client
+cancellation. A missing reply alone cannot confirm rollback.
 
 When all worker slots are occupied, new requests get a busy response
 (`-32001`). If the bounded reply queue fills during a burst, the reader
@@ -114,8 +116,10 @@ queue then fails the session with `StdioOutputBackpressure`.
 
 Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
 and `moon add z23cc/webbit_native@0.2.0` in the application module. Keep
-the versions in sync. The local candidate workflow below works offline
-with cached dependencies.
+the versions in sync. Note for maintainers: when publishing a module with
+external dependencies (such as `z23cc/webbit_native`), run `moon publish`
+without `--frozen` because Moon's extracted package check syncs `.mooncakes/`.
+The local candidate workflow below works offline with cached dependencies.
 
 Extract both module ZIPs as siblings of your application. Create a parent
 `moon.work` with `members = ["./webbit", "./webbit-native", "./my-app"]`.

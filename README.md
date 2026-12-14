@@ -251,9 +251,9 @@ Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
 in your application module. Add `moon add z23cc/webbit_native@0.2.0` for
 a native listener. Keep local workspace copies out of registry builds.
 
-## Compatibility in 0.1.x
+## Compatibility in 0.2.x
 
-Use matching versions of both modules. Within the 0.1 series, patch
+Use matching versions of both modules. Within the 0.2 series, patch
 releases preserve the documented operation and host APIs, including
 `TestHarness`, HTTP and MCP bindings, and custom replay stores. This covers
 implementations of public traits and exhaustive matches on `BeginReplay`.
@@ -261,10 +261,18 @@ A new required trait method or enum case can break callers under
 `--deny-warn`. Changes that break these uses belong in a new minor release
 with migration guidance. The optional WebMCP browser bridge is experimental.
 
+Upgrading from `0.1.x` to `0.2.0` adds `WriteOutcome` / `Fault::outcome_unknown`,
+default no-op `IdempotencyStore::abandon(lease) nocancel`, optional
+`bind(..., authorize?=...)` pre-replay resource authorization, `TraceEvent.tenant`,
+`Fault::validation(..., suggested_ops=...)`, and
+`testkit::check_idempotency_store_conformance`. See the
+[0.1 to 0.2 migration guide](packages/webbit/README.mbt.md#migrating-from-01-to-02).
+
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
-declarations by target and package. Updating a generated interface alone
-cannot change this baseline. Review each difference for compatibility
-before accepting new checksums. The JS browser bridge has its own snapshot.
+declarations by target and package (`0.2.sha256`, retaining `0.1.sha256`).
+Updating a generated interface alone cannot change this baseline. Review each
+difference for compatibility before accepting new checksums. The JS browser
+bridge has its own snapshot.
 
 When upgrading an app, keep [retained replay keys](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)
 in scope. Even a compatible framework update cannot prevent an application

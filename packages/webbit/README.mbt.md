@@ -99,11 +99,17 @@ fn catalog_app() -> @wb.App[Unit] {
 }
 ```
 
-Use `Policy::require_scopes` for scoped calls or `Policy::authenticated` to
-grant a narrower application capability. Keep access decisions out of the
-handler. For writes, check any expected record version atomically with the
-change. A replay key deduplicates retries within its scope and retention
-window. It cannot prevent a second editor from overwriting stale data.
+Use `Policy::require_scopes` when the handler only needs `Principal` (note that
+`Policy::require_scopes` passes `Principal`, not `Env`, as the capability). Use
+`Policy::authenticated(scopes~, grant=(env, p) => ...)` to pass `Env` or a
+narrowed application capability. Keep access decisions out of the handler. For
+per-record ACLs or resource-level revocation, pass `authorize=(cap, input) => ...`
+to `@wb.bind(...)`: it runs after input decoding and `grant`, and **before**
+`IdempotencyStore::begin`, so revoking access to a specific record also blocks
+cached replays for that record. For writes, check any expected record version
+atomically with the change. A replay key deduplicates retries within its scope
+and retention window. It cannot prevent a second editor from overwriting stale
+data.
 
 In tests, assert `app.verify(strict=true) == []` for all declarations and
 `router.verify(strict=true) == []` for each HTTP listener.
@@ -673,19 +679,28 @@ Inspect the structured fault before deciding whether to retry.
 Handlers must roll back on error or cancellation before return. If a write
 can commit before a failure, persist a business receipt atomically with
 the write and enforce uniqueness at that boundary. The framework cannot
-infer whether an external transaction committed from a raised error.
+infer whether an external transaction committed from a raised error. If a
+remote or external write times out after it may have committed, return
+`@wb.Fault::outcome_unknown(...)` (carrying `write_outcome=Unknown`) instead of
+a normal domain fault. Returning a `Fault` with `write_outcome=Unknown` from
+**any** keyed write (`Required` or `Optional`) skips `IdempotencyStore::abort`,
+clears `lease.active`, calls `IdempotencyStore::abandon(lease)` to reclaim local
+handles, and keeps the claim unresolved for reconciliation.
 
 For a host-enforced deadline, pass a per-request `deadline_expired`
 callback to `Router::handle`. Signal expiry before cancelling dispatch.
 The native HTTP adapter does this for handler and shutdown deadlines.
-Once a keyed handler starts, a host deadline retains its claim for
-reconciliation. With `replay=Required`, **any** cancellation during the
-handler retains the claim, including STDIO `notifications/cancelled` and
-caller timeouts. A matching retry without a confirmed result or live owner
-gets `idempotency.outcome_unknown`. For `Optional`, ordinary cancellation
-attempts release, so a retry may execute again. A typed handler error
-attempts release in both modes. Protected settlement can finish after
-cancellation and record a replay.
+Once a keyed handler starts, a host deadline clears `lease.active`, calls
+`abandon(lease)`, and retains its claim for reconciliation. With
+`replay=Required`, **any** cancellation during the handler clears
+`lease.active`, calls `abandon(lease)`, and retains the claim, including STDIO
+`notifications/cancelled` and caller timeouts. A matching retry without a
+confirmed result or live owner gets `idempotency.outcome_unknown`. For
+`Optional`, ordinary cancellation attempts `abort` release, so a retry may
+execute again. A typed handler error with `write_outcome=Known` attempts
+`abort` release in both modes. Protected `complete` settlement can finish after
+cancellation and record a replay; once `complete` is entered, `abandon` is
+never called.
 
 ### Reconcile uncertain in-memory writes
 
@@ -728,9 +743,15 @@ The first signal covers a wrapper that suspends after publishing the
 claim. The second covers execution and settlement. The kernel clears
 each signal on exit from its phase, including errors and cancellation.
 Direct store calls with a fresh scope set neither signal.
-A cancelled write can leave a claim without a call to `abort`. Arrange
-transaction cleanup before any suspension point. Never rely on `abort`
-as the only way to close a connection or release a database lock.
+A cancelled write or an `OutcomeUnknown` fault skips `abort`, clears
+`lease.active`, and invokes `IdempotencyStore::abandon(lease)` (`nocancel`,
+default no-op). Leaving `abandon` at its default preserves the unresolved claim
+as `Uncertain`. A store holding a local database connection or write lock
+**must** override `abandon` to close or release that local handle immediately
+so other writers do not deadlock; it may release the replay key inside `abandon`
+**only** when its own local transaction atomically covered all side effects of
+the operation and physically rolled back. Verify custom stores with
+`@tk.check_idempotency_store_conformance(store, ...)`.
 
 Forward the original scope and lease through wrappers. Each invocation
 gets a distinct scope instance, even for identical keys. Equality and
@@ -804,12 +825,44 @@ binding and store available until affected keys expire or are reconciled.
 With permanent receipts there is no automatic expiry. Clearing records
 or retrying under a fresh key can repeat a committed write.
 
+## Migrating from 0.1 to 0.2
+
+Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.2.0`. All
+existing `0.1.0` specs, handlers, policies and custom `IdempotencyStore`
+implementations remain source-compatible with one test-side detail (`TraceEvent.tenant`):
+
+- **Uncertain write outcomes (`WriteOutcome` & `Fault::outcome_unknown`)**:
+  `Fault` now carries a process-local `write_outcome : WriteOutcome` field
+  (`Known` by default). Use `@wb.Fault::outcome_unknown(...)` when a handler
+  cannot prove rollback (for example, a remote call that timed out after
+  possible commit). Keyed writes returning `Unknown` never call `abort`.
+- **Local handle cleanup (`IdempotencyStore::abandon`)**: `IdempotencyStore`
+  adds a default no-op `async fn abandon(Self, ReplayLease) -> Unit nocancel`.
+  Existing stores compile unchanged. Single-database transaction stores (such
+  as SQLite `BEGIN IMMEDIATE` stores) should implement `abandon` to roll back
+  uncommitted transactions and release local write locks on cancellation or
+  `OutcomeUnknown`.
+- **Resource-level authorization before replay (`bind(..., authorize?=...)`)**:
+  Pass optional `authorize=(cap, input) => ...` to `@wb.bind` for per-record
+  ACLs that must reject revoked callers even when a historical replay receipt
+  exists.
+- **Tenant traces (`TraceEvent.tenant`)**: `TraceEvent` adds `tenant : String?`
+  (auto-populated from `Principal` in Core and MCP traces). Tests asserting
+  exact `TraceEvent` equality with `TraceEvent::new(...)` should pass
+  `tenant="default"` (or the identity's tenant).
+- **Validation recovery hints (`Fault::validation`)**: `Fault::validation` now
+  accepts optional `suggested_ops~ : Array[String] = []`.
+- **Store conformance (`testkit::check_idempotency_store_conformance`)**: Run
+  this pure suite against any custom `IdempotencyStore` to verify lease tokens,
+  JSON snapshot isolation, scope isolation, `abort`/`abandon`/`OutcomeUnknown`,
+  and TTL retention rules.
+
 ## Packages
 
 - **`z23cc/webbit`** (root author facade, `@wb`): re-exports the canonical authoring API (`schema`, `spec`, `core`, `http`, `mcp`, `html`) via `pub using`. Never re-exports `browser/`.
-- **`z23cc/webbit/schema`**: single-pass cached bidirectional `ObjectBuilder[S]` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction, and form coercion/round-trip verification).
-- **`z23cc/webbit/spec`**: read-only `pub` contracts (`Access`, `Effect`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment overlap classifier, `Fault` with symmetric `to_json`/`from_json`, `IntoFault`, `OpSpec`).
-- **`z23cc/webbit/core`**: `Authenticator`, read-only `Principal`, stock `Policy` factories, atomic lease `IdempotencyStore` with SHA-256 input digests and `nocancel` `complete`/`abort`, `TraceSink`, typed `App::call`, `App::verify`, and scope-filtered discovery.
+- **`z23cc/webbit/schema`**: single-pass cached bidirectional `ObjectBuilder[S]` / `RecordBuilder` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction, and form coercion/round-trip verification).
+- **`z23cc/webbit/spec`**: read-only `pub` contracts (`Access`, `Effect`, `WriteOutcome`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment overlap classifier, `Fault` including `Fault::outcome_unknown` and `Fault::validation(..., suggested_ops=...)`, `IntoFault`, `OpSpec`).
+- **`z23cc/webbit/core`**: `Authenticator`, read-only `Principal`, stock `Policy` factories, `bind` with optional pre-replay `authorize(C, I)`, atomic lease `IdempotencyStore` with SHA-256 input digests and `nocancel` `complete`/`abort`/`abandon`, `TraceSink` with `TraceEvent.tenant`, typed `App::call`, `App::verify`, and scope-filtered discovery.
 - **`z23cc/webbit/http`**: Sans-IO lossless `HttpRequest`/`HttpResponse`, streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute` & `RawRoute::form_post`, specificity `Router` with auto `HEAD`/`OPTIONS`, and `/llms.txt` + OpenAPI 3.1 projection.
 - **`z23cc/webbit/mcp`**: first-party Sans-IO MCP JSON-RPC 2.0 server (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, Streamable HTTP, progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
 - **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form`, `render_document`, `page_route`, and `form_action_route`.
@@ -819,7 +872,7 @@ or retrying under a fresh key can repeat a committed write.
     - `BrowserModelContextHost::new()` — wraps `document.modelContext` / `navigator.modelContext` with per-tool `AbortController`.
     - `BrowserFetchHost::new()` — strict same-origin (`mode: "same-origin"`, `credentials: "same-origin"`) JSON fetch adapter.
     - `attach_declarative_form(registry, selector, spec, fetch_host)` — binds rendered `<form toolname="...">` elements for progressive enhancement and WebMCP `SubmitEvent::respondWith`.
-- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]`, `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, and three-transport replay/fault/security/privacy conformance checks.
+- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]`, `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
 
 ## License
 
