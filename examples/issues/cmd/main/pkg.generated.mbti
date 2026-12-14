@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "z23cc/webbit_native/examples/issues/cmd/main"
+package "z23cc/issues_example/cmd/main"
 
 import {
   "moonbitlang/core/debug",

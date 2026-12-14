@@ -1,12 +1,17 @@
 # Public API freeze
 
-`0.2.sha256` records the public MoonBit interfaces for the 0.2 release
-series (`0.1.sha256` is retained as the historical 0.1 baseline). `python3 scripts/verify_packages.py` extracts the candidate archives,
+`0.3.sha256` records the public MoonBit interfaces for the 0.3 release
+series (`0.1.sha256` and `0.2.sha256` are retained as historical baselines).
+`python3 scripts/verify_packages.py` extracts the candidate archives,
 generates their interfaces and checks both the `.mbti` snapshots and this
-baseline. The baseline covers the core packages on native, JS and wasm-gc
-and the runtime on native. The experimental JS browser bridge has its own
-`browser.js.mbti` snapshot. Its shared declarations are also captured in
-the native and wasm-gc browser checksums.
+baseline. The baseline covers all `z23cc/webbit` core packages on native, JS
+and wasm-gc and `z23cc/webbit_native/runtime` on native.
+
+The independent experimental `z23cc/webbit_browser` module is decoupled from
+the core release checksum series. Its canonical JS interface is verified
+against `packages/webbit-browser/pkg.generated.mbti` (`preferred_target = "js"`),
+and its portable `native`/`wasm-gc` interface is verified against
+`browser.portable.mbti` in this directory.
 
 Each checksum identifies one target and package. It hashes the UTF-8
 interface after trimming each line and dropping blank lines and standalone
@@ -24,7 +29,8 @@ a new minor release with migration guidance. Use the reported checksums to
 create the new series file and retain the previous series baseline. Run the
 package check again after updating the baseline.
 
-For a JS-only browser change, review the generated
-`_build/js/debug/check/z23cc/webbit/browser/browser.mbti` after running
-`moon info --target native,js,wasm-gc`, then copy it to `browser.js.mbti`
-in this directory. JS-only changes need no checksum update.
+For a `z23cc/webbit_browser` portable interface change, review the generated
+`_build/native/debug/check/z23cc/webbit_browser/webbit_browser.mbti` after
+running `moon info --target native,js,wasm-gc`, then copy it to
+`browser.portable.mbti` in this directory. `webbit_browser` changes need no
+core series checksum update.

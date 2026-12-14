@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "z23cc/webbit/browser"
+package "z23cc/webbit_browser"
 
 import {
   "moonbitlang/core/debug",
@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub fn[I, O, E] attach_declarative_form(WebMcpRegistry, String, @spec.OpSpec[I, O, E], &FetchHost, path_params? : Map[String, String], csrf_token? : () -> String?, idempotency_key? : () -> String?, base_path? : String, enhance_human_submit? : Bool, require_csrf? : Bool, on_result? : (Result[O, @spec.Fault]) -> Unit) -> Result[ToolHandle, String]
+
 pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 
 pub fn[I, O, E] decide_form_submit(@spec.OpSpec[I, O, E], Array[(String, String)], path_params? : Map[String, String], agent_invoked? : Bool, csrf_token? : String, idempotency_key? : String, base_path? : String, enhance_human_submit? : Bool, require_csrf? : Bool) -> SubmitAction
@@ -18,6 +20,16 @@ pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
 // Errors
 
 // Types and methods
+pub struct BrowserFetchHost {
+}
+pub fn BrowserFetchHost::new() -> Self
+pub impl FetchHost for BrowserFetchHost
+
+pub struct BrowserModelContextHost {
+}
+pub fn BrowserModelContextHost::new() -> Self
+pub impl ModelContextHost for BrowserModelContextHost
+
 #derive(Eq, @debug.Debug)
 pub(all) enum SubmitAction {
   NativeSubmit

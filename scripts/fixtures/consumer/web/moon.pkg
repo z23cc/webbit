@@ -1,5 +1,5 @@
 import {
-  "z23cc/webbit/browser",
+  "z23cc/webbit_browser" @browser,
   "z23cc/webbit_consumer_fixture/catalog_api_spec" @api,
 }
 

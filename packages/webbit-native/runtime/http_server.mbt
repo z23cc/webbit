@@ -23,6 +23,7 @@ pub struct HttpServerConfig {
   read_chunk_bytes : Int32
   dual_stack : Bool?
   reuse_addr : Bool
+  observer : &RuntimeObserver?
 }
 
 ///|
@@ -50,6 +51,7 @@ pub fn HttpServerConfig::new(
   read_chunk_bytes~ : Int32 = 8192,
   dual_stack? : Bool,
   reuse_addr~ : Bool = true,
+  observer? : &RuntimeObserver,
 ) -> HttpServerConfig {
   let body_limit = if max_body_bytes <= 0 { 1 } else { max_body_bytes }
   let hdr_bytes = if max_header_bytes <= 0 { 1024 } else { max_header_bytes }
@@ -72,6 +74,7 @@ pub fn HttpServerConfig::new(
     read_chunk_bytes: chunk_limit,
     dual_stack,
     reuse_addr,
+    observer,
   }
 }
 
@@ -1179,6 +1182,7 @@ pub struct NativeHttpServer[Env] {
   priv accept_task : Ref[@async.Task[Unit]?]
   priv read_waiters : Map[Int64, () -> Unit]
   priv next_waiter_id : Ref[Int64]
+  priv active_connections : Ref[Int32]
 }
 
 ///|
@@ -1204,6 +1208,7 @@ pub async fn[Env] NativeHttpServer::bind(
     accept_task: { val: None, },
     read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
+    active_connections: { val: 0, },
   }
 }
 
@@ -1235,6 +1240,7 @@ pub async fn[Env] NativeHttpServer::bind_with(
     accept_task: { val: None, },
     read_waiters: Map([]),
     next_waiter_id: { val: 1L, },
+    active_connections: { val: 0, },
   }
 }
 
@@ -1261,6 +1267,10 @@ pub fn[Env] NativeHttpServer::close(self : NativeHttpServer[Env]) -> Unit {
   }
   self.shutdown_deadline.val = Some(
     @async.now() + self.config.shutdown_grace_ms.to_int64(),
+  )
+  emit_runtime_event(
+    self.config.observer,
+    HttpShutdownStarted(grace_ms=self.config.shutdown_grace_ms),
   )
   self.tcp_server.close()
   if self.accept_task.val is Some(task) {
@@ -1292,7 +1302,14 @@ async fn[Env] NativeHttpServer::read_request(
     read_request_head(reader, self.config)
   })
   let head = match head_opt {
-    None | Some(CleanClose) => return None
+    None => {
+      emit_runtime_event(
+        self.config.observer,
+        HttpRequestTimedOut(stage="header"),
+      )
+      return None
+    }
+    Some(CleanClose) => return None
     Some(WireError(status, code, msg, hint)) => {
       write_problem_wire(writer, status, code, msg, hint, None, true)
       return None
@@ -1349,6 +1366,10 @@ async fn[Env] NativeHttpServer::read_request(
           reader.read_exact(n)
         }) {
         None => {
+          emit_runtime_event(
+            self.config.observer,
+            HttpRequestTimedOut(stage="body"),
+          )
           write_problem_wire(
             writer,
             408,
@@ -1372,6 +1393,10 @@ async fn[Env] NativeHttpServer::read_request(
           )
         }) {
         None => {
+          emit_runtime_event(
+            self.config.observer,
+            HttpRequestTimedOut(stage="body"),
+          )
           write_problem_wire(
             writer,
             408,
@@ -1470,6 +1495,11 @@ async fn[Env] NativeHttpServer::serve_connection(
     guard incoming is Some((head, action)) && self.shutdown_deadline.val is None else {
       break
     }
+    let started_ms = @async.now()
+    let req_path = match action {
+      OptionsStar => "*"
+      Dispatch(req) => req.path
+    }
     let response = match action {
       OptionsStar =>
         @wb.HttpResponse::empty(200, headers=[
@@ -1477,6 +1507,19 @@ async fn[Env] NativeHttpServer::serve_connection(
         ])
       Dispatch(req) => {
         guard self.handle_request(req, drain_expired) is Some(resp) else {
+          emit_runtime_event(
+            self.config.observer,
+            HttpRequestTimedOut(stage="handler"),
+          )
+          emit_runtime_event(
+            self.config.observer,
+            HttpRequestCompleted(
+              verb=head.verb.as_str(),
+              path=req.path,
+              status=504,
+              duration_ms=@async.now() - started_ms,
+            ),
+          )
           write_problem_wire(
             writer,
             504,
@@ -1491,6 +1534,15 @@ async fn[Env] NativeHttpServer::serve_connection(
         resp
       }
     }
+    emit_runtime_event(
+      self.config.observer,
+      HttpRequestCompleted(
+        verb=head.verb.as_str(),
+        path=req_path,
+        status=response.status,
+        duration_ms=@async.now() - started_ms,
+      ),
+    )
     if write_webbit_response(
         writer,
         head.verb,
@@ -1513,8 +1565,8 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
   let conn_sem : @async.Semaphore? = self.config.max_connections.map(n => {
     @async.Semaphore(n)
   })
+  let drain_expired = Ref(false)
   @async.with_task_group(group => {
-    let drain_expired = Ref(false)
     let accept_t = group.spawn(allow_failure=true, () => {
       while self.shutdown_deadline.val is None {
         if conn_sem is Some(sem) {
@@ -1546,16 +1598,31 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
             }
             break
           }
-          Some((tcp, _)) =>
+          Some((tcp, _)) => {
+            self.active_connections.val += 1
+            emit_runtime_event(
+              self.config.observer,
+              HttpConnectionOpened(
+                active_connections=self.active_connections.val,
+              ),
+            )
             group.spawn_bg(allow_failure=true, () => {
               defer {
                 tcp.close()
+                self.active_connections.val -= 1
+                emit_runtime_event(
+                  self.config.observer,
+                  HttpConnectionClosed(
+                    active_connections=self.active_connections.val,
+                  ),
+                )
                 if conn_sem is Some(sem) {
                   sem.release()
                 }
               }
               self.serve_connection(tcp, drain_expired)
             })
+          }
         }
       }
     })
@@ -1575,6 +1642,12 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
       })
     }
   })
+  if self.shutdown_deadline.val is Some(_) {
+    emit_runtime_event(
+      self.config.observer,
+      HttpShutdownCompleted(forced=drain_expired.val),
+    )
+  }
 }
 
 ///|

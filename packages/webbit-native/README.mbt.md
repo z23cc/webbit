@@ -5,14 +5,16 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters for `z23cc/webb
 ## Runtime package
 
 - **`z23cc/webbit_native/runtime`** (`supported_targets = "+native"`):
-  - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), and graceful shutdown.
-  - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, and `notifications/cancelled` handling on the reader loop.
+  - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), graceful shutdown, and optional transport-level `RuntimeObserver` hooks.
+  - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, `notifications/cancelled` handling on the reader loop, and optional `RuntimeObserver` hooks.
+  - `RuntimeEvent`, `RuntimeObserver`, `MemoryRuntimeObserver`: synchronous, non-blocking transport observability hooks covering connections, HTTP request completion/latency/timeouts, graceful shutdown, and STDIO frame rejection/busy/cancellation/backpressure.
 
 ## Issues example in the repository
 
-The [Issues source](https://github.com/z23cc/webbit/tree/main/packages/webbit-native/examples/issues)
-ships in the repository only. Use a checkout to run the example. The native
-module archive contains the runtime and its tests.
+The [Issues source](https://github.com/z23cc/webbit/tree/main/examples/issues)
+lives as a standalone top-level module (`z23cc/issues_example`) in the repository
+only. Use a checkout to run the example. The native module archive contains only
+the runtime and its tests.
 
 - `issues_api_spec/`: multi-target shared contracts (7 operations, schemas, errors, WebMCP bindings).
 - `workbench_ui/`: shared issue list, explicit selection and rename rendering for native and JS.
@@ -112,10 +114,28 @@ When all worker slots are occupied, new requests get a busy response
 allows up to 100 ms for a slot to open for an inline reply. A stalled
 queue then fails the session with `StdioOutputBackpressure`.
 
+## Runtime observability
+
+Pass `observer=obs as &@rt.RuntimeObserver` to `HttpServerConfig::new` or
+`StdioServerConfig::new` to receive synchronous, non-blocking `RuntimeEvent`
+callbacks without changing `z23cc/webbit` core:
+
+- **HTTP**: `HttpConnectionOpened(active_connections~)`,
+  `HttpConnectionClosed(active_connections~)`,
+  `HttpRequestCompleted(verb~, path~, status~, duration_ms~)`,
+  `HttpRequestTimedOut(stage~)` (`"header"`, `"body"`, `"handler"`, `"write"`),
+  `HttpShutdownStarted(grace_ms~)`, `HttpShutdownCompleted(forced~)`.
+- **STDIO**: `StdioFrameRejected(reason~)`, `StdioRequestBusy(limit~)`,
+  `StdioRequestCancelled`, `StdioBackpressure(queue_cap~)`.
+
+Use `MemoryRuntimeObserver::new()` in tests and diagnostics, or implement
+`pub(open) trait RuntimeObserver` to bridge into counters, histograms, or
+structured logs. Keep `on_event` non-blocking and panic-free.
+
 ## Consume local candidate archives
 
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
-and `moon add z23cc/webbit_native@0.2.0` in the application module. Keep
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
+and `moon add z23cc/webbit_native@0.3.0` in the application module. Keep
 the versions in sync. Note for maintainers: when publishing a module with
 external dependencies (such as `z23cc/webbit_native`), run `moon publish`
 without `--frozen` because Moon's extracted package check syncs `.mooncakes/`.
@@ -129,8 +149,8 @@ Use the module names from the manifests, including the underscore in
 
 ```text
 import {
-  "z23cc/webbit@0.2.0",
-  "z23cc/webbit_native@0.2.0",
+  "z23cc/webbit@0.3.0",
+  "z23cc/webbit_native@0.3.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -142,8 +162,8 @@ Import `"z23cc/webbit_native/runtime"` in the host package and set
 `supported_targets = "+native"`. Import `"moonbitlang/async"` in the package
 running `async test` as well. Use `for "test"` for `*_test.mbt` imports
 and `for "wbtest"` for `*_wbtest.mbt` imports.
-The JS executable uses `supported_targets = "+js"` and imports
-`"z23cc/webbit/browser"` directly.
+The JS executable uses `supported_targets = "+js"` and imports the separate
+`"z23cc/webbit_browser"` module.
 
 Run `moon check --deny-warn --target native` from the workspace root to resolve
 the declared dependencies. Run the native tests against an actual package
@@ -175,8 +195,8 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.2.0",
-  "z23cc/webbit_native@0.2.0",
+  "z23cc/webbit@0.3.0",
+  "z23cc/webbit_native@0.3.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -292,9 +312,9 @@ Both calls return `{"remaining":3}` under `result.structuredContent`.
 ```sh
 moon build --target js
 moon build --target native
-moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
+moon run --target native examples/issues/cmd/main -- \
   --http --addr 127.0.0.1:8080 \
-  --web-asset _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
+  --web-asset _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 ```
 
 ## License

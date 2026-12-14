@@ -1,8 +1,8 @@
 import {
   "moonbitlang/core/string",
-  "z23cc/webbit_native/examples/issues/workbench_ui" @ui,
+  "z23cc/issues_example/workbench_ui" @ui,
   "z23cc/webbit" @wb,
-  "z23cc/webbit_native/examples/issues/issues_api_spec" @api,
+  "z23cc/issues_example/issues_api_spec" @api,
   "moonbitlang/async",
 }
 

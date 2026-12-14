@@ -52,11 +52,12 @@ def verify_interfaces(workspace: Path) -> None:
     # moon info writes only the canonical target back into each source package.
     targets = ("native", "js", "wasm-gc")
     moon(workspace, "info", "--frozen", "--target", ",".join(targets))
-    core = ("", "schema", "spec", "core", "http", "mcp", "html", "browser", "testkit")
+    core = ("", "schema", "spec", "core", "http", "mcp", "html", "testkit")
     checksums = {}
-    for folder, packages, backends in (
-        ("webbit", core, targets),
-        ("webbit-native", ("runtime",), ("native",)),
+    for folder, packages, backends, freeze in (
+        ("webbit", core, targets, True),
+        ("webbit-native", ("runtime",), ("native",), True),
+        ("webbit-browser", ("",), targets, False),
     ):
         source = ROOT / "packages" / folder
         module = module_id(source).split("@")[0]
@@ -64,9 +65,8 @@ def verify_interfaces(workspace: Path) -> None:
             package = Path(module) / rel
             for target in backends:
                 expected = source / rel / "pkg.generated.mbti"
-                experimental = target == "js" and rel == "browser"
-                if experimental:
-                    expected = API_FIXTURE / "browser.js.mbti"
+                if folder == "webbit-browser" and target != "js":
+                    expected = API_FIXTURE / "browser.portable.mbti"
                 build = workspace / "_build" / target / "debug/check" / package
                 actual = build / f"{package.name}.mbti"
                 before, after = expected.read_text(), actual.read_text()
@@ -78,7 +78,7 @@ def verify_interfaces(workspace: Path) -> None:
                         tofile=f"{target}/{package}",
                     )
                     raise ValueError("Review the public interface change:\n" + "".join(diff))
-                if not experimental:
+                if freeze:
                     declarations = "\n".join(
                         line.strip()
                         for line in after.splitlines()
@@ -182,7 +182,7 @@ def verify_consumer(workspace: Path) -> None:
 def main() -> None:
     output = ROOT / "_build/candidates"
     (output.parent / "stock-example.zip").unlink(missing_ok=True)
-    for module in ("z23cc-webbit", "z23cc-webbit_native"):
+    for module in ("z23cc-webbit", "z23cc-webbit_native", "z23cc-webbit_browser"):
         for old in output.glob(f"{module}-[0-9]*.zip"):
             old.unlink()
     license_text = b" ".join((ROOT / "LICENSE").read_bytes().split())
@@ -193,7 +193,8 @@ def main() -> None:
         workspace = Path(tmp) / "trial"
         workspace.mkdir()
         archives = [
-            package(folder, workspace) for folder in ("webbit", "webbit-native")
+            package(folder, workspace)
+            for folder in ("webbit", "webbit-native", "webbit-browser")
         ]
         shutil.copytree(
             FIXTURE,
@@ -201,6 +202,7 @@ def main() -> None:
             ignore=shutil.ignore_patterns("_build", ".mooncakes"),
         )
         guide = (workspace / "webbit/README.mbt.md").read_text()
+        browser_guide = (workspace / "webbit-browser/README.mbt.md").read_text()
         # moon fmt can annotate the Markdown fences with "nocheck".
         spec = (FIXTURE / "catalog_api_spec/catalog.mbt").read_text()
         tests = (FIXTURE / "native/catalog_test.mbt").read_text()
@@ -213,30 +215,34 @@ def main() -> None:
             raise ValueError("Missing declarative form call in JS consumer")
         args = [arg.strip() for arg in form_call[1].split(",") if arg.strip()]
         example = f"attach_declarative_form({', '.join(args)})"
-        if f"`{example}`" not in guide:
-            raise ValueError(f"Packaged guide must show the tested call: {example}")
+        if f"`{example}`" not in browser_guide:
+            raise ValueError(
+                f"Packaged browser guide must show the tested call: {example}"
+            )
         # Only the explicit async dependency comes from the original cache.
         cache = Path(".mooncakes/moonbitlang/async")
         shutil.copytree(ROOT / cache, workspace / cache)
         core = module_id(workspace / "webbit")
         native = module_id(workspace / "webbit-native")
+        browser = module_id(workspace / "webbit-browser")
         if core.split("@")[1] != native.split("@")[1]:
             raise ValueError(f"Release versions must match: {core}, {native}")
         runtime = module_id(workspace / cache)
         stock = verify_stock(workspace, guide)
         for folder, deps in (
             ("stock", [core, runtime]),
-            ("consumer", [core, native, runtime]),
+            ("consumer", [core, native, browser, runtime]),
             ("webbit-native", [core, runtime]),
+            ("webbit-browser", [core]),
         ):
             manifest = (workspace / folder / "moon.mod").read_text()
             imports = re.findall(r'^\s*"([^"]+@[^"]+)"', manifest, re.MULTILINE)
             for dep in deps:
                 if dep not in imports:
                     raise ValueError(f"{folder}/moon.mod must import {dep}")
-        print(f"Local workspace: {core}, {native}, {runtime}", flush=True)
+        print(f"Local workspace: {core}, {native}, {browser}, {runtime}", flush=True)
         (workspace / "moon.work").write_text(
-            'members = ["./webbit", "./webbit-native", "./consumer", "./stock"]\n'
+            'members = ["./webbit", "./webbit-native", "./webbit-browser", "./consumer", "./stock"]\n'
         )
         verify_interfaces(workspace)
         verify_consumer(workspace)

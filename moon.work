@@ -1,4 +1,6 @@
 members = [
   "./packages/webbit",
   "./packages/webbit-native",
+  "./packages/webbit-browser",
+  "./examples/issues",
 ]

@@ -15,6 +15,10 @@ import {
 
 import {
   "moonbitlang/async",
+  "moonbitlang/async/http" @ahttp,
+  "moonbitlang/async/io" @aio,
+  "moonbitlang/async/pipe",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "z23cc/webbit" @wb,
   "z23cc/webbit/testkit" @tk,

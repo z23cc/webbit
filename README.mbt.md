@@ -20,19 +20,19 @@ points run the same validation, policy and handler.
 
 Run the commands below from the repository root with the CI toolchain
 (`moonc v1.0.0-rc2+ca74ebe6d`).
-This [test suite](packages/webbit-native/examples/issues/server/issues_testkit_wbtest.mbt)
+This [test suite](examples/issues/server/issues_testkit_wbtest.mbt)
 uses `TestHarness` to create an issue over HTTP, retry over MCP HTTP and MCP
 STDIO, and check that the handler wrote once. It runs in process without
 opening a port.
 
 ```sh
-moon test --target native packages/webbit-native/examples/issues/server/issues_testkit_wbtest.mbt
+moon test --target native examples/issues/server/issues_testkit_wbtest.mbt
 ```
 
 ## One operation, two clients
 
-In the [Issues app](packages/webbit-native/examples/issues), these two calls
-reach the [same rename handler](packages/webbit-native/examples/issues/server/service.mbt).
+In the [Issues app](examples/issues), these two calls
+reach the [same rename handler](examples/issues/server/service.mbt).
 
 | Client | Operation | Input |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ allows an unconditional rename. The workbench supplies it automatically.
 <details>
 <summary>See the MoonBit operation and its HTTP, MCP and WebMCP bindings</summary>
 
-The [shared Issues spec](packages/webbit-native/examples/issues/issues_api_spec/issues_spec.mbt) defines the schemas and sample data.
+The [shared Issues spec](examples/issues/issues_api_spec/issues_spec.mbt) defines the schemas and sample data.
 
 ```moonbit
 pub fn rename_issue_spec() -> @wb.OpSpec[
@@ -148,7 +148,7 @@ three units left, and the write counter stays at one.
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.2.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.3.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -179,9 +179,9 @@ replays the original balance from disk.
 
 ```sh
 moon build --target js
-moon run --target native packages/webbit-native/examples/issues/cmd/main -- \
+moon run --target native examples/issues/cmd/main -- \
   --http --addr 127.0.0.1:0 \
-  --web-asset _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
+  --web-asset _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 ```
 
 Port `0` lets the OS choose a free port. Open the URL printed by the server,
@@ -219,7 +219,7 @@ messages on stdin and stdout. Diagnostics go to stderr.
 
 ```sh
 moon build --target native
-_build/native/debug/build/z23cc/webbit_native/examples/issues/cmd/main/main.exe \
+_build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
   --stdio --subject local-agent --scopes issues:read,issues:write
 ```
 
@@ -232,47 +232,53 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
 ## Packages
 
 - [`z23cc/webbit`](packages/webbit/README.mbt.md) has **zero third-party
-  dependencies** and targets native, JS and Wasm-GC. Import it as `@wb` for
-  schemas, operations, policies, HTTP, MCP and HTML. Import
-  [`testkit`](packages/webbit/testkit) and [`browser`](packages/webbit/browser)
-  separately.
+  dependencies** and **zero `extern "js"`**, targeting native, JS and Wasm-GC.
+  Import it as `@wb` for schemas, operations, policies, HTTP, MCP and HTML.
+  Import [`testkit`](packages/webbit/testkit) separately.
 - [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) uses
-  `moonbitlang/async` for HTTP/1.1 and MCP STDIO. See
+  `moonbitlang/async` for HTTP/1.1 and MCP STDIO with optional transport
+  [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability)
+  hooks. See
   the [runnable stock listener](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example),
   [startup checks](packages/webbit-native/README.mbt.md#startup-checks) and
   [timeouts and shutdown](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown).
+- [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) is the
+  separate experimental `0.x` W3C WebMCP and progressive-enhancement browser
+  bridge, decoupled from the core API freeze.
 
-The [Issues app](packages/webbit-native/examples/issues) lives in this
-repository. The native archive ships the runtime and its tests. Use a
-checkout to build the example or to copy its application code.
+The [Issues app](examples/issues) lives as a standalone top-level module
+(`z23cc/issues_example`) in this repository. The native archive ships only the
+runtime and its tests. Use a checkout to build the example or to copy its
+application code.
 
 For local candidates, [build and unpack the archives](#try-a-keyed-write).
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
-in your application module. Add `moon add z23cc/webbit_native@0.2.0` for
-a native listener. Keep local workspace copies out of registry builds.
+Once the modules are available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
+in your application module. Add `moon add z23cc/webbit_native@0.3.0` for
+a native listener, and optionally `moon add z23cc/webbit_browser@0.1.0` for a
+JS browser bundle. Keep local workspace copies out of registry builds.
 
-## Compatibility in 0.2.x
+## Compatibility in 0.3.x
 
-Use matching versions of both modules. Within the 0.2 series, patch
-releases preserve the documented operation and host APIs, including
-`TestHarness`, HTTP and MCP bindings, and custom replay stores. This covers
-implementations of public traits and exhaustive matches on `BeginReplay`.
-A new required trait method or enum case can break callers under
-`--deny-warn`. Changes that break these uses belong in a new minor release
-with migration guidance. The optional WebMCP browser bridge is experimental.
+Use matching versions of `z23cc/webbit` and `z23cc/webbit_native`. Within the
+0.3 series, patch releases preserve the documented operation and host APIs,
+including `TestHarness`, HTTP and MCP bindings, `RuntimeObserver`, and custom
+replay stores. This covers implementations of public traits and exhaustive
+matches on `BeginReplay`. A new required trait method or enum case can break
+callers under `--deny-warn`. Changes that break these uses belong in a new
+minor release with migration guidance. `z23cc/webbit_browser` is an independent
+experimental `0.x` module.
 
-Upgrading from `0.1.x` to `0.2.0` adds `WriteOutcome` / `Fault::outcome_unknown`,
-default no-op `IdempotencyStore::abandon(lease) nocancel`, optional
-`bind(..., authorize?=...)` pre-replay resource authorization, `TraceEvent.tenant`,
-`Fault::validation(..., suggested_ops=...)`, and
-`testkit::check_idempotency_store_conformance`. See the
-[0.1 to 0.2 migration guide](packages/webbit/README.mbt.md#migrating-from-01-to-02).
+Upgrading from `0.2.x` to `0.3.0` extracts `z23cc/webbit/browser` into the
+independent module `z23cc/webbit_browser@0.1.0`, lifts `examples/issues` to a
+top-level workspace module, and adds optional `RuntimeObserver` / `RuntimeEvent`
+hooks to `z23cc/webbit_native/runtime`. See the
+[0.2 to 0.3 migration guide](packages/webbit/README.mbt.md#migrating-from-02-to-03).
 
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
-declarations by target and package (`0.2.sha256`, retaining `0.1.sha256`).
-Updating a generated interface alone cannot change this baseline. Review each
-difference for compatibility before accepting new checksums. The JS browser
-bridge has its own snapshot.
+declarations by target and package (`0.3.sha256`, retaining `0.1.sha256` and
+`0.2.sha256`). Updating a generated interface alone cannot change this baseline.
+Review each difference for compatibility before accepting new checksums.
+`z23cc/webbit_browser` is verified separately via its own `.mbti` snapshots.
 
 When upgrading an app, keep [retained replay keys](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)
 in scope. Even a compatible framework update cannot prevent an application
@@ -290,7 +296,7 @@ Run these checks from the repository root with MoonBit, Python 3 and Node.js.
 moon build --target native
 moon build --target js
 python3 scripts/verify_subprocess.py
-node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
+node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 python3 scripts/verify_packages.py
 python3 -B scripts/verify_listener.py
 ```
@@ -300,7 +306,7 @@ host and isolated consumers of the local archives. The package check compares
 the public interfaces on all supported targets, compiles a custom replay
 store and builds a JS consumer using both browser bindings. It extracts
 the stock example directly from the packaged README, tests it and saves
-`_build/stock-example.zip`. The two module ZIPs stay in `_build/candidates/`.
+`_build/stock-example.zip`. The module ZIPs stay in `_build/candidates/`.
 The listener check uses those archives to serve the stock example on
 loopback HTTP and over STDIO. Nothing is published.
 

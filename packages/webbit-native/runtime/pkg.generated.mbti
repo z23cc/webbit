@@ -41,8 +41,15 @@ pub struct HttpServerConfig {
   read_chunk_bytes : Int32
   dual_stack : Bool?
   reuse_addr : Bool
+  observer : &RuntimeObserver?
 }
-pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_header_bytes? : Int32, max_headers? : Int32, max_connections? : Int32?, header_timeout_ms? : Int32, body_timeout_ms? : Int32, handler_timeout_ms? : Int32, write_timeout_ms? : Int32, shutdown_grace_ms? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool) -> Self
+pub fn HttpServerConfig::new(max_body_bytes? : Int32, max_header_bytes? : Int32, max_headers? : Int32, max_connections? : Int32?, header_timeout_ms? : Int32, body_timeout_ms? : Int32, handler_timeout_ms? : Int32, write_timeout_ms? : Int32, shutdown_grace_ms? : Int32, read_chunk_bytes? : Int32, dual_stack? : Bool, reuse_addr? : Bool, observer? : &RuntimeObserver) -> Self
+
+pub struct MemoryRuntimeObserver {
+  events : Array[RuntimeEvent]
+}
+pub fn MemoryRuntimeObserver::new() -> Self
+pub impl RuntimeObserver for MemoryRuntimeObserver
 
 pub struct NativeHttpServer[Env] {
   router : @http.Router[Env]
@@ -57,11 +64,29 @@ pub fn[Env] NativeHttpServer::close(Self[Env]) -> Unit
 pub fn[Env] NativeHttpServer::port(Self[Env]) -> Int32
 pub async fn[Env] NativeHttpServer::serve(Self[Env]) -> Unit
 
+#derive(Eq, @debug.Debug)
+pub(all) enum RuntimeEvent {
+  HttpConnectionOpened(active_connections~ : Int32)
+  HttpConnectionClosed(active_connections~ : Int32)
+  HttpRequestCompleted(verb~ : String, path~ : String, status~ : Int32, duration_ms~ : Int64)
+  HttpRequestTimedOut(stage~ : String)
+  HttpShutdownStarted(grace_ms~ : Int32)
+  HttpShutdownCompleted(forced~ : Bool)
+  StdioFrameRejected(reason~ : String)
+  StdioRequestBusy(limit~ : Int32)
+  StdioRequestCancelled
+  StdioBackpressure(queue_cap~ : Int32)
+}
+
 pub struct StdioServerConfig {
   read_chunk_bytes : Int32
+  observer : &RuntimeObserver?
 }
-pub fn StdioServerConfig::new(read_chunk_bytes? : Int32) -> Self
+pub fn StdioServerConfig::new(read_chunk_bytes? : Int32, observer? : &RuntimeObserver) -> Self
 
 // Type aliases
 
 // Traits
+pub(open) trait RuntimeObserver {
+  fn on_event(Self, RuntimeEvent) -> Unit
+}

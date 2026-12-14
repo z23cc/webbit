@@ -63,6 +63,7 @@ jobs:
           packages/webbit-native/runtime/m29_stdio_wbtest.mbt
           packages/webbit-native/runtime/m29_replay_test.mbt
           packages/webbit-native/runtime/v02_safety_test.mbt
+          packages/webbit-native/runtime/v03_observer_test.mbt
 
       - name: Build examples/issues CLI binary (native) and WebMCP bundle (js)
         run: |
@@ -118,7 +119,7 @@ jobs:
           moon check --deny-warn --target js
           moon test --target js
           moon build --target js
-          node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/webbit_native/examples/issues/cmd/web/web.js
+          node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 
       - name: Check & test Wasm-GC target
         run: |

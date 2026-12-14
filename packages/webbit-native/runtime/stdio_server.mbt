@@ -4,14 +4,16 @@
 /// `StdioSession::frame_buffer()` and `StdioSession::in_flight_registry()`.
 pub struct StdioServerConfig {
   read_chunk_bytes : Int32
+  observer : &RuntimeObserver?
 }
 
 ///|
 pub fn StdioServerConfig::new(
   read_chunk_bytes~ : Int32 = 8192,
+  observer? : &RuntimeObserver,
 ) -> StdioServerConfig {
   let chunk = if read_chunk_bytes <= 0 { 1024 } else { read_chunk_bytes }
-  { read_chunk_bytes: chunk, }
+  { read_chunk_bytes: chunk, observer, }
 }
 
 ///|
@@ -176,17 +178,21 @@ pub async fn[Env] serve_stdio_io(
   ) => {
     let item = Some(OutgoingFrame::{ bytes: frame, on_complete, })
     if !write_queue.try_put(item) {
-      @async.with_timeout(
-        100,
-        () => write_queue.put(item),
-        error=RuntimeError::StdioOutputBackpressure(queue_cap~),
-      )
+      let put_ok = @async.with_timeout_opt(100, () => write_queue.put(item))
+      if put_ok is None {
+        emit_runtime_event(config.observer, StdioBackpressure(queue_cap~))
+        raise RuntimeError::StdioOutputBackpressure(queue_cap~)
+      }
     }
   }
 
   let emit_frame_error : async (@wb.StdioFrameError) -> Unit = err => {
     match err {
       FrameTooLarge(max_bytes~) => {
+        emit_runtime_event(
+          config.observer,
+          StdioFrameRejected(reason="frame_too_large"),
+        )
         enqueue_stderr(
           stderr_queue,
           "rejected oversized STDIO frame (> \{max_bytes} B)",
@@ -201,6 +207,10 @@ pub async fn[Env] serve_stdio_io(
         )
       }
       InvalidUtf8 => {
+        emit_runtime_event(
+          config.observer,
+          StdioFrameRejected(reason="invalid_utf8"),
+        )
         enqueue_stderr(stderr_queue, "rejected invalid UTF-8 STDIO frame")
         enqueue_inline_frame(
           encode_stdio_error_frame(
@@ -249,6 +259,7 @@ pub async fn[Env] serve_stdio_io(
       let dispatch_line : async (String) -> Unit = line => {
         match @wb.peek_stdio_line(line) {
           CancelNotification(target_id) => {
+            emit_runtime_event(config.observer, StdioRequestCancelled)
             let _ = registry.cancel(target_id)
           }
           CancellableRequest(req_id, parsed_json) =>
@@ -309,10 +320,14 @@ pub async fn[Env] serve_stdio_io(
                   }
                 })
               }
-              other =>
+              other => {
+                if other is AtCapacity(limit~) {
+                  emit_runtime_event(config.observer, StdioRequestBusy(limit~))
+                }
                 if session.rejection_frame(req_id, other) is Some(frame) {
                   enqueue_inline_frame(frame, None)
                 }
+              }
             }
           Other(Some(parsed_json)) =>
             // Keep inline requests (such as `initialize`) ordered sequentially while

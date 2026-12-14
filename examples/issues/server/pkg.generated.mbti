@@ -1,11 +1,11 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "z23cc/webbit_native/examples/issues/server"
+package "z23cc/issues_example/server"
 
 import {
+  "z23cc/issues_example/issues_api_spec",
   "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
-  "z23cc/webbit_native/examples/issues/issues_api_spec",
 }
 
 // Values

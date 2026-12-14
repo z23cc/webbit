@@ -3,13 +3,15 @@
 `webbit` is an agent-first Web framework written in MoonBit (`moonc v1.0.0-rc2`).
 This guide records **verified** toolchain rules, workspace boundaries, and the single canonical authoring recipe so coding agents produce compiling, drift-free code on the first pass.
 
-## Dual-Module Workspace Layout (`moon.work`)
+## Multi-Module Workspace Layout (`moon.work`)
 
-- **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block). Contains:
+- **`packages/webbit` (`z23cc/webbit`)**: **Physically zero third-party dependencies** (`moon.mod` has no `import` block) and **zero `extern "js"`**. Contains:
   - Root author facade (`facade.mbt`): re-exports common primitives via `pub using` so app slices import only `"z23cc/webbit" @wb`.
-  - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `Fault`, `IntoFault`, `OpSpec`.
-  - Tier 1 (`core/`, `http/`, `mcp/`, `html/`, `browser/`, `testkit/`): pure Sans-IO execution kernel (`App::call`, `App::verify`), `Authenticator`, atomic `IdempotencyStore`, `TraceSink`, Sans-IO HTTP router/merge/form-post CSRF/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), XSS-safe `webbit/html` (`render_op_form`, `page_route`, `form_action_route`), `webbit/browser` W3C WebMCP bridge (pure multi-target core + `js`-only `dom_js.mbt`; never re-exported via `facade.mbt`), and zero-port typed `TestHarness` + conformance suite (`z23cc/webbit/testkit`).
-- **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Contains native HTTP/1.1 & STDIO runtime adapters (`runtime/`), examples (`examples/issues/{issues_api_spec,server,cmd/main,cmd/web}`), and native concurrency/wire integration suites. Native-only packages must declare `supported_targets = "+native"` and browser-only executables `supported_targets = "+js"`.
+  - Tier 0 (`schema/`, `spec/`): pure data, schemas, `Access`, `Effect`, `WriteOutcome`, `Fault`, `IntoFault`, `OpSpec`.
+  - Tier 1 (`core/`, `http/`, `mcp/`, `html/`, `testkit/`): pure Sans-IO execution kernel (`App::call`, `App::verify`), `Authenticator`, atomic `IdempotencyStore` (with `nocancel` `complete`/`abort`/`abandon`), `TraceSink`, Sans-IO HTTP router/merge/form-post CSRF/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), XSS-safe `webbit/html` (`render_op_form`, `page_route`, `form_action_route`), and zero-port typed `TestHarness` + conformance suite (`z23cc/webbit/testkit`).
+- **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Contains native HTTP/1.1 & STDIO runtime adapters (`runtime/`), transport `RuntimeObserver` hooks, and native concurrency/wire integration suites. Native-only packages must declare `supported_targets = "+native"`.
+- **`packages/webbit-browser` (`z23cc/webbit_browser`)**: independent experimental `0.x` W3C WebMCP & progressive-enhancement browser bridge (`preferred_target = "js"`), depending only on `z23cc/webbit`. Contains the portable multi-target core plus `js`-only `dom_js.mbt`.
+- **`examples/issues` (`z23cc/issues_example`)**: standalone top-level example module (`issues_api_spec`, `workbench_ui`, `server`, `cmd/main`, `cmd/web`) consuming all three modules; excluded from published archives. Browser-only executables declare `supported_targets = "+js"`.
 
 ## Canonical Authoring Recipe (1 Op Slice)
 
@@ -75,9 +77,9 @@ sh examples/ledger/check.sh
 ```
 
 Notes on CI gates:
-- Tier 0/1 zero-dependency purity, `facade.mbt` browser isolation, and `extern "js"` directory scoping (`packages/webbit/browser/` only) are enforced by `python3 scripts/check_purity.py`.
+- Tier 0/1 zero-dependency purity, zero `extern "js"` inside `packages/webbit/`, clean `packages/webbit-native/` (no `examples/` or `webbit_browser`), and isolated `packages/webbit-browser/` are enforced by `python3 scripts/check_purity.py`.
 - On `wasm-gc`, `async test` blocks are reported as `unsupported` and exit `0`; treat `wasm-gc` as gating `moon check --deny-warn` plus all synchronous tests, and run async concurrency/cancellation tests on `native` (and `js` where supported).
-- Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes. The package check compares all supported targets to these files, except the JS browser interface. For an intentional change there, inspect `moon info --target native,js,wasm-gc` and copy `_build/js/debug/check/z23cc/webbit/browser/browser.mbti` to `scripts/fixtures/api/browser.js.mbti` after review.
-- The package check also compares packaged public declarations to the [API baseline](scripts/fixtures/api/README.md). Review changes before updating checksums. Breaking changes require a new minor version and migration guidance.
-- Keep the two module versions in sync. The native archive excludes `examples/`. Run `sh examples/ledger/check.sh` after building the archives to check existing SQLite receipts against the candidate.
+- Inspect `pkg.generated.mbti` diffs after refactors to confirm intentional public API changes. The package check compares all supported targets of `z23cc/webbit` and `z23cc/webbit_native` against their `pkg.generated.mbti` files and the series checksum baseline. For `z23cc/webbit_browser` (`preferred_target = "js"`), `js` is compared to `packages/webbit-browser/pkg.generated.mbti`, while `native`/`wasm-gc` are compared to `scripts/fixtures/api/browser.portable.mbti`.
+- The package check also compares packaged core/native public declarations to the [API baseline](scripts/fixtures/api/README.md). Review changes before updating checksums. Breaking changes require a new minor version and migration guidance.
+- Keep `z23cc/webbit` and `z23cc/webbit_native` versions in sync (`z23cc/webbit_browser` versions independently on `0.x`). Run `sh examples/ledger/check.sh` after building the archives to check existing SQLite receipts against the candidate.
 - Keep `scripts/fixtures/consumer` outside the root `moon.work`. The package check runs this consumer against extracted ZIPs, including the spec and handler shown in the core module README. It verifies local candidates only and never publishes.

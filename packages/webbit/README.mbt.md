@@ -9,10 +9,10 @@ handler and policy, then check the registered application with `verify`.
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Declare
-`"z23cc/webbit@0.2.0"` in the application module's `import` block and put
+`"z23cc/webbit@0.3.0"` in the application module's `import` block and put
 `import { "z23cc/webbit" @wb, }` in the spec's `moon.pkg`. For local candidates,
 put the extracted core and your application in the same `moon.work`.
-Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
+Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
 inside the application module and omit the local core workspace member.
 
 1. Define input and output types with `#derive(Debug, Eq)`. Map every case of a
@@ -117,8 +117,8 @@ Inspect each issue's `op_name`, `code` and
 `message` on failure. Missing samples and missing remediation hints are
 reported separately. Import `"z23cc/webbit/testkit"` for transport checks.
 `app.call(spec, env, input)` takes three positional arguments even if the
-environment is `Unit`. Import `"z23cc/webbit/browser"` explicitly in the JS
-entry point. Keep the shared spec free of native and DOM dependencies.
+environment is `Unit`. Import the separate `"z23cc/webbit_browser"` module in
+browser JS entry points. Keep the shared spec free of native and DOM dependencies.
 
 ## Try a keyed write
 
@@ -155,7 +155,7 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.2.0",
+  "z23cc/webbit@0.3.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -825,6 +825,27 @@ binding and store available until affected keys expire or are reconciled.
 With permanent receipts there is no automatic expiry. Clearing records
 or retrying under a fresh key can repeat a committed write.
 
+## Migrating from 0.2 to 0.3
+
+Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.3.0`. Core
+operation specs, policies, handlers, replay stores, HTTP, MCP, HTML, and
+`testkit` APIs remain source-compatible with `0.2.0`.
+
+- **Browser WebMCP bridge moved to `z23cc/webbit_browser@0.1.0`**:
+  `z23cc/webbit/browser` has been extracted out of the core module so
+  `z23cc/webbit` is 100% pure MoonBit with zero `extern "js"` and zero
+  platform-specific interface exceptions across `native`, `js`, and `wasm-gc`.
+  Browser JS entry points should add `"z23cc/webbit_browser@0.1.0"` to
+  `moon.mod` and replace `"z23cc/webbit/browser" @browser` with
+  `"z23cc/webbit_browser" @browser` in `moon.pkg`. All browser symbols and
+  signatures remain unchanged.
+- **Native runtime observability hooks**: `z23cc/webbit_native/runtime` adds
+  optional `observer? : &RuntimeObserver` on `HttpServerConfig::new` and
+  `StdioServerConfig::new`, plus `RuntimeEvent` and `MemoryRuntimeObserver`.
+- **Standalone Issues example**: The repository example moved from
+  `packages/webbit-native/examples/issues` to the top-level module
+  `examples/issues` (`z23cc/issues_example`).
+
 ## Migrating from 0.1 to 0.2
 
 Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.2.0`. All
@@ -859,20 +880,15 @@ implementations remain source-compatible with one test-side detail (`TraceEvent.
 
 ## Packages
 
-- **`z23cc/webbit`** (root author facade, `@wb`): re-exports the canonical authoring API (`schema`, `spec`, `core`, `http`, `mcp`, `html`) via `pub using`. Never re-exports `browser/`.
+- **`z23cc/webbit`** (root author facade, `@wb`): re-exports the canonical authoring API (`schema`, `spec`, `core`, `http`, `mcp`, `html`) via `pub using`. Zero third-party dependencies and zero `extern "js"`.
 - **`z23cc/webbit/schema`**: single-pass cached bidirectional `ObjectBuilder[S]` / `RecordBuilder` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction, and form coercion/round-trip verification).
 - **`z23cc/webbit/spec`**: read-only `pub` contracts (`Access`, `Effect`, `WriteOutcome`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment overlap classifier, `Fault` including `Fault::outcome_unknown` and `Fault::validation(..., suggested_ops=...)`, `IntoFault`, `OpSpec`).
 - **`z23cc/webbit/core`**: `Authenticator`, read-only `Principal`, stock `Policy` factories, `bind` with optional pre-replay `authorize(C, I)`, atomic lease `IdempotencyStore` with SHA-256 input digests and `nocancel` `complete`/`abort`/`abandon`, `TraceSink` with `TraceEvent.tenant`, typed `App::call`, `App::verify`, and scope-filtered discovery.
 - **`z23cc/webbit/http`**: Sans-IO lossless `HttpRequest`/`HttpResponse`, streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute` & `RawRoute::form_post`, specificity `Router` with auto `HEAD`/`OPTIONS`, and `/llms.txt` + OpenAPI 3.1 projection.
 - **`z23cc/webbit/mcp`**: first-party Sans-IO MCP JSON-RPC 2.0 server (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, Streamable HTTP, progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
 - **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form`, `render_document`, `page_route`, and `form_action_route`.
-- **`z23cc/webbit/browser`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement bridge.
-  - Multi-target core (`native` / `js` / `wasm-gc`): `ModelContextHost`, `FetchHost`, `ToolDescriptor`, `ToolHandle`, `WebMcpRegistry` (`register_server_tool`, `register_client_tool`, `dispose_all`), `build_op_http_request`, `decide_form_submit`, `parse_fault_json`.
-  - JS-only DOM skin (`--target js`, `dom_js.mbt`, not present in native `.mbti`):
-    - `BrowserModelContextHost::new()` — wraps `document.modelContext` / `navigator.modelContext` with per-tool `AbortController`.
-    - `BrowserFetchHost::new()` — strict same-origin (`mode: "same-origin"`, `credentials: "same-origin"`) JSON fetch adapter.
-    - `attach_declarative_form(registry, selector, spec, fetch_host)` — binds rendered `<form toolname="...">` elements for progressive enhancement and WebMCP `SubmitEvent::respondWith`.
 - **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]`, `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
+- **Separate experimental module — `z23cc/webbit_browser@0.1.0`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
 
 ## License
 

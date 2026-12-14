@@ -6,7 +6,7 @@ import {
   "moonbitlang/async/stdio",
   "z23cc/webbit" @wb,
   "z23cc/webbit_native/runtime" @rt,
-  "z23cc/webbit_native/examples/issues/server" @srv,
+  "z23cc/issues_example/server" @srv,
 }
 
 supported_targets = "+native"

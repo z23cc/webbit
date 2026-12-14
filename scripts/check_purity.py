@@ -2,11 +2,10 @@
 """Enforce webbit workspace architectural purity gates:
 1. packages/webbit/moon.mod has physically zero third-party imports.
 2. Every packages/webbit/**/moon.pkg imports only moonbitlang/core/* or z23cc/webbit*.
-3. No legacy moon.mod.json / moon.pkg.json manifests exist under packages/.
-4. Every package under packages/webbit-native/ importing moonbitlang/async declares supported_targets = "+native".
-5. packages/webbit/facade.mbt and packages/webbit/moon.pkg never import z23cc/webbit/browser.
-6. Under packages/webbit/, `extern "js"` (with any MoonBit trivia, e.g. `extern"js"`) is
-   permitted ONLY inside packages/webbit/browser/.
+3. No legacy moon.mod.json / moon.pkg.json manifests exist under packages/ or examples/.
+4. Every package under packages/webbit-native/ importing moonbitlang/async declares supported_targets = "+native",
+   and packages/webbit-native/ never depends on z23cc/webbit_browser or embeds examples/.
+5. Zero `extern "js"` exists anywhere inside packages/webbit/ (experimental JS FFI lives exclusively in packages/webbit-browser/).
 """
 
 import pathlib
@@ -16,7 +15,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORE_MOD = ROOT / "packages" / "webbit" / "moon.mod"
 CORE_DIR = ROOT / "packages" / "webbit"
-BROWSER_DIR = CORE_DIR / "browser"
+BROWSER_DIR = ROOT / "packages" / "webbit-browser"
 NATIVE_DIR = ROOT / "packages" / "webbit-native"
 
 
@@ -124,9 +123,17 @@ def main() -> None:
                         "(packages/webbit must remain zero third-party dependencies)"
                     )
 
-    # 4. Every packages/webbit-native/**/moon.pkg using moonbitlang/async must declare supported_targets = "+native"
+    # 4. Every packages/webbit-native/**/moon.pkg using moonbitlang/async must declare supported_targets = "+native",
+    #    and packages/webbit-native must not embed examples/ or depend on z23cc/webbit_browser.
+    if (NATIVE_DIR / "examples").exists():
+        fail("packages/webbit-native/examples must not exist (examples belong under top-level examples/)")
+    native_mod_text = strip_line_comments((NATIVE_DIR / "moon.mod").read_text(encoding="utf-8"))
+    if "z23cc/webbit_browser" in native_mod_text:
+        fail("packages/webbit-native/moon.mod must not depend on experimental z23cc/webbit_browser")
     for pkg_file in sorted(NATIVE_DIR.rglob("moon.pkg")):
         text = strip_line_comments(pkg_file.read_text(encoding="utf-8"))
+        if "z23cc/webbit_browser" in text:
+            fail(f"{pkg_file.relative_to(ROOT)} must not import z23cc/webbit_browser")
         if '"moonbitlang/async' in text:
             if not re.search(r'supported_targets\s*=\s*"\+native"', text):
                 fail(
@@ -134,25 +141,17 @@ def main() -> None:
                     'declaring supported_targets = "+native"'
                 )
 
-    # 5. packages/webbit root facade must never import z23cc/webbit/browser
-    root_pkg_text = strip_line_comments((CORE_DIR / "moon.pkg").read_text(encoding="utf-8"))
-    if "z23cc/webbit/browser" in root_pkg_text:
-        fail("packages/webbit/moon.pkg must not import z23cc/webbit/browser")
-    facade_text = strip_line_comments((CORE_DIR / "facade.mbt").read_text(encoding="utf-8"))
-    if "@browser" in facade_text:
-        fail("packages/webbit/facade.mbt must not re-export z23cc/webbit/browser")
-
-    # 6. `extern "js"` under packages/webbit/ is permitted ONLY inside packages/webbit/browser/
+    # 5. packages/webbit must have ZERO `extern "js"` anywhere and must never import webbit_browser
+    if (CORE_DIR / "browser").exists():
+        fail("packages/webbit/browser must remain extracted into packages/webbit-browser/")
     for mbt_file in sorted(CORE_DIR.rglob("*.mbt")):
-        if BROWSER_DIR in mbt_file.parents:
-            continue
         source = mbt_file.read_text(encoding="utf-8")
         if contains_extern_js(source):
             fail(
-                f"{mbt_file.relative_to(ROOT)} contains `extern \"js\"` outside packages/webbit/browser/"
+                f"{mbt_file.relative_to(ROOT)} contains `extern \"js\"` inside zero-exception packages/webbit/"
             )
 
-    print('Purity gates OK: zero-dep packages/webbit, modern manifests, +native guards, and browser extern "js" boundary verified.')
+    print('Purity gates OK: zero-dep & zero-extern-js packages/webbit, clean webbit-native, isolated webbit-browser, and modern manifests verified.')
 
 
 if __name__ == "__main__":
