@@ -870,6 +870,7 @@ fn emit_meta_trace(
     sink.emit(
       @core.TraceEvent::new(
         op_name="mcp.\{tool_name}",
+        tenant?=principal.map(p => p.tenant),
         subject?=principal.map(p => p.subject),
         succeeded~,
         fault_code?,
@@ -1193,6 +1194,7 @@ async fn[Env] McpServer::dispatch_single_object(
             sink.emit(
               @core.TraceEvent::new(
                 op_name="mcp.\{rpc_method}",
+                tenant?=principal.map(p => p.tenant),
                 subject?=principal.map(p => p.subject),
                 succeeded=false,
                 fault_code="internal.error",

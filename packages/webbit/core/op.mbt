@@ -76,11 +76,8 @@ pub fn RuntimeDeps::with_deadline(
 
 ///|
 fn unknown_write_outcome() -> @spec.Fault {
-  @spec.Fault::conflict(
-    code="idempotency.outcome_unknown",
+  @spec.Fault::outcome_unknown(
     message="the previous write has no confirmed result",
-    retryable=false,
-    hint="Stop automatic retries. Reconcile the original key with application state before proceeding. Do not use a new key.",
   )
 }
 
@@ -142,10 +139,13 @@ fn copy_access(access : @spec.Access) -> @spec.Access {
 ///
 /// Canonical bounded generic constructor tying `OpSpec[I, O, E]`, `Policy[Env, C]`,
 /// and narrow handler `async (C, I) -> O raise E` into an erased `Op[Env]`.
+/// Optional `authorize` runs after input decoding and `Policy` grant, and before
+/// `IdempotencyStore::begin`, so resource-level revocations block replays too.
 pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   spec : @spec.OpSpec[I, O, E],
   policy : Policy[Env, C],
   run : async (C, I) -> O raise E,
+  authorize? : async (C, I) -> Unit raise PolicyError,
 ) -> Op[Env] {
   let access = copy_access(policy.access)
   let invalid_replay = spec.replay == Required &&
@@ -422,6 +422,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     deps,
     load_req,
   ) {
+    let tenant = match principal_opt {
+      Some(p) => Some(p.tenant)
+      None => None
+    }
     let subject = match principal_opt {
       Some(p) => Some(p.subject)
       None => None
@@ -434,6 +438,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     ) -> Result[Json, @spec.Fault] {
       emit_trace(deps.trace, {
         op_name: spec.name,
+        tenant,
         subject,
         redacted_input,
         succeeded: result is Ok(_),
@@ -503,6 +508,12 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       Ok(v) => v
     }
     let redacted_in = spec.input.redact(input)
+
+    if authorize is Some(check) {
+      check(cap, input) catch {
+        e => return trace_fail(Some(redacted_in), @spec.IntoFault::fault(e))
+      }
+    }
 
     let finish = fn(outcome : ReplayOutcome, replayed : Bool) {
       let result = match outcome {
@@ -619,20 +630,32 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     }
 
     let mut handler_exited = false
+    let mut entered_complete = false
     defer (if active_lease is Some((lease, _, store)) {
+      lease.active = false
       // Cancellation bypasses the handler's typed catch. A failed cleanup
       // must not replace the cancellation or leave the owner marked live.
-      if !handler_exited {
+      if !handler_exited && !entered_complete {
         // Once a required write starts, cancellation alone cannot prove
         // that a business transaction rolled back.
         if spec.replay == Required ||
           (deps.deadline_expired is Some(expired) && expired()) {
-          ignore(trace_fail(Some(redacted_in), unknown_write_outcome()))
+          let cause = match lease.abandon_claim(store) {
+            Some(f) => Some(f.code)
+            None => None
+          }
+          ignore(
+            trace_result(
+              Some(redacted_in),
+              false,
+              Err(unknown_write_outcome()),
+              cause,
+            ),
+          )
         } else if lease.release(store) is Some(fault) {
           ignore(trace_fail(Some(redacted_in), fault))
         }
       }
-      lease.active = false
     })
 
     let outcome : Result[O, @spec.Fault] = try run(cap, input) catch {
@@ -644,26 +667,35 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
     handler_exited = true
     match outcome {
       Err(fault) => {
-        if active_lease is Some((lease, _, store)) &&
-          lease.release(store) is Some(release_fault) {
-          return trace_result(
-            Some(redacted_in),
-            false,
-            Err(release_fault),
-            Some(fault.code),
-          )
+        if active_lease is Some((lease, _, store)) {
+          lease.active = false
+          if fault.write_outcome == Unknown {
+            let cause = match lease.abandon_claim(store) {
+              Some(abandon_fault) => Some(abandon_fault.code)
+              None => None
+            }
+            return trace_result(Some(redacted_in), false, Err(fault), cause)
+          } else if lease.release(store) is Some(release_fault) {
+            return trace_result(
+              Some(redacted_in),
+              false,
+              Err(release_fault),
+              Some(fault.code),
+            )
+          }
         }
         trace_fail(Some(redacted_in), fault)
       }
       Ok(out) => {
-        // The handler may already have committed. Never release this claim,
-        // even if validation fails or the store cannot confirm completion.
+        // The handler may already have committed. Never release or abandon this
+        // claim, even if validation fails or the store cannot confirm completion.
         let encoded = spec.output.encode(out)
         let terminal : ReplayOutcome = match spec.output.decode(encoded) {
           Ok(decoded) if decoded == out => Succeeded(encoded)
           _ => OutputContractViolation
         }
         if active_lease is Some((lease, digest_sha256, store)) {
+          entered_complete = true
           store.complete(
             lease,
             StoredReplay::new(digest_sha256~, outcome=terminal),

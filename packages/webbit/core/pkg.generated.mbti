@@ -9,7 +9,7 @@ import {
 }
 
 // Values
-pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], Policy[Env, C], async (C, I) -> O raise E) -> Op[Env]
+pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], Policy[Env, C], async (C, I) -> O raise E, authorize? : async (C, I) -> Unit raise PolicyError) -> Op[Env]
 
 pub fn canonical_json_sha256(@json.Json) -> String
 
@@ -240,6 +240,7 @@ pub fn StoredReplay::new(digest_sha256~ : String, outcome~ : ReplayOutcome) -> S
 #derive(Eq, @debug.Debug)
 pub struct TraceEvent {
   op_name : String
+  tenant : String?
   subject : String?
   redacted_input : @json.Json?
   succeeded : Bool
@@ -247,7 +248,7 @@ pub struct TraceEvent {
   fault_code : String?
   cause_code : String?
 }
-pub fn TraceEvent::new(op_name~ : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String, cause_code? : String) -> Self
+pub fn TraceEvent::new(op_name~ : String, tenant? : String, subject? : String, redacted_input? : @json.Json, succeeded~ : Bool, replayed? : Bool, fault_code? : String, cause_code? : String) -> Self
 
 pub struct UncertainReplay {
   scope : ReplayScope
@@ -275,6 +276,7 @@ pub(open) trait IdempotencyStore {
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
   async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel
+  async fn abandon(Self, ReplayLease) -> Unit nocancel = _
 }
 
 pub(open) trait TraceSink {

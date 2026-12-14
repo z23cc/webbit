@@ -30,6 +30,7 @@ pub using @spec {
   type McpBind,
   type WebMcpBind,
   type FaultCategory,
+  type WriteOutcome,
   type Fault,
   trait IntoFault,
   type OpSpec,

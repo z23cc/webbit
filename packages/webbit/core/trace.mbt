@@ -3,6 +3,7 @@
 #derive(Debug, Eq)
 pub struct TraceEvent {
   op_name : String
+  tenant : String?
   subject : String?
   redacted_input : Json?
   succeeded : Bool
@@ -16,6 +17,7 @@ pub struct TraceEvent {
 /// `cause_code` preserves the handler fault code if claim release also fails.
 pub fn TraceEvent::new(
   op_name~ : String,
+  tenant? : String,
   subject? : String,
   redacted_input? : Json,
   succeeded~ : Bool,
@@ -25,6 +27,7 @@ pub fn TraceEvent::new(
 ) -> TraceEvent {
   {
     op_name,
+    tenant,
     subject,
     redacted_input,
     succeeded,

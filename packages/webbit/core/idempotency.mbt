@@ -93,6 +93,24 @@ async fn ReplayLease::release(
 }
 
 ///|
+async fn ReplayLease::abandon_claim(
+  self : ReplayLease,
+  store : &IdempotencyStore,
+) -> @spec.Fault? noraise + nocancel {
+  store.abandon(self) catch {
+    _ =>
+      return Some(
+        @spec.Fault::internal(
+          "could not clean up abandoned replay lease",
+          code="idempotency.abandon_failed",
+          hint="Stop automatic retries. Reconcile the original subject and idempotency key with application state before proceeding.",
+        ),
+      )
+  }
+  None
+}
+
+///|
 /// Terminal outcome of a handler that returned normally. A contract violation
 /// never stores the invalid data or masquerades as a business JSON value.
 #derive(Debug, Eq)
@@ -145,15 +163,22 @@ pub(all) enum BeginReplay {
 ///   running mutation can never be executed twice by an overlapping retry.
 ///   Distributed stores reclaiming abandoned claims after worker crash MUST
 ///   fence the business write (or prove the prior worker cannot commit) first.
-/// - `complete` and `abort` are `nocancel` and MUST verify `lease.token`.
-///   Only acknowledge completion after storing the matching digest and result.
+/// - `complete`, `abort`, and `abandon` are `nocancel` and MUST verify
+///   `lease.token`. Only acknowledge completion after storing the matching
+///   digest and result.
 /// - Store both outcome tags. Snapshot successful JSON on write and read.
 ///   Return the original JSON. The kernel rejects receipts it cannot
 ///   decode with the current output schema without re-running the write.
-/// - After a required handler starts, cancellation can leave an unresolved
-///   claim without an `abort` call. Reconcile it against business state.
-/// - Core does NOT call `abort` if `complete` fails after the handler already
-///   committed, preserving at-most-once semantics.
+/// - After a required handler starts (or any keyed write returns a `Fault` with
+///   `write_outcome == Unknown`), cancellation or uncertain failure clears
+///   `lease.active` and invokes `abandon(lease)` instead of `abort(lease)`.
+///   The default `abandon` is a no-op that leaves the claim `Uncertain` for
+///   reconciliation. A store holding a local connection or write lock MUST
+///   reclaim that handle in `abandon`, and MAY release the key ONLY when its
+///   own transaction atomically covered all side effects of the operation and
+///   physically rolled back.
+/// - Core does NOT call `abort` or `abandon` after entering `complete`,
+///   preserving at-most-once semantics.
 pub(open) trait IdempotencyStore {
   /// A stable token shared by all handles to one replay namespace. Required
   /// only when two different Apps both enable replay on the same Router.
@@ -161,11 +186,19 @@ pub(open) trait IdempotencyStore {
   async fn begin(Self, ReplayScope, String, Int32) -> BeginReplay
   async fn complete(Self, ReplayLease, StoredReplay) -> Unit nocancel
   async fn abort(Self, ReplayLease) -> Unit nocancel
+  /// Reclaim local handles after cancellation or an `Unknown` write outcome
+  /// without releasing the replay claim by default.
+  async fn abandon(Self, ReplayLease) -> Unit nocancel = _
 }
 
 ///|
 impl IdempotencyStore with fn replay_namespace(_) {
   None
+}
+
+///|
+impl IdempotencyStore with fn abandon(_, _) {
+  ()
 }
 
 ///|

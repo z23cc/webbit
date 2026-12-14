@@ -14,7 +14,7 @@ import {
 // Values
 pub fn[T] array(@schema.Schema[T], min_items? : Int32, max_items? : Int32, desc? : String) -> @schema.Schema[Array[T]]
 
-pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], @core.Policy[Env, C], async (C, I) -> O raise E) -> @core.Op[Env]
+pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I, O, E], @core.Policy[Env, C], async (C, I) -> O raise E, authorize? : async (C, I) -> Unit raise @core.PolicyError) -> @core.Op[Env]
 
 pub fn boolean(desc? : String) -> @schema.Schema[Bool]
 
@@ -220,6 +220,8 @@ pub using @core {type UncertainReplay}
 pub using @core {type VerifyIssue}
 
 pub using @spec {type WebMcpBind}
+
+pub using @spec {type WriteOutcome}
 
 pub using @core {trait Authenticator}
 

@@ -99,3 +99,15 @@ impl @wb.IdempotencyStore for Ledger with fn abort(self, lease) {
   defer tx.db.close()
   guard tx.db.rollback() else { raise @api.Unavailable }
 }
+
+///|
+impl @wb.IdempotencyStore for Ledger with fn abandon(self, lease) {
+  // All side effects of this local ledger live inside the uncommitted SQLite
+  // transaction. Rolling back and closing guarantees no local write committed
+  // and prevents leaving the writer lock held after cancellation.
+  if self.pending is Some(tx) && tx.lease == lease {
+    self.pending = None
+    defer tx.db.close()
+    ignore(tx.db.rollback())
+  }
+}

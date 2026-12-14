@@ -112,8 +112,8 @@ queue then fails the session with `StdioOutputBackpressure`.
 
 ## Consume local candidate archives
 
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
-and `moon add z23cc/webbit_native@0.1.0` in the application module. Keep
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
+and `moon add z23cc/webbit_native@0.2.0` in the application module. Keep
 the versions in sync. The local candidate workflow below works offline
 with cached dependencies.
 
@@ -125,8 +125,8 @@ Use the module names from the manifests, including the underscore in
 
 ```text
 import {
-  "z23cc/webbit@0.1.0",
-  "z23cc/webbit_native@0.1.0",
+  "z23cc/webbit@0.2.0",
+  "z23cc/webbit_native@0.2.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -171,8 +171,8 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.1.0",
-  "z23cc/webbit_native@0.1.0",
+  "z23cc/webbit@0.2.0",
+  "z23cc/webbit_native@0.2.0",
   "moonbitlang/async@0.22.11",
 }
 ```

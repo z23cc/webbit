@@ -62,6 +62,7 @@ jobs:
           moon test --target native --release --deny-warn
           packages/webbit-native/runtime/m29_stdio_wbtest.mbt
           packages/webbit-native/runtime/m29_replay_test.mbt
+          packages/webbit-native/runtime/v02_safety_test.mbt
 
       - name: Build examples/issues CLI binary (native) and WebMCP bundle (js)
         run: |

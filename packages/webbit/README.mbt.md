@@ -9,10 +9,10 @@ handler and policy, then check the registered application with `verify`.
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Declare
-`"z23cc/webbit@0.1.0"` in the application module's `import` block and put
+`"z23cc/webbit@0.2.0"` in the application module's `import` block and put
 `import { "z23cc/webbit" @wb, }` in the spec's `moon.pkg`. For local candidates,
 put the extracted core and your application in the same `moon.work`.
-Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
+Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
 inside the application module and omit the local core workspace member.
 
 1. Define input and output types with `#derive(Debug, Eq)`. Map every case of a
@@ -149,7 +149,7 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.1.0",
+  "z23cc/webbit@0.2.0",
   "moonbitlang/async@0.22.11",
 }
 ```

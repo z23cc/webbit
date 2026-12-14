@@ -43,6 +43,7 @@ pub struct Fault {
   field_errors : Array[@schema.FieldError]
   hint : String?
   suggested_ops : Array[String]
+  write_outcome : WriteOutcome
 }
 pub fn Fault::conflict(code~ : String, message~ : String, pointer? : String, retryable? : Bool, retry_after_ms? : Int32, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::copy(Self) -> Self
@@ -52,11 +53,12 @@ pub fn Fault::http_status(Self) -> Int32
 pub fn Fault::internal(String, code? : String, hint? : String) -> Self
 pub fn Fault::method_not_allowed(Array[HttpMethod]) -> Self
 pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
+pub fn Fault::outcome_unknown(code? : String, message? : String, category? : FaultCategory, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::rate_limited(String, retry_after_ms? : Int32, code? : String, hint? : String) -> Self
 pub fn Fault::to_json(Self) -> @json.Json
 pub fn Fault::transient(code~ : String, message~ : String, retry_after_ms? : Int32, retryable? : Bool, hint? : String) -> Self
 pub fn Fault::unauthorized(String, code? : String) -> Self
-pub fn Fault::validation(Array[@schema.FieldError], code? : String, message? : String, hint? : String) -> Self
+pub fn Fault::validation(Array[@schema.FieldError], code? : String, message? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum FaultCategory {
@@ -149,6 +151,12 @@ pub struct WebMcpBind {
 pub fn WebMcpBind::default(title? : String, auto_submit? : Bool) -> Self
 pub fn WebMcpBind::named(String, title? : String, auto_submit? : Bool) -> Self
 pub fn WebMcpBind::resolved_name(Self, String) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WriteOutcome {
+  Known
+  Unknown
+}
 
 // Type aliases
 

@@ -66,6 +66,7 @@ impl @wb.IdempotencyStore for RecoveryStore with fn abort(self, lease) {
 fn recovery_trace(code : String, cause_code? : String) -> @wb.TraceEvent {
   @wb.TraceEvent::new(
     op_name="reserve",
+    tenant="default",
     subject="editor",
     redacted_input={ "qty": 1 },
     succeeded=false,

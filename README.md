@@ -148,7 +148,7 @@ three units left, and the write counter stays at one.
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.1.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.2.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -247,8 +247,8 @@ repository. The native archive ships the runtime and its tests. Use a
 checkout to build the example or to copy its application code.
 
 For local candidates, [build and unpack the archives](#try-a-keyed-write).
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.1.0`
-in your application module. Add `moon add z23cc/webbit_native@0.1.0` for
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.2.0`
+in your application module. Add `moon add z23cc/webbit_native@0.2.0` for
 a native listener. Keep local workspace copies out of registry builds.
 
 ## Compatibility in 0.1.x

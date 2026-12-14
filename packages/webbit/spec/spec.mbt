@@ -329,6 +329,15 @@ pub(all) enum FaultCategory {
 }
 
 ///|
+/// Process-local settlement marker describing whether a write error proves no
+/// mutation committed (`Known`) or leaves the write outcome unresolved (`Unknown`).
+#derive(Debug, Eq)
+pub(all) enum WriteOutcome {
+  Known
+  Unknown
+}
+
+///|
 /// Read-only structured error returned across HTTP, MCP, and future WebMCP
 /// surfaces. Construct via category constructors so future fields stay non-breaking.
 #derive(Debug, Eq)
@@ -342,6 +351,7 @@ pub struct Fault {
   field_errors : Array[@schema.FieldError]
   hint : String?
   suggested_ops : Array[String]
+  write_outcome : WriteOutcome
 }
 
 ///|
@@ -365,6 +375,7 @@ fn Fault::make(
   field_errors~ : Array[@schema.FieldError] = [],
   hint? : String,
   suggested_ops~ : Array[String] = [],
+  write_outcome~ : WriteOutcome = Known,
 ) -> Fault {
   {
     code,
@@ -376,6 +387,7 @@ fn Fault::make(
     field_errors,
     hint,
     suggested_ops,
+    write_outcome,
   }
 }
 
@@ -402,6 +414,7 @@ pub fn Fault::validation(
   code~ : String = "input.invalid",
   message~ : String = "input validation failed",
   hint? : String,
+  suggested_ops~ : Array[String] = [],
 ) -> Fault {
   let pointer = if field_errors.length() > 0 {
     Some(field_errors[0].pointer)
@@ -417,6 +430,7 @@ pub fn Fault::validation(
     hint=hint.unwrap_or(
       "Fix the reported JSON Pointer fields and submit again.",
     ),
+    suggested_ops~,
   )
 }
 
@@ -552,6 +566,33 @@ pub fn Fault::internal(
   hint? : String,
 ) -> Fault {
   Fault::make(code~, category=Internal, message~, hint?)
+}
+
+///|
+/// Construct a non-retryable fault whose write outcome cannot be proved rolled
+/// back. Returning this fault from any keyed write (whether `Required` or
+/// `Optional`) skips `IdempotencyStore::abort`, keeps the claim unresolved, and
+/// invokes `IdempotencyStore::abandon` so local handles can be reclaimed safely.
+pub fn Fault::outcome_unknown(
+  code~ : String = "idempotency.outcome_unknown",
+  message~ : String = "the write outcome could not be confirmed",
+  category~ : FaultCategory = Conflict,
+  pointer? : String,
+  hint? : String,
+  suggested_ops~ : Array[String] = [],
+) -> Fault {
+  Fault::make(
+    code~,
+    category~,
+    message~,
+    pointer?,
+    retryable=false,
+    hint=hint.unwrap_or(
+      "Stop automatic retries. Reconcile the original subject and idempotency key with application state before proceeding. Do not retry with a new key.",
+    ),
+    suggested_ops~,
+    write_outcome=Unknown,
+  )
 }
 
 ///|

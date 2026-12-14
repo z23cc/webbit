@@ -16,6 +16,8 @@ pub fn[I, O, E] build_http_request(@spec.OpSpec[I, O, E], I, headers? : Array[(S
 
 pub async fn[Env] check_discovery_privacy(TestHarness[Env], Env, hidden_name~ : String, public_name? : String) -> ConformanceFailure?
 
+pub async fn check_idempotency_store_conformance(&@core.IdempotencyStore, ttl_ms? : Int32, advance_ms? : (Int64) -> Unit, releases_on_local_rollback? : Bool) -> ConformanceFailure?
+
 pub async fn[Env] check_mcp_origin_enforced(TestHarness[Env], Env, evil_origin? : String, auth_headers? : Array[(String, String)], allowed_origin? : String) -> ConformanceFailure?
 
 pub async fn[Env, I, O, E] check_three_transport_fault_parity(TestHarness[Env], @spec.OpSpec[I, O, E], Env, I, http_headers~ : Array[(String, String)], stdio_identity~ : @core.Identity, expected_code~ : String, replay_key? : String, get_mutations~ : (Env) -> Int32) -> Result[FaultView, ConformanceFailure]
