@@ -258,11 +258,11 @@ The [Issues app](examples/issues) lives as a standalone top-level module
 runtime and its tests. Use a checkout to build the example or to copy its
 application code.
 
-For local candidates, [build and unpack the archives](#try-a-keyed-write).
-Once the modules are available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
-in your application module. Add `moon add z23cc/webbit_native@0.4.0` for
-a native listener, and optionally `moon add z23cc/webbit_browser@0.1.1` for a
-JS browser bundle. Keep local workspace copies out of registry builds.
+Install the published modules from Mooncakes with `moon add z23cc/webbit@0.4.0`
+in your application module. Add `moon add z23cc/webbit_native@0.4.0` for a
+native listener, and optionally `moon add z23cc/webbit_browser@0.1.1` for a JS
+browser bundle. For offline local candidates, [build and unpack the archives](#try-a-keyed-write).
+Keep local workspace copies out of registry builds.
 
 ## Compatibility in 0.4.x
 

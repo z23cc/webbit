@@ -8,12 +8,11 @@ handler and policy, then check the registered application with `verify`.
 
 ## Author one operation
 
-Use a sibling `catalog_api_spec` package shared by the server and browser. Declare
-`"z23cc/webbit@0.4.0"` in the application module's `import` block and put
-`import { "z23cc/webbit" @wb, }` in the spec's `moon.pkg`. For local candidates,
-put the extracted core and your application in the same `moon.work`.
-Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
-inside the application module and omit the local core workspace member.
+Use a sibling `catalog_api_spec` package shared by the server and browser. Run
+`moon add z23cc/webbit@0.4.0` inside the application module (which adds
+`"z23cc/webbit@0.4.0"` to `moon.mod`) and put `import { "z23cc/webbit" @wb, }`
+in the spec's `moon.pkg`. For offline local candidates, put the extracted core
+and your application in the same `moon.work` and omit registry copies.
 
 1. Define input and output types with `#derive(Debug, Eq)`. Map every case of a
    domain `suberror` to a `Fault` via `IntoFault`. Include a stable code, a
@@ -432,8 +431,10 @@ four. Retrying one keyed request should deduct only two.
 Wire `@wb.RuntimeDeps::new(idempotency=store)` into `RouterConfig` for HTTP
 and `McpConfig` for standalone MCP. Verify the real hosts. Required writes
 need a store on the serving host and an authenticator on the HTTP Router.
-`app.verify()` alone checks declarations. The TestHarness supplies its own
-store, so a passing harness test cannot establish production readiness.
+`app.verify()` alone checks declarations. `TestHarness` defaults to an in-memory
+store (pass `idempotency=custom_store as &@wb.IdempotencyStore` to test a
+custom or persistent store directly across HTTP, MCP HTTP and STDIO), so a
+passing default-store harness test does not prove production host wiring.
 
 ### Discovering how to retry
 
@@ -661,10 +662,13 @@ Inspect the structured fault before deciding whether to retry.
 - `idempotency.settle_failed` (500) means the handler returned but storage
   did not acknowledge completion. Stop automatic retries. If the store
   saved the outcome before losing the acknowledgement, a subsequent
-  same-key request can replay it.
+  same-key request can replay it. Carries `suggested_ops` from `reconcile_ops`
+  when declared on `OpSpec::new`.
 - `idempotency.outcome_unknown` (409) means a matching claim remains
   without a confirmed result or live owner. Stop automatic retries.
-  Reconcile against the business record. Never switch keys to bypass it.
+  Reconcile against the business record (guided by `suggested_ops` inherited
+  from `reconcile_ops` or `OutcomeUnknown` error samples). Never switch keys
+  to bypass it.
 - `idempotency.capacity_exhausted` (503, `retryable=false`) means the
   store reached its global or tenant limit. The handler did not run.
   Keep the original key and unchanged arguments. Do not retry
@@ -908,13 +912,13 @@ implementations remain source-compatible with one test-side detail (`TraceEvent.
 
 - **`z23cc/webbit`** (root author facade, `@wb`): re-exports the canonical authoring API (`schema`, `spec`, `core`, `http`, `mcp`, `html`) via `pub using`. Zero third-party dependencies and zero `extern "js"`.
 - **`z23cc/webbit/schema`**: single-pass cached bidirectional `ObjectBuilder[S]` / `RecordBuilder` (`string`, `int`, `double`, `boolean`, `enum_str`, `nullable`, `array`, `map`, `empty_object`, `req_default`, RFC 6901 pointers, `secret=true` redaction, and form coercion/round-trip verification).
-- **`z23cc/webbit/spec`**: read-only `pub` contracts (`Access`, `Effect`, `WriteOutcome`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment overlap classifier, `Fault` including `Fault::outcome_unknown` and `Fault::validation(..., suggested_ops=...)`, `IntoFault`, `OpSpec`).
+- **`z23cc/webbit/spec`**: read-only `pub` contracts (`Access`, `Effect`, `WriteOutcome`, `HttpBind`, `McpBind`, `WebMcpBind`, canonical route segment overlap classifier, `Fault` including `Fault::outcome_unknown`, `Fault::internal(..., suggested_ops=...)`, and `Fault::validation(..., suggested_ops=...)`, `IntoFault`, `OpSpec` with `reconcile_ops`).
 - **`z23cc/webbit/core`**: `Authenticator`, read-only `Principal`, stock `Policy` factories, `bind` with optional pre-replay `authorize(C, I)`, atomic lease `IdempotencyStore` with SHA-256 input digests and `nocancel` `complete`/`abort`/`abandon`, `TraceSink` with `TraceEvent.tenant`, typed `App::call`, `App::verify`, and scope-filtered discovery.
 - **`z23cc/webbit/http`**: Sans-IO lossless `HttpRequest`/`HttpResponse`, streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute` & `RawRoute::form_post`, specificity `Router` with auto `HEAD`/`OPTIONS`, and `/llms.txt` + OpenAPI 3.1 projection.
 - **`z23cc/webbit/mcp`**: first-party Sans-IO MCP JSON-RPC 2.0 server (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, Streamable HTTP, progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
 - **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form`, `render_document`, `page_route`, and `form_action_route`.
-- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]`, `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
-- **Separate experimental module — `z23cc/webbit_browser@0.1.0`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
+- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]` (with optional custom `idempotency?` store), `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
+- **Separate experimental module — `z23cc/webbit_browser@0.1.1`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
 
 ## License
 

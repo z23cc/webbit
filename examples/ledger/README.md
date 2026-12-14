@@ -109,3 +109,9 @@ can delay other requests. Use a dedicated database worker for longer tasks.
 The transaction covers only this SQLite file. It cannot roll back calls to
 other services. Receipts are retained indefinitely (`replay_ttl_ms=0`),
 so plan storage and retention before using this pattern at scale.
+
+For a standalone, cloneable application template consuming public Mooncakes
+`0.4.0` with a NUL-safe `libsqlite3` binding, `abandon(lease)` rollback,
+pre-replay `authorize(C, I)` ACL revocation, `RuntimeObserver`, and
+`serve_graceful` `SIGTERM` draining, see
+[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter).

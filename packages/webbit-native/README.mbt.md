@@ -133,12 +133,18 @@ callbacks without changing `z23cc/webbit` core:
 
 Use `MemoryRuntimeObserver::new()` in tests and diagnostics, or implement
 `pub(open) trait RuntimeObserver` to bridge into counters, histograms, or
-structured logs. Keep `on_event` non-blocking and panic-free.
+structured logs. Keep `on_event` synchronous, O(1) memory, non-blocking, and
+panic-free. To flush metrics or shutdown logs on `SIGINT`/`SIGTERM`, pair your
+observer with `listener.serve_graceful(on_shutdown=...)` (`on_shutdown` is
+`async () -> Unit nocancel`: use sync `eprintln(...)` or wrap cancellable async
+I/O inside `@async.protect_from_cancel`). For a complete production starter
+combining SQLite atomic receipts, `RuntimeObserver`, and `serve_graceful`, see
+[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter).
 
-## Consume local candidate archives
+## Install from Mooncakes or consume local candidate archives
 
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
-and `moon add z23cc/webbit_native@0.4.0` in the application module. Keep
+Install the published modules from Mooncakes with `moon add z23cc/webbit@0.4.0`
+and `moon add z23cc/webbit_native@0.4.0` in your application module. Keep
 the versions in sync. Note for maintainers: when publishing a module with
 external dependencies (such as `z23cc/webbit_native`), run `moon publish`
 without `--frozen` because Moon's extracted package check syncs `.mooncakes/`.
