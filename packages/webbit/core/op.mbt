@@ -34,6 +34,7 @@ pub struct OpMeta {
   mcp : @spec.McpBind?
   webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
+  reconcile_ops : Array[String]
 }
 
 ///|
@@ -75,10 +76,39 @@ pub fn RuntimeDeps::with_deadline(
 }
 
 ///|
-fn unknown_write_outcome() -> @spec.Fault {
+fn unknown_write_outcome(reconcile_ops : Array[String]) -> @spec.Fault {
   @spec.Fault::outcome_unknown(
     message="the previous write has no confirmed result",
+    suggested_ops=reconcile_ops.copy(),
   )
+}
+
+///|
+fn collect_reconcile_ops(
+  explicit : Array[String],
+  fault_catalog : Array[@spec.Fault],
+) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Set[String] = Set([])
+  for op_name in explicit {
+    let trimmed = op_name.trim().to_owned()
+    if trimmed != "" && seen.insert_and_check(trimmed) {
+      out.push(trimmed)
+    }
+  }
+  if out.is_empty() {
+    for f in fault_catalog {
+      if f.write_outcome == Unknown {
+        for op_name in f.suggested_ops {
+          let trimmed = op_name.trim().to_owned()
+          if trimmed != "" && seen.insert_and_check(trimmed) {
+            out.push(trimmed)
+          }
+        }
+      }
+    }
+  }
+  out
 }
 
 ///|
@@ -153,6 +183,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
   let fault_catalog = spec.error_samples.map(e => {
     @spec.IntoFault::fault(e).copy()
   })
+  let effective_reconcile_ops = collect_reconcile_ops(
+    spec.reconcile_ops,
+    fault_catalog,
+  )
   let describe = fn() -> OpMeta {
     {
       name: spec.name,
@@ -168,6 +202,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       mcp: spec.mcp,
       webmcp: spec.webmcp,
       fault_catalog: fault_catalog.map(f => f.copy()),
+      reconcile_ops: effective_reconcile_ops.copy(),
     }
   }
   let self_check = fn(
@@ -407,6 +442,14 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
         }
       }
     }
+    for reconcile in spec.reconcile_ops {
+      if !all_op_names.contains(reconcile) {
+        push_issue(
+          "verify.unknown_reconcile_op",
+          "reconcile_ops references unregistered op '\{reconcile}'",
+        )
+      }
+    }
     issues
   }
   let call_erased : async (
@@ -610,7 +653,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
               ),
             )
           Uncertain =>
-            return trace_fail(Some(redacted_in), unknown_write_outcome())
+            return trace_fail(
+              Some(redacted_in),
+              unknown_write_outcome(effective_reconcile_ops),
+            )
           CapacityExhausted =>
             return trace_fail(
               Some(redacted_in),
@@ -648,7 +694,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             trace_result(
               Some(redacted_in),
               false,
-              Err(unknown_write_outcome()),
+              Err(unknown_write_outcome(effective_reconcile_ops)),
               cause,
             ),
           )
@@ -707,6 +753,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
                   "could not confirm idempotency settlement",
                   code="idempotency.settle_failed",
                   hint="The write may have taken effect. Stop automatic retries and check the current state.",
+                  suggested_ops=effective_reconcile_ops.copy(),
                 ),
               )
           }

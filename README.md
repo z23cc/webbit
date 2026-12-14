@@ -149,7 +149,7 @@ three units left, and the write counter stays at one.
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.3.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.4.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -253,33 +253,36 @@ runtime and its tests. Use a checkout to build the example or to copy its
 application code.
 
 For local candidates, [build and unpack the archives](#try-a-keyed-write).
-Once the modules are available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
-in your application module. Add `moon add z23cc/webbit_native@0.3.0` for
-a native listener, and optionally `moon add z23cc/webbit_browser@0.1.0` for a
+Once the modules are available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
+in your application module. Add `moon add z23cc/webbit_native@0.4.0` for
+a native listener, and optionally `moon add z23cc/webbit_browser@0.1.1` for a
 JS browser bundle. Keep local workspace copies out of registry builds.
 
-## Compatibility in 0.3.x
+## Compatibility in 0.4.x
 
 Use matching versions of `z23cc/webbit` and `z23cc/webbit_native`. Within the
-0.3 series, patch releases preserve the documented operation and host APIs,
-including `TestHarness`, HTTP and MCP bindings, `RuntimeObserver`, and custom
-replay stores. This covers implementations of public traits and exhaustive
-matches on `BeginReplay`. A new required trait method or enum case can break
-callers under `--deny-warn`. Changes that break these uses belong in a new
-minor release with migration guidance. `z23cc/webbit_browser` is an independent
-experimental `0.x` module.
+0.4 series, patch releases preserve the documented operation and host APIs,
+including `TestHarness`, HTTP and MCP bindings, `RuntimeObserver`, `serve_graceful`,
+and custom replay stores. This covers implementations of public traits and
+exhaustive matches on `BeginReplay`. A new required trait method or enum case
+can break callers under `--deny-warn`. Changes that break these uses belong in
+a new minor release with migration guidance. `z23cc/webbit_browser` is an
+independent experimental `0.x` module.
 
-Upgrading from `0.2.x` to `0.3.0` extracts `z23cc/webbit/browser` into the
-independent module `z23cc/webbit_browser@0.1.0`, lifts `examples/issues` to a
-top-level workspace module, and adds optional `RuntimeObserver` / `RuntimeEvent`
-hooks to `z23cc/webbit_native/runtime`. See the
-[0.2 to 0.3 migration guide](packages/webbit/README.mbt.md#migrating-from-02-to-03).
+Upgrading from `0.3.x` to `0.4.0` is source-compatible and adds optional
+`TestHarness::new(..., idempotency?=...)` for custom store testing,
+`OpSpec::new(..., reconcile_ops=...)` (plus automatic inheritance onto
+`idempotency.outcome_unknown` and `idempotency.settle_failed`),
+`NativeHttpServer::serve_graceful(on_shutdown?=...)`, and self-documenting
+`schema::record` type parameter names. See the
+[0.3 to 0.4 migration guide](packages/webbit/README.mbt.md#migrating-from-03-to-04).
 
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
-declarations by target and package (`0.3.sha256`, retaining `0.1.sha256` and
-`0.2.sha256`). Updating a generated interface alone cannot change this baseline.
-Review each difference for compatibility before accepting new checksums.
-`z23cc/webbit_browser` is verified separately via its own `.mbti` snapshots.
+declarations by target and package (`0.4.sha256`, retaining `0.1.sha256`,
+`0.2.sha256`, and `0.3.sha256`). Updating a generated interface alone cannot
+change this baseline. Review each difference for compatibility before accepting
+new checksums. `z23cc/webbit_browser` is verified separately via its own
+`.mbti` snapshots.
 
 When upgrading an app, keep [retained replay keys](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)
 in scope. Even a compatible framework update cannot prevent an application

@@ -108,7 +108,7 @@ pub async fn[Env, I, O, E] TestHarness::http_call(Self[Env], @spec.OpSpec[I, O, 
 pub async fn[Env] TestHarness::mcp_http(Self[Env], Env, @json.Json, headers? : Array[(String, String)], protocol_version? : String) -> @http.HttpResponse
 pub async fn[Env, I, O, E] TestHarness::mcp_http_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, headers? : Array[(String, String)], replay_key? : String, protocol_version? : String) -> McpCallOutcome[O]
 pub async fn[Env, I, O, E] TestHarness::mcp_stdio_call(Self[Env], @spec.OpSpec[I, O, E], Env, I, identity~ : @core.Identity, replay_key? : String) -> McpCallOutcome[O]
-pub fn[Env] TestHarness::new(@core.App[Env], authenticator? : &@core.Authenticator, trusted_origins? : Array[String], allowed_mcp_origins? : Array[String], allow_loopback_mcp_origins? : Bool, exposure? : @mcp.ExposureMode, server_info? : @mcp.ServerInfo, discovery? : @http.DiscoveryConfig, mount_discovery? : Bool, replay_ttl_ms? : Int32, start_ms? : Int64) -> Self[Env]
+pub fn[Env] TestHarness::new(@core.App[Env], authenticator? : &@core.Authenticator, trusted_origins? : Array[String], allowed_mcp_origins? : Array[String], allow_loopback_mcp_origins? : Bool, exposure? : @mcp.ExposureMode, server_info? : @mcp.ServerInfo, discovery? : @http.DiscoveryConfig, mount_discovery? : Bool, idempotency? : &@core.IdempotencyStore, replay_ttl_ms? : Int32, start_ms? : Int64) -> Self[Env]
 pub async fn[Env] TestHarness::page_get(Self[Env], Env, String, query? : Array[(String, String)], headers? : Array[(String, String)]) -> @http.HttpResponse
 pub fn[Env] TestHarness::verify(Self[Env], strict? : Bool) -> Array[@core.VerifyIssue]
 

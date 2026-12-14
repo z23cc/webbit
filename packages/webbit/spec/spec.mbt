@@ -564,8 +564,9 @@ pub fn Fault::internal(
   message : String,
   code~ : String = "internal.error",
   hint? : String,
+  suggested_ops~ : Array[String] = [],
 ) -> Fault {
-  Fault::make(code~, category=Internal, message~, hint?)
+  Fault::make(code~, category=Internal, message~, hint?, suggested_ops~)
 }
 
 ///|
@@ -760,13 +761,16 @@ pub struct OpSpec[I, O, E] {
   input_samples : Array[I]
   output_samples : Array[O]
   error_samples : Array[E]
+  reconcile_ops : Array[String]
 }
 
 ///|
 /// Define a pure multi-target `OpSpec[I, O, E]` contract shared across HTTP,
 /// MCP, WebMCP, and typed `App::call` / `TestHarness` invocations.
 /// Set `idempotent` only when repeating the action is intrinsically safe.
-/// Use `replay=Required` for writes that must carry a replay key.
+/// Use `replay=Required` for writes that must carry a replay key, and set
+/// `reconcile_ops` to the read/inspection operation names agents should call
+/// if a keyed write lands in `idempotency.outcome_unknown` or `settle_failed`.
 pub fn[I, O, E] OpSpec::new(
   name~ : String,
   toolset~ : String = "default",
@@ -782,6 +786,7 @@ pub fn[I, O, E] OpSpec::new(
   input_samples~ : Array[I] = [],
   output_samples~ : Array[O] = [],
   error_samples~ : Array[E] = [],
+  reconcile_ops~ : Array[String] = [],
 ) -> OpSpec[I, O, E] {
   {
     name,
@@ -798,5 +803,6 @@ pub fn[I, O, E] OpSpec::new(
     input_samples,
     output_samples,
     error_samples,
+    reconcile_ops: reconcile_ops.copy(),
   }
 }

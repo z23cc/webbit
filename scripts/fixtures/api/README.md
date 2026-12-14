@@ -1,7 +1,7 @@
 # Public API freeze
 
-`0.3.sha256` records the public MoonBit interfaces for the 0.3 release
-series (`0.1.sha256` and `0.2.sha256` are retained as historical baselines).
+`0.4.sha256` records the public MoonBit interfaces for the 0.4 release
+series (`0.1.sha256`, `0.2.sha256`, and `0.3.sha256` are retained as historical baselines).
 `python3 scripts/verify_packages.py` extracts the candidate archives,
 generates their interfaces and checks both the `.mbti` snapshots and this
 baseline. The baseline covers all `z23cc/webbit` core packages on native, JS

@@ -50,7 +50,7 @@ pub fn[T] nullable(Schema[T], desc? : String) -> Schema[T?]
 
 pub fn[S] object((ObjectBuilder[S]) -> (ObjectReader) -> S raise ReaderError, strict? : Bool, desc? : String) -> Schema[S]
 
-pub fn[S, A, Next] record((A) -> Next, (RecordBuilder[S, (A) -> Next]) -> RecordBuilder[S, S], strict? : Bool, desc? : String) -> Schema[S]
+pub fn[Record, FirstField, Rest] record((FirstField) -> Rest, (RecordBuilder[Record, (FirstField) -> Rest]) -> RecordBuilder[Record, Record], strict? : Bool, desc? : String) -> Schema[Record]
 
 pub fn string(min_len? : Int32, max_len? : Int32, trim? : Bool, desc? : String) -> Schema[String]
 
@@ -87,12 +87,12 @@ pub struct ObjectReader {
 }
 pub fn[A] ObjectReader::get(Self, FieldKey[A]) -> A raise ReaderError
 
-pub struct RecordBuilder[S, Next] {
+pub struct RecordBuilder[Record, Rest] {
   // private fields
 }
-pub fn[S, A, Next] RecordBuilder::opt(Self[S, (A?) -> Next], String, Schema[A], (S) -> A?, desc? : String, secret? : Bool) -> Self[S, Next]
-pub fn[S, A, Next] RecordBuilder::req(Self[S, (A) -> Next], String, Schema[A], (S) -> A, desc? : String, secret? : Bool) -> Self[S, Next]
-pub fn[S, A, Next] RecordBuilder::req_default(Self[S, (A) -> Next], String, Schema[A], A, (S) -> A, desc? : String, secret? : Bool) -> Self[S, Next]
+pub fn[Record, Field, Rest] RecordBuilder::opt(Self[Record, (Field?) -> Rest], String, Schema[Field], (Record) -> Field?, desc? : String, secret? : Bool) -> Self[Record, Rest]
+pub fn[Record, Field, Rest] RecordBuilder::req(Self[Record, (Field) -> Rest], String, Schema[Field], (Record) -> Field, desc? : String, secret? : Bool) -> Self[Record, Rest]
+pub fn[Record, Field, Rest] RecordBuilder::req_default(Self[Record, (Field) -> Rest], String, Schema[Field], Field, (Record) -> Field, desc? : String, secret? : Bool) -> Self[Record, Rest]
 
 pub struct Schema[T] {
   // private fields

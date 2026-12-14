@@ -1,8 +1,10 @@
 ///|
-/// A record constructor waiting for the remaining fields. Each field consumes
-/// one parameter. Only a completed constructor can finish a record schema.
-pub struct RecordBuilder[S, Next] {
-  priv register : (ObjectBuilder[S]) -> (ObjectReader) -> Next raise ReaderError
+/// A curried record constructor waiting for the remaining fields. Each `.req` /
+/// `.opt` / `.req_default` call supplies one constructor parameter in order;
+/// only a fully applied constructor (`RecordBuilder[Record, Record]`) finishes
+/// the schema.
+pub struct RecordBuilder[Record, Rest] {
+  priv register : (ObjectBuilder[Record]) -> (ObjectReader) -> Rest raise ReaderError
 }
 
 ///|
@@ -10,12 +12,15 @@ pub struct RecordBuilder[S, Next] {
 /// `record(id => count => Take::{ id, count, }, b => b.req(...).req(...))`.
 /// The constructor runs only after all fields validate. Use `object` to
 /// assemble by named field handles instead of position.
-pub fn[S, A, Next] record(
-  make : (A) -> Next,
-  fields : (RecordBuilder[S, (A) -> Next]) -> RecordBuilder[S, S],
+pub fn[Record, FirstField, Rest] record(
+  make : (FirstField) -> Rest,
+  fields : (RecordBuilder[Record, (FirstField) -> Rest]) -> RecordBuilder[
+    Record,
+    Record,
+  ],
   strict~ : Bool = true,
   desc? : String,
-) -> Schema[S] {
+) -> Schema[Record] {
   let plan = fields({ register: _ => _ => make, })
   object(plan.register, strict~, desc?)
 }
@@ -23,10 +28,10 @@ pub fn[S, A, Next] record(
 ///|
 /// Register with the same object builder used by hand-written schemas.
 /// Only the reader closure applies the constructor to decoded values.
-fn[S, A, Next] RecordBuilder::append(
-  self : RecordBuilder[S, (A) -> Next],
-  register : (ObjectBuilder[S]) -> FieldKey[A],
-) -> RecordBuilder[S, Next] {
+fn[Record, Field, Rest] RecordBuilder::append(
+  self : RecordBuilder[Record, (Field) -> Rest],
+  register : (ObjectBuilder[Record]) -> FieldKey[Field],
+) -> RecordBuilder[Record, Rest] {
   {
     register: b => {
       let read = (self.register)(b)
@@ -38,40 +43,40 @@ fn[S, A, Next] RecordBuilder::append(
 
 ///|
 /// Supply a required field to the next constructor parameter.
-pub fn[S, A, Next] RecordBuilder::req(
-  self : RecordBuilder[S, (A) -> Next],
+pub fn[Record, Field, Rest] RecordBuilder::req(
+  self : RecordBuilder[Record, (Field) -> Rest],
   name : String,
-  schema : Schema[A],
-  get : (S) -> A,
+  schema : Schema[Field],
+  get : (Record) -> Field,
   desc? : String,
   secret~ : Bool = false,
-) -> RecordBuilder[S, Next] {
+) -> RecordBuilder[Record, Rest] {
   self.append(b => b.req(name, schema, get, desc?, secret~))
 }
 
 ///|
 /// Supply an optional field. An absent key yields `None`.
-pub fn[S, A, Next] RecordBuilder::opt(
-  self : RecordBuilder[S, (A?) -> Next],
+pub fn[Record, Field, Rest] RecordBuilder::opt(
+  self : RecordBuilder[Record, (Field?) -> Rest],
   name : String,
-  schema : Schema[A],
-  get : (S) -> A?,
+  schema : Schema[Field],
+  get : (Record) -> Field?,
   desc? : String,
   secret~ : Bool = false,
-) -> RecordBuilder[S, Next] {
+) -> RecordBuilder[Record, Rest] {
   self.append(b => b.opt(name, schema, get, desc?, secret~))
 }
 
 ///|
 /// Supply a field whose default is frozen at registration.
-pub fn[S, A, Next] RecordBuilder::req_default(
-  self : RecordBuilder[S, (A) -> Next],
+pub fn[Record, Field, Rest] RecordBuilder::req_default(
+  self : RecordBuilder[Record, (Field) -> Rest],
   name : String,
-  schema : Schema[A],
-  default_val : A,
-  get : (S) -> A,
+  schema : Schema[Field],
+  default_val : Field,
+  get : (Record) -> Field,
   desc? : String,
   secret~ : Bool = false,
-) -> RecordBuilder[S, Next] {
+) -> RecordBuilder[Record, Rest] {
   self.append(b => b.req_default(name, schema, default_val, get, desc?, secret~))
 }

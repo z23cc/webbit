@@ -64,6 +64,7 @@ jobs:
           packages/webbit-native/runtime/m29_replay_test.mbt
           packages/webbit-native/runtime/v02_safety_test.mbt
           packages/webbit-native/runtime/v03_observer_test.mbt
+          packages/webbit-native/runtime/v04_dx_test.mbt
 
       - name: Build examples/issues CLI binary (native) and WebMCP bundle (js)
         run: |

@@ -5,7 +5,7 @@ Native `moonbitlang/async` HTTP/1.1 & STDIO MCP runtime adapters for `z23cc/webb
 ## Runtime package
 
 - **`z23cc/webbit_native/runtime`** (`supported_targets = "+native"`):
-  - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), graceful shutdown, and optional transport-level `RuntimeObserver` hooks.
+  - `NativeHttpServer::bind` / `NativeHttpServer::bind_with` / `serve` / `serve_graceful` / `serve_http`: direct HTTP/1.1 TCP server over `@socket.TcpServer` with mandatory fail-closed `Router::verify(strict=true)` at startup, lossless multi-value headers, `Expect: 100-continue`, bounded header/body timeouts, SSE heartbeats (`run_sse_with_heartbeat`), signal-aware graceful shutdown (`serve_graceful(on_shutdown?=...)`), and optional transport-level `RuntimeObserver` hooks.
   - `serve_stdio` / `serve_stdio_io`: bounded concurrent STDIO MCP runner with serialized stdout framing, non-blocking stderr diagnostics, `notifications/cancelled` handling on the reader loop, and optional `RuntimeObserver` hooks.
   - `RuntimeEvent`, `RuntimeObserver`, `MemoryRuntimeObserver`: synchronous, non-blocking transport observability hooks covering connections, HTTP request completion/latency/timeouts, graceful shutdown, and STDIO frame rejection/busy/cancellation/backpressure.
 
@@ -77,7 +77,10 @@ work before its first suspension counts toward the budget.
   the first call to `server.close()`. The listener and incomplete reads stop
   immediately, including pipelined request prefixes. Repeated calls do not
   extend the grace period. On expiry the server cancels remaining connection
-  tasks.
+  tasks. For CLI servers that should drain cleanly on `SIGINT`/`SIGTERM` (the
+  default global cancellation signals in `moonbitlang/async`) and flush metrics
+  or shutdown logs before exit, call `listener.serve_graceful(on_shutdown=...)`
+  instead of `listener.serve()`.
 
 These deadlines use cooperative cancellation. CPU-bound work must yield.
 Protected cleanup and store settlement can delay a 504 or the return of
@@ -134,8 +137,8 @@ structured logs. Keep `on_event` non-blocking and panic-free.
 
 ## Consume local candidate archives
 
-Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
-and `moon add z23cc/webbit_native@0.3.0` in the application module. Keep
+Once both modules are available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
+and `moon add z23cc/webbit_native@0.4.0` in the application module. Keep
 the versions in sync. Note for maintainers: when publishing a module with
 external dependencies (such as `z23cc/webbit_native`), run `moon publish`
 without `--frozen` because Moon's extracted package check syncs `.mooncakes/`.
@@ -149,8 +152,8 @@ Use the module names from the manifests, including the underscore in
 
 ```text
 import {
-  "z23cc/webbit@0.3.0",
-  "z23cc/webbit_native@0.3.0",
+  "z23cc/webbit@0.4.0",
+  "z23cc/webbit_native@0.4.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -195,8 +198,8 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.3.0",
-  "z23cc/webbit_native@0.3.0",
+  "z23cc/webbit@0.4.0",
+  "z23cc/webbit_native@0.4.0",
   "moonbitlang/async@0.22.11",
 }
 ```

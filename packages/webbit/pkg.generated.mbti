@@ -66,7 +66,7 @@ pub fn peek_stdio_line(String) -> @mcp.StdioPeek
 
 pub fn raw_trusted(String) -> @html.Html
 
-pub fn[S, A, Next] record((A) -> Next, (@schema.RecordBuilder[S, (A) -> Next]) -> @schema.RecordBuilder[S, S], strict? : Bool, desc? : String) -> @schema.Schema[S]
+pub fn[Record, FirstField, Rest] record((FirstField) -> Rest, (@schema.RecordBuilder[Record, (FirstField) -> Rest]) -> @schema.RecordBuilder[Record, Record], strict? : Bool, desc? : String) -> @schema.Schema[Record]
 
 pub fn render_document(title~ : String, @html.Html, head_extra? : Array[@html.Html], lang? : String) -> @html.Html
 

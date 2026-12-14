@@ -50,7 +50,7 @@ pub fn Fault::copy(Self) -> Self
 pub fn Fault::forbidden(String, code? : String, required_scope? : String) -> Self
 pub fn Fault::from_json(@json.Json, fallback_status? : Int32) -> Self?
 pub fn Fault::http_status(Self) -> Int32
-pub fn Fault::internal(String, code? : String, hint? : String) -> Self
+pub fn Fault::internal(String, code? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::method_not_allowed(Array[HttpMethod]) -> Self
 pub fn Fault::not_found(code~ : String, message~ : String, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
 pub fn Fault::outcome_unknown(code? : String, message? : String, category? : FaultCategory, pointer? : String, hint? : String, suggested_ops? : Array[String]) -> Self
@@ -119,8 +119,9 @@ pub struct OpSpec[I, O, E] {
   input_samples : Array[I]
   output_samples : Array[O]
   error_samples : Array[E]
+  reconcile_ops : Array[String]
 }
-pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, replay? : ReplayPolicy, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E]) -> Self[I, O, E]
+pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, replay? : ReplayPolicy, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E], reconcile_ops? : Array[String]) -> Self[I, O, E]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ReplayPolicy {

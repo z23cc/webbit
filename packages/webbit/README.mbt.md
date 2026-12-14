@@ -9,10 +9,10 @@ handler and policy, then check the registered application with `verify`.
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Declare
-`"z23cc/webbit@0.3.0"` in the application module's `import` block and put
+`"z23cc/webbit@0.4.0"` in the application module's `import` block and put
 `import { "z23cc/webbit" @wb, }` in the spec's `moon.pkg`. For local candidates,
 put the extracted core and your application in the same `moon.work`.
-Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.3.0`
+Once the version is available on Mooncakes, run `moon add z23cc/webbit@0.4.0`
 inside the application module and omit the local core workspace member.
 
 1. Define input and output types with `#derive(Debug, Eq)`. Map every case of a
@@ -155,7 +155,7 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.3.0",
+  "z23cc/webbit@0.4.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -824,6 +824,32 @@ Drain in-flight writes before migrating receipts. Keep the original
 binding and store available until affected keys expire or are reconciled.
 With permanent receipts there is no automatic expiry. Clearing records
 or retrying under a fresh key can repeat a committed write.
+
+## Migrating from 0.3 to 0.4
+
+Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.4.0` (and
+`z23cc/webbit_browser` to `0.1.1` if used). All `0.3.0` specs, handlers,
+policies, replay stores, and tests remain 100% source-compatible:
+
+- **Custom store injection in `TestHarness` (`TestHarness::new(..., idempotency?=...)`)**:
+  Pass any custom or persistent `&@wb.IdempotencyStore` directly to
+  `TestHarness::new` so `http_call`, `mcp_http_call`, `mcp_stdio_call`, `call`,
+  and `check_three_transport_replay_parity` run against your real store.
+- **Reconciliation hints on `idempotency.outcome_unknown` & `settle_failed` (`OpSpec::new(..., reconcile_ops=...)`)**:
+  Declare optional `reconcile_ops=["..."]` on `OpSpec::new` (validated by
+  `App::verify` via `verify.unknown_reconcile_op`). When omitted, Webbit
+  automatically inherits `suggested_ops` from any `OutcomeUnknown` fault in
+  `error_samples`. Both `idempotency.outcome_unknown` and
+  `idempotency.settle_failed` now carry those `suggested_ops` so retrying
+  agents keep their recovery path.
+- **Signal-aware graceful shutdown (`NativeHttpServer::serve_graceful`)**:
+  `z23cc/webbit_native/runtime` adds `serve_graceful(on_shutdown?=...)`,
+  converting external cancellation (including `SIGINT`/`SIGTERM`) into a
+  bounded drain up to `shutdown_grace_ms` and running `on_shutdown` protected
+  from cancellation.
+- **Readable `schema::record` signatures**: `RecordBuilder` and `record` use
+  self-documenting type parameter names (`Record`, `FirstField`, `Field`, `Rest`)
+  in `.mbti` snapshots.
 
 ## Migrating from 0.2 to 0.3
 

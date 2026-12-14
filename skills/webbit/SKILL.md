@@ -1,9 +1,9 @@
 ---
 name: webbit
-description: Author, test, and verify MoonBit Agent-First HTTP + MCP services with z23cc/webbit@0.3.0, z23cc/webbit_native@0.3.0, and optional z23cc/webbit_browser@0.1.0. Use when building MoonBit APIs, MCP servers, persistent keyed writes, or WebMCP forms with Webbit.
+description: Author, test, and verify MoonBit Agent-First HTTP + MCP services with z23cc/webbit@0.4.0, z23cc/webbit_native@0.4.0, and optional z23cc/webbit_browser@0.1.1. Use when building MoonBit APIs, MCP servers, persistent keyed writes, or WebMCP forms with Webbit.
 ---
 
-# Webbit 0.3 Authoring Skill
+# Webbit 0.4 Authoring Skill
 
 Canonical, first-pass-compiling recipe for MoonBit Agent-First HTTP + MCP services (`moonc v1.0.0-rc2`).
 For extended walkthroughs in `.mooncakes/`, see `z23cc/webbit/README.mbt.md` (**Author one operation**, **Try a keyed write**, **Custom replay stores**) and `z23cc/webbit_native/README.mbt.md` (**Serve the keyed stock example**, **Runtime observability**).
@@ -20,13 +20,13 @@ version = "0.1.0"
 preferred_target = "native"
 
 import {
-  "z23cc/webbit@0.3.0",
-  "z23cc/webbit_native@0.3.0",
+  "z23cc/webbit@0.4.0",
+  "z23cc/webbit_native@0.4.0",
   "moonbitlang/async@0.22.11",
 }
 ```
 
-Add `"z23cc/webbit_browser@0.1.0"` only in browser JS bundles (`supported_targets = "+js"`).
+Add `"z23cc/webbit_browser@0.1.1"` only in browser JS bundles (`supported_targets = "+js"`).
 
 Split every service into three packages:
 - `<name>_api_spec/`: pure multi-target (`native` / `js` / `wasm-gc`) DTOs, errors, schemas, and `OpSpec`s. Import **only** `"z23cc/webbit" @wb`. Do not name this package `contract`.
@@ -136,6 +136,7 @@ pub fn take_spec() -> @wb.OpSpec[TakeInput, AccountView, OrderError] {
     input_samples=[{ account_id: "acct-1", amount: 2, reason: Some("api") }],
     output_samples=[{ account_id: "acct-1", remaining: 8, tier: Pro }],
     error_samples=[NotFound, Insufficient, BadReason, BillingUncertain],
+    reconcile_ops=["orders_get"],
   )
 }
 ```
@@ -202,7 +203,11 @@ impl @rt.RuntimeObserver for StatsObserver with fn on_event(self, event) {
 //   config=@rt.HttpServerConfig::new(observer=obs as &@rt.RuntimeObserver),
 // )
 // defer server.close()
-// server.serve()
+// // Use serve_graceful so SIGINT/SIGTERM triggers bounded shutdown_grace_ms drain
+// // and flushes metrics/logs in on_shutdown (protected from cancellation):
+// server.serve_graceful(on_shutdown=() => {
+//   @stdio.stderr.write(@utf8.encode("requests=\{obs.http_requests}\n"))
+// })
 //
 // STDIO:
 // @rt.serve_stdio(
@@ -218,7 +223,7 @@ Keep `RuntimeObserver::on_event` synchronous, O(1) memory, non-blocking, and pan
 
 1. **Object-shaped inputs & distinct samples**: Use `@wb.empty_object()` when parameterless; every `{param}` in `HttpBind::new` must be a top-level scalar field of `input`. Give same-typed fields distinct values in samples so strict verify detects field swaps.
 2. **`idempotent=true` vs `replay=Required`**: `idempotent=true` describes safety *without* a key; it does NOT activate replay storage. Use `effect=Mutating, idempotent=false, replay=Required` for non-repeatable writes.
-3. **Uncertain writes (`Fault::outcome_unknown`)**: Normal domain errors call `IdempotencyStore::abort` and release the replay key. When an external write times out after possible commit, return `@wb.Fault::outcome_unknown(...)` (`write_outcome=Unknown`). The kernel skips `abort`, clears `lease.active`, invokes `abandon(lease)`, and retains the claim as `Uncertain`.
+3. **Uncertain writes (`Fault::outcome_unknown` & `reconcile_ops`)**: Normal domain errors call `IdempotencyStore::abort` and release the replay key. When an external write times out after possible commit, return `@wb.Fault::outcome_unknown(...)` (`write_outcome=Unknown`). The kernel skips `abort`, clears `lease.active`, invokes `abandon(lease)`, and retains the claim as `Uncertain`. Set `reconcile_ops=["..."]` on `OpSpec::new` (or put `suggested_ops` on an `OutcomeUnknown` error sample) so `idempotency.outcome_unknown` and `idempotency.settle_failed` automatically preserve the agent's recovery hints.
 4. **Custom & persistent `IdempotencyStore` (`abandon(lease) nocancel`)**:
    - Do not ship `MemoryIdempotencyStore` for durable writes that must survive restarts.
    - Implement `pub impl @wb.IdempotencyStore for MyStore with fn abandon(self, lease) { ... }` (`nocancel`) to immediately close/roll back uncommitted local DB handles or locks on cancellation or `OutcomeUnknown`.
@@ -240,9 +245,9 @@ Keep `RuntimeObserver::on_event` synchronous, O(1) memory, non-blocking, and pan
 
 ## 5. Testing Recipes (Zero-Guesswork)
 
-- **`TestHarness::new` uses its own built-in `MemoryIdempotencyStore`** (it does not accept a custom store).
-  - Use `TestHarness` for `h.verify(strict=true) == []`, `@tk.check_three_transport_replay_parity(...)`, `h.http_call(...)` (`Ok(status, val)`), `h.mcp_http_call(...)` (`ToolOk(val)`), `h.mcp_stdio_call(...)`, and `h.trace.events` (`ev.tenant == Some("...")`).
-  - Use `app.call(spec, env, input, principal~, deps=@wb.RuntimeDeps::new(idempotency=store as &@wb.IdempotencyStore, trace=trace as &@wb.TraceSink), req=@wb.RequestMeta::new(replay_key=...))` to test a custom `IdempotencyStore` (e.g., `OutcomeUnknown` -> `abandon` called once, `abort` never called, retry returns `idempotency.outcome_unknown`).
+- **`TestHarness::new` accepts optional `idempotency? : &@wb.IdempotencyStore` (0.4.0)**:
+  - Omit `idempotency` to use its built-in `MemoryIdempotencyStore` (`h.store`), or pass `idempotency=custom_store as &@wb.IdempotencyStore` so `h.http_call(...)` (`Ok(status, val)`), `h.mcp_http_call(...)` (`ToolOk(val)`), `h.mcp_stdio_call(...)`, `h.call(...)`, and `@tk.check_three_transport_replay_parity(...)` all run against your real custom/persistent store.
+  - Inspect `h.trace.events` (`ev.tenant == Some("...")`) and `h.verify(strict=true) == []`.
 - **Store conformance suite**:
   ```moonbit
   let clock = @tk.VirtualClock::new(start_ms=10_000L)

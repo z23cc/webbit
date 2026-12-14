@@ -63,6 +63,7 @@ pub async fn[Env] NativeHttpServer::bind_with(addr? : String, config? : HttpServ
 pub fn[Env] NativeHttpServer::close(Self[Env]) -> Unit
 pub fn[Env] NativeHttpServer::port(Self[Env]) -> Int32
 pub async fn[Env] NativeHttpServer::serve(Self[Env]) -> Unit
+pub async fn[Env] NativeHttpServer::serve_graceful(Self[Env], on_shutdown? : async () -> Unit nocancel) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) enum RuntimeEvent {

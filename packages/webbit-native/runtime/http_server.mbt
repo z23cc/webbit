@@ -1651,6 +1651,32 @@ pub async fn[Env] NativeHttpServer::serve(self : NativeHttpServer[Env]) -> Unit 
 }
 
 ///|
+/// Run `serve()` and convert external task cancellation (including OS `SIGINT`
+/// and `SIGTERM` global cancellation signals) into a bounded graceful drain via
+/// `close()` up to `config.shutdown_grace_ms`. Invokes optional `on_shutdown`
+/// (protected from cancellation) after draining completes so callers can flush
+/// `RuntimeObserver` metrics or shutdown logs before process exit.
+pub async fn[Env] NativeHttpServer::serve_graceful(
+  self : NativeHttpServer[Env],
+  on_shutdown? : async () -> Unit nocancel,
+) -> Unit {
+  @async.with_task_group(outer => {
+    let srv = outer.spawn(() => @async.protect_from_cancel(() => self.serve()))
+    let _ = @async.handle_cancellation(() => srv.wait())
+    self.close()
+    @async.protect_from_cancel(() => {
+      srv.wait() catch {
+        @async.WaitedTaskAlreadyCancelled => ()
+        err => raise err
+      }
+      if on_shutdown is Some(cb) {
+        cb()
+      }
+    })
+  })
+}
+
+///|
 /// Bind and serve a `webbit` `Router` over native TCP HTTP/1.1 until cancelled.
 pub async fn[Env] serve_http(
   router : @wb.Router[Env],

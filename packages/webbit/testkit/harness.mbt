@@ -209,14 +209,19 @@ pub fn[Env] TestHarness::new(
   server_info~ : @mcp.ServerInfo = @mcp.ServerInfo::new(),
   discovery~ : @http.DiscoveryConfig = @http.DiscoveryConfig::new(),
   mount_discovery~ : Bool = true,
+  idempotency? : &@core.IdempotencyStore,
   replay_ttl_ms~ : Int32 = 86_400_000,
   start_ms~ : Int64 = 1_000L,
 ) -> TestHarness[Env] {
   let clock = VirtualClock::new(start_ms~)
   let store = clock.idempotency_store()
   let trace = @core.MemoryTraceSink::new()
+  let effective_store = match idempotency {
+    Some(custom) => custom
+    None => store as &@core.IdempotencyStore
+  }
   let deps = @core.RuntimeDeps::new(
-    idempotency=store as &@core.IdempotencyStore,
+    idempotency=effective_store,
     trace=trace as &@core.TraceSink,
     replay_ttl_ms~,
   )
