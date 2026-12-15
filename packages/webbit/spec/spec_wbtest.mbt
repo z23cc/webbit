@@ -112,3 +112,45 @@ test "Fault distinguishes a custom uncertain write from an ordinary conflict" {
     )
   }
 }
+
+///|
+test "an unresolved write is never inferred to be retryable" {
+  // A trimmed legacy problem carries neither marker, so both are inferred and
+  // must agree: `Unknown` outranks the category's usual retry advice.
+  for
+    (code, status, outcome, retryable) in [
+      ("http.handler_timeout", 504, Unknown, false),
+      ("idempotency.outcome_unknown", 409, Unknown, false),
+      ("http.transient", 503, Known, true),
+      ("http.rate_limited", 429, Known, true),
+      ("revision_conflict", 409, Known, false),
+    ] {
+    guard Fault::from_json(
+        Json::object(
+          Map([
+            ("code", Json::string(code)),
+            ("status", Json::number(status.to_double())),
+          ]),
+        ),
+      )
+      is Some(fault) else {
+      fail("legacy fault \{code} should decode")
+    }
+    assert_eq(
+      (fault.write_outcome, fault.retryable),
+      (outcome, retryable),
+      msg=code,
+    )
+  }
+
+  // An explicit `retryable` still wins: only the inference is constrained.
+  guard Fault::from_json({
+      "code": "http.handler_timeout",
+      "status": 504,
+      "retryable": true,
+    })
+    is Some(explicit) else {
+    fail("explicit retryable should decode")
+  }
+  assert_eq((explicit.write_outcome, explicit.retryable), (Unknown, true))
+}

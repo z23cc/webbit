@@ -303,3 +303,55 @@ test "HTTP fault parser falls back for absent bodies and invalid problem JSON" {
     }
   }
 }
+
+///|
+/// A status-code fallback means the peer sent no Problem body, so it never said
+/// whether it committed. For a write that may have reached the handler, the
+/// fallback must not claim the write was refused.
+test "the fault parser escalates a bodyless late failure for non-read-only effects" {
+  for status in ([408, 500, 502, 503, 504] : Array[Int32]) {
+    for raw in ([None, Some("proxy failure")] : Array[Json?]) {
+      let read = parse_fault_json(status, raw, effect=ReadOnly)
+      assert_eq(read.write_outcome, Known, msg=status.to_string())
+      assert_eq(parse_fault_json(status, raw), read, msg=status.to_string())
+      for effect in [@spec.Effect::Mutating, Destructive] {
+        let write = parse_fault_json(status, raw, effect~)
+        assert_eq(
+          (write.code, write.category, write.message),
+          (read.code, read.category, read.message),
+          msg=status.to_string(),
+        )
+        assert_eq(write.write_outcome, Unknown, msg=status.to_string())
+        assert_eq(write.retryable, false, msg=status.to_string())
+        assert_eq(write.retry_after_ms, None, msg=status.to_string())
+        assert_true(write.hint is Some(_), msg=status.to_string())
+      }
+    }
+  }
+}
+
+///|
+test "the fault parser leaves refusals and server-sent problems alone" {
+  // Refused before the handler could run: nothing was written, whatever the effect.
+  for status in ([400, 401, 403, 404, 405, 409, 422, 429] : Array[Int32]) {
+    for effect in [@spec.Effect::ReadOnly, Mutating, Destructive] {
+      let fault = parse_fault_json(status, None, effect~)
+      assert_eq(fault.write_outcome, Known, msg=status.to_string())
+      assert_eq(fault, parse_fault_json(status, None), msg=status.to_string())
+    }
+  }
+
+  // The server spoke for itself, so its explicit verdict wins over any inference.
+  let problem : Json = {
+    "code": "revision_conflict",
+    "status": 409,
+    "message": "Revision conflict",
+    "retryable": false,
+    "write_outcome": "known",
+  }
+  let decided = parse_fault_json(504, Some(problem), effect=Mutating)
+  assert_eq(
+    (decided.code, decided.write_outcome, decided.http_status()),
+    ("revision_conflict", Known, 409),
+  )
+}

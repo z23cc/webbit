@@ -758,3 +758,115 @@ test "decide_form_submit lifts hidden _csrf, enforces agent WebMCP/secret gates,
     _ => fail("expected unsafe_base_path fault")
   }
 }
+
+///|
+/// A write whose result the browser cannot read must never be published as a
+/// proven no-op: the server may already have committed it.
+test "an unreadable result leaves a write unresolved and a read untouched" {
+  let write = rename_op_spec()
+  let read = search_op_spec()
+  let failures : Array[(String, Result[(Int32, Json?), String])] = [
+    // 1. The connection dropped, so the request may or may not have arrived.
+    ("browser.network_error", Err("TypeError: Failed to fetch")),
+    // 2. A gateway answered 504 with no Problem body, proving nothing.
+    ("http.transient", Ok((504, None))),
+    // 3. The server reported success but the payload does not match the output schema.
+    ("browser.output_decode", Ok((200, Some({ "id": "ISS-1" })))),
+  ]
+  for failure in failures {
+    let (code, result) = failure
+    for
+      (spec_effect, spec_name, expected) in [
+        (@spec.Effect::Mutating, "items_rename", @spec.WriteOutcome::Unknown),
+        (ReadOnly, "items_search", Known),
+      ] {
+      let host = FakeModelContextHost::new()
+      let fetcher = FakeFetchHost::new(result)
+      let registry = WebMcpRegistry::new(host)
+      let seen : Ref[@spec.Fault?] = Ref(None)
+      let registered = if spec_effect == ReadOnly {
+        registry.register_server_tool(
+          read,
+          fetcher as &FetchHost,
+          csrf_token=() => None,
+          on_result=res => if res is Err(f) { seen.val = Some(f) },
+        )
+      } else {
+        registry.register_server_tool(
+          write,
+          fetcher as &FetchHost,
+          csrf_token=() => Some("tok"),
+          on_result=res => if res is Err(f) { seen.val = Some(f) },
+        )
+      }
+      let _ = registered.unwrap()
+      let args : Json = if spec_effect == ReadOnly {
+        { "tags": ["open"] }
+      } else {
+        { "id": "ISS-1", "title": "Renamed" }
+      }
+      host.executors.get(spec_name).unwrap()(args, _ => ())
+      guard seen.val is Some(fault) else {
+        fail("\{spec_name} should have failed on \{code}")
+      }
+      // The published code and category never change; only the retry advice does.
+      assert_eq(fault.code, code, msg="\{spec_name} \{fault.message}")
+      assert_eq(fault.write_outcome, expected, msg="\{spec_name} \{code}")
+      if expected == Unknown {
+        assert_eq(fault.retryable, false, msg="\{spec_name} \{code}")
+        assert_eq(fault.retry_after_ms, None, msg="\{spec_name} \{code}")
+        assert_true(fault.hint is Some(_), msg="\{spec_name} \{code}")
+      }
+    }
+  }
+}
+
+///|
+test "a server-sent problem and a pre-dispatch refusal keep their own verdict" {
+  let write = rename_op_spec()
+  let cases : Array[(Int32, Json?, String, @spec.WriteOutcome, Bool)] = [
+    // The server spoke for itself: trust its explicit marker over any inference.
+    (
+      409,
+      Some({
+        "code": "revision_conflict",
+        "status": 409,
+        "retryable": false,
+        "write_outcome": "known",
+      }),
+      "revision_conflict",
+      Known,
+      false,
+    ),
+    // Refused before the handler could run, so nothing was written.
+    (403, None, "auth.forbidden", Known, false),
+    (429, None, "http.rate_limited", Known, true),
+  ]
+  for entry in cases {
+    let (status, body, code, expected, retryable) = entry
+    let host = FakeModelContextHost::new()
+    let fetcher = FakeFetchHost::new(Ok((status, body)))
+    let registry = WebMcpRegistry::new(host)
+    let seen : Ref[@spec.Fault?] = Ref(None)
+    let _ = registry
+      .register_server_tool(
+        write,
+        fetcher as &FetchHost,
+        csrf_token=() => Some("tok"),
+        on_result=res => if res is Err(f) { seen.val = Some(f) },
+      )
+      .unwrap()
+    host.executors.get("items_rename").unwrap()(
+      { "id": "ISS-1", "title": "Renamed" },
+      _ => (),
+    )
+    guard seen.val is Some(fault) else {
+      fail("expected a fault for \{status}")
+    }
+    assert_eq(
+      (fault.code, fault.write_outcome, fault.retryable),
+      (code, expected, retryable),
+      msg=status.to_string(),
+    )
+  }
+}

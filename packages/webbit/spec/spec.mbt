@@ -696,10 +696,27 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
         _ => "HTTP \{status} \{code}"
       }
   }
+  // A missing, non-string or unrecognized marker means the peer predates the
+  // wire field, so recover the codes that are unknown by construction.
+  let write_outcome : WriteOutcome = match m.get("write_outcome") {
+    Some(String("known")) => Known
+    Some(String("unknown")) => Unknown
+    _ =>
+      if code == "idempotency.outcome_unknown" ||
+        code == "idempotency.settle_failed" ||
+        code == "http.handler_timeout" {
+        Unknown
+      } else {
+        Known
+      }
+  }
   let retryable = match m.get("retryable") {
     Some(True) => true
     Some(False) => false
-    _ => category == RateLimited || category == Transient
+    // An unresolved write is never safely retryable, whatever its category.
+    _ =>
+      write_outcome == Known &&
+      (category == RateLimited || category == Transient)
   }
   let pointer = match m.get("pointer") {
     Some(String(s)) => Some(s)
@@ -712,20 +729,6 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
   let hint = match m.get("hint") {
     Some(String(s)) => Some(s)
     _ => None
-  }
-  // A missing, non-string or unrecognized marker means the peer predates the
-  // wire field, so recover the two codes that are unknown by construction.
-  let write_outcome : WriteOutcome = match m.get("write_outcome") {
-    Some(String("known")) => Known
-    Some(String("unknown")) => Unknown
-    _ =>
-      if code == "idempotency.outcome_unknown" ||
-        code == "idempotency.settle_failed" ||
-        code == "http.handler_timeout" {
-        Unknown
-      } else {
-        Known
-      }
   }
   let field_errors : Array[@schema.FieldError] = []
   if m.get("field_errors") is Some(Array(items)) {

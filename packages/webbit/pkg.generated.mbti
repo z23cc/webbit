@@ -64,7 +64,7 @@ pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise
 
 pub fn[Env] page_route(String, reason~ : String, access~ : @spec.Access, render~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String]) -> @html.Html) -> @http.RawRoute[Env]
 
-pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
+pub fn parse_fault_json(Int32, @json.Json?, effect? : @spec.Effect) -> @spec.Fault
 
 pub fn peek_stdio_line(String) -> @mcp.StdioPeek
 

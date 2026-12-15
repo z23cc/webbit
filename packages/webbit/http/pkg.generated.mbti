@@ -29,7 +29,7 @@ pub fn is_json_content_type(String) -> Bool
 
 pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
 
-pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
+pub fn parse_fault_json(Int32, @json.Json?, effect? : @spec.Effect) -> @spec.Fault
 
 pub fn project_http_request(@spec.HttpBind, Map[String, @json.Json], QueryOmissionPolicy, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 

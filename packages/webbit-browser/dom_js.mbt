@@ -766,6 +766,7 @@ pub fn[I, O, E] attach_declarative_form(
                 spec.name,
                 expected_status,
                 spec.output,
+                spec.effect,
                 res,
               ) {
               Ok(out_val) => {

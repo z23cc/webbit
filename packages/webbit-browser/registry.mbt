@@ -293,6 +293,21 @@ fn build_fetch_headers(
 }
 
 ///|
+/// The request already left the browser, and its result turned out to be
+/// unreadable. For a non-`ReadOnly` operation that proves nothing: the server
+/// may well have committed. Keep the published code and category, but report
+/// `write_outcome = Unknown` and stop automatic retries, so an agent reconciles
+/// under the original key instead of replaying under a new one.
+fn unresolved_write(effect : @spec.Effect, fault : @spec.Fault) -> @spec.Fault {
+  guard effect != ReadOnly else { return fault }
+  @spec.Fault::outcome_unknown(
+    code=fault.code,
+    category=fault.category,
+    message=fault.message,
+  )
+}
+
+///|
 /// Shared response decoder for `register_server_tool` and `attach_declarative_form`.
 /// Requires `status == expected_status` and takes the empty-object path ONLY
 /// when `expected_status == 204`.
@@ -300,11 +315,17 @@ fn[O] decode_server_response(
   op_name : String,
   expected_status : Int32,
   output_schema : @schema.Schema[O],
+  effect : @spec.Effect,
   res : Result[(Int32, Json?), String],
 ) -> Result[O, @spec.Fault] {
   match res {
     Err(net_msg) =>
-      Err(@spec.Fault::transient(code="browser.network_error", message=net_msg))
+      Err(
+        unresolved_write(
+          effect,
+          @spec.Fault::transient(code="browser.network_error", message=net_msg),
+        ),
+      )
     Ok((status, body_opt)) =>
       if status == expected_status {
         let decode_target = if expected_status == 204 {
@@ -314,9 +335,12 @@ fn[O] decode_server_response(
             Some(j) => j
             None =>
               return Err(
-                @spec.Fault::internal(
-                  "expected JSON response body for HTTP \{status}",
-                  code="browser.invalid_response",
+                unresolved_write(
+                  effect,
+                  @spec.Fault::internal(
+                    "expected JSON response body for HTTP \{status}",
+                    code="browser.invalid_response",
+                  ),
                 ),
               )
           }
@@ -325,21 +349,27 @@ fn[O] decode_server_response(
           Ok(out_val) => Ok(out_val)
           Err(_) =>
             Err(
-              @spec.Fault::internal(
-                "server response did not match output schema for '\{op_name}'",
-                code="browser.output_decode",
+              unresolved_write(
+                effect,
+                @spec.Fault::internal(
+                  "server response did not match output schema for '\{op_name}'",
+                  code="browser.output_decode",
+                ),
               ),
             )
         }
       } else if status >= 200 && status < 300 {
         Err(
-          @spec.Fault::internal(
-            "unexpected HTTP status \{status} for '\{op_name}' (expected \{expected_status})",
-            code="browser.unexpected_status",
+          unresolved_write(
+            effect,
+            @spec.Fault::internal(
+              "unexpected HTTP status \{status} for '\{op_name}' (expected \{expected_status})",
+              code="browser.unexpected_status",
+            ),
           ),
         )
       } else {
-        Err(parse_fault_json(status, body_opt))
+        Err(@http.parse_fault_json(status, body_opt, effect~))
       }
   }
 }
@@ -507,7 +537,13 @@ pub fn[I, O, E] WebMcpRegistry::register_server_tool(
     )
     fetcher.fetch_json(verb, url, headers, body, fn(res) {
       match
-        decode_server_response(spec.name, expected_status, spec.output, res) {
+        decode_server_response(
+          spec.name,
+          expected_status,
+          spec.output,
+          spec.effect,
+          res,
+        ) {
         Ok(out_val) => {
           // Always settle agent Promise BEFORE UI observer so observer throws cannot strand it.
           on_done(Ok(spec.output.encode(out_val)))

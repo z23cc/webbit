@@ -341,12 +341,38 @@ pub fn[I, O, E] build_op_http_request(
 /// Parse an RFC 9457 `application/problem+json` response into a structured
 /// `@spec.Fault`, falling back cleanly to a status-derived `Fault` when the
 /// body is absent or non-JSON (such as a proxy 502 page).
-pub fn parse_fault_json(status : Int32, raw_opt : Json?) -> @spec.Fault {
+///
+/// Pass the operation's `effect` so the status-code fallback can tell a refusal
+/// apart from a write that may have landed. A `408` or `5xx` without a Problem
+/// body proves nothing about a non-`ReadOnly` request: the peer never reported
+/// whether it committed, so the fallback keeps its code and category but reports
+/// `write_outcome = Unknown` and stops automatic retries. An explicit
+/// server-sent Problem always wins, and a `ReadOnly` operation or an omitted
+/// `effect` keeps the plain status-derived fault.
+pub fn parse_fault_json(
+  status : Int32,
+  raw_opt : Json?,
+  effect? : @spec.Effect,
+) -> @spec.Fault {
   if raw_opt is Some(raw) {
     if @spec.Fault::from_json(raw, fallback_status=status) is Some(fault) {
       return fault
     }
   }
+  let fallback = status_fallback_fault(status)
+  if effect is Some(e) && e != ReadOnly && (status == 408 || status >= 500) {
+    @spec.Fault::outcome_unknown(
+      code=fallback.code,
+      category=fallback.category,
+      message=fallback.message,
+    )
+  } else {
+    fallback
+  }
+}
+
+///|
+fn status_fallback_fault(status : Int32) -> @spec.Fault {
   match @spec.FaultCategory::from_http_status(status) {
     Validation =>
       @spec.Fault::validation(
