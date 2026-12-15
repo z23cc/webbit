@@ -346,6 +346,15 @@ fn is_form_control_tag(tag : ParsedTag) -> Bool {
 }
 
 ///|
+/// A named submit button can contribute a value even though it is not editable.
+fn submits_named_value(tag : ParsedTag) -> Bool {
+  if tag.is_close {
+    return false
+  }
+  is_form_control_tag(tag) || tag.name == "button"
+}
+
+///|
 fn is_editable_enabled_control(tag : ParsedTag) -> Bool {
   if !is_form_control_tag(tag) || tag.attrs.contains("disabled") {
     return false
@@ -520,7 +529,7 @@ pub fn[I, O, E] check_webmcp_form_contract(
             "hidden field"
           }
           for inner in form.inner_tags {
-            if is_form_control_tag(inner) &&
+            if submits_named_value(inner) &&
               inner.attrs.get("name") == Some(prop_name) {
               errs.push(
                 "\{role} '\{prop_name}' must not be rendered as a form control",

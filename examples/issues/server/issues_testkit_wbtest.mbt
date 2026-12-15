@@ -541,3 +541,57 @@ async test "testkit: Progressive parity, non-object & 204 DELETE parity, shadowe
     _ => abort("expected VerifyFailed on fault parity when app fails verify")
   }
 }
+
+///|
+suberror UnresolvedWrite {
+  UnresolvedWrite
+}
+
+///|
+impl @wb.IntoFault for UnresolvedWrite with fn fault(_) {
+  @wb.Fault::outcome_unknown(code="demo.unresolved_write", suggested_ops=[
+    "issues_list",
+  ])
+}
+
+///|
+async test "testkit preserves an explicit unknown write outcome across three transports" {
+  let spec : @wb.OpSpec[Unit, Unit, UnresolvedWrite] = @wb.OpSpec::new(
+    name="demo_write",
+    summary="Test an unresolved write",
+    effect=Mutating,
+    input=@wb.empty_object(),
+    output=@wb.empty_object(),
+    input_samples=[()],
+    output_samples=[()],
+    http=@wb.HttpBind::new(Post, "/demo-write"),
+    mcp=@wb.McpBind::default(),
+  )
+  let app : @wb.App[IssueService] = build_issues_app()
+  app.add(
+    @wb.bind(spec, @wb.Policy::public_unit(), (_, _) => raise UnresolvedWrite),
+  )
+  let harness = @tk.TestHarness::new(
+    app,
+    authenticator=DemoAuth::{ } as &@wb.Authenticator,
+  )
+  match
+    @tk.check_three_transport_fault_parity(
+      harness,
+      spec,
+      IssueService::new(),
+      (),
+      http_headers=[("authorization", "Bearer editor-tok")],
+      stdio_identity=@wb.Identity::new(subject="agent-alice", tenant="acme", scopes=[
+        "issues:read", "issues:write",
+      ]),
+      expected_code="demo.unresolved_write",
+      get_mutations=s => s.mutations,
+    ) {
+    Ok(fault) => assert_eq(fault.write_outcome, Unknown)
+    Err(f) =>
+      fail(
+        "expected unknown outcome parity: \{describe_conformance_failure(f)}",
+      )
+  }
+}

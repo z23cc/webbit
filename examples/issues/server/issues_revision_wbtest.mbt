@@ -202,3 +202,145 @@ test "rename samples round-trip through the form projection that hides the revis
     )
   }
 }
+
+///|
+async fn mcp_rename_fault(
+  router : @wb.Router[IssueService],
+  svc : IssueService,
+  arguments : Json,
+  replay_key : String,
+) -> @tk.FaultView {
+  let payload : Json = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "issues_rename",
+      "arguments": arguments,
+      "_meta": { "idempotencyKey": Json::string(replay_key) },
+    },
+  }
+  let response = router.handle(
+    svc,
+    @wb.HttpRequest::json(Post, "/mcp", payload, headers=[
+      ("authorization", "Bearer editor-tok"),
+      ("mcp-protocol-version", "2025-11-25"),
+    ]),
+  )
+  assert_eq(response.status, 200)
+  let body = parse_json_body(response)
+  guard body
+    is {
+      "result": { "isError": True, "_meta": { "webbit_fault": raw, .. }, .. },
+      ..
+    } else {
+    fail("expected a structured MCP tool fault: \{body.stringify()}")
+  }
+  @tk.FaultView::from_json(raw).unwrap()
+}
+
+///|
+async test "Issues MCP rename requires an expected revision" {
+  let (router, _) = build_issues_stack()
+  let svc = IssueService::new()
+  let before = svc.issues.copy()
+  let fault = mcp_rename_fault(
+    router,
+    svc,
+    { "id": "ISS-2", "title": "Missing revision" },
+    "missing-revision",
+  )
+  assert_eq(fault.status, 422)
+  assert_eq(fault.code, "input.invalid")
+  assert_true(
+    fault.field_errors.any(error => error.pointer == "/expected_revision"),
+  )
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 0)
+}
+
+///|
+fn rendered_rename_nonce(page : @wb.HttpResponse) -> String raise {
+  assert_eq(page.status, 200)
+  let html = page.body_text().unwrap()
+  let action = "action=\"/ui/issues/ISS-2/rename?revision=1&amp;key="
+  let parts = html.split(action).collect()
+  assert_eq(parts.length(), 2)
+  let nonce = parts[1].split("&amp;status=closed\"").collect()
+  assert_eq(nonce.length(), 2)
+  let key = nonce[0].to_owned()
+  assert_true(@ui.is_form_nonce(key))
+  key
+}
+
+///|
+async test "Independent SSR rename forms reject a stale revision across HTML, HTTP, and MCP" {
+  let (router, _) = build_issues_stack(mount_workbench=true)
+  let svc = IssueService::new()
+  let selection = [("selected", "ISS-2"), ("status", "closed")]
+  let first_key = rendered_rename_nonce(
+    m21_get_workbench(router, svc, selection),
+  )
+  let second_key = rendered_rename_nonce(
+    m21_get_workbench(router, svc, selection),
+  )
+  assert_true(first_key != second_key)
+  assert_eq(svc.mutations, 0)
+
+  let first = m21_submit_closed_rename(
+    router,
+    svc,
+    [("revision", "1"), ("key", first_key), ("status", "closed")],
+    "First form wins",
+  )
+  assert_eq(first.status, 303, msg=first.body_text().unwrap_or(""))
+  assert_eq(svc.issues["ISS-2"].title, "First form wins")
+  assert_eq(svc.issues["ISS-2"].revision, 2)
+  assert_eq(svc.mutations, 1)
+
+  let before = svc.issues.copy()
+  let second = m21_submit_closed_rename(
+    router,
+    svc,
+    [("revision", "1"), ("key", second_key), ("status", "closed")],
+    "Second form is stale",
+  )
+  let error_html = second.body_text().unwrap()
+  assert_eq(second.status, 409, msg=error_html)
+  assert_eq(second.header("content-type"), Some("text/html; charset=utf-8"))
+  assert_true(error_html.contains("changed to revision 2 after revision 1"))
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 1)
+
+  assert_revision_conflict(
+    router.handle(
+      svc,
+      revision_patch("Stale HTTP draft", "stale-http", expected_revision=1),
+    ),
+  )
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 1)
+
+  let fault = mcp_rename_fault(
+    router,
+    svc,
+    { "id": "ISS-2", "title": "Stale MCP draft", "expected_revision": 1 },
+    "stale-mcp",
+  )
+  assert_eq(fault.status, 409)
+  assert_eq(fault.code, "revision_conflict")
+  assert_eq(fault.pointer, Some("/expected_revision"))
+  assert_eq(fault.write_outcome, Known)
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 1)
+}
+
+///|
+test "rename nonce rejects empty, separator, whitespace, and overlength strings" {
+  let max_nonce = "a".repeat(64)
+  assert_true(@ui.is_form_nonce("aZ09-"))
+  assert_true(@ui.is_form_nonce(max_nonce))
+  for nonce in ["", "a b", "a/b", "a&b", max_nonce + "a"] {
+    assert_false(@ui.is_form_nonce(nonce), msg=nonce)
+  }
+}
