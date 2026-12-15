@@ -862,7 +862,7 @@ a field; see the last entry.
 - **`WriteOutcome` crosses the wire**: every `Fault` publishes a
   `write_outcome` member (`"known"` / `"unknown"`) in its RFC 9457 Problem
   Details and in MCP `_meta.webbit_fault`, so an agent can tell a safe retry
-  from a write it must reconcile first. `Fault::parse` recovers the marker from
+  from a write it must reconcile first. `Fault::from_json` recovers the marker from
   a peer that predates it, and no longer infers `retryable` from the category
   alone: an unresolved write is never safely retryable.
 - **An unreadable write result is unresolved**: `idempotency.settle_failed` and
@@ -882,6 +882,12 @@ a field; see the last entry.
   and `@wb.FormFieldContext`)**: hide an input the page carries out of band, or
   own one field's markup, without weakening any form invariant. See
   [Form values and drafts](#form-values-and-drafts).
+- **Two form checks closed around their gap**: a `.secret()` **root** object now
+  refuses a GET form (`form.secret_in_get`) and blanks every field of its POST
+  form, where before only a field carrying the marker itself was caught; and
+  `_csrf` is rejected as a reserved field (`form.reserved_field`) before a route
+  path parameter of that name can skip the check. Both report the codes they
+  always reported, so only an op that was relying on the gap changes behaviour.
 - **`testkit` additions**: `check_webmcp_form_contract` takes the same
   `skip_fields`, and now rejects a named `<button>` for a skipped field or a
   route path parameter, which a flat control check used to miss.

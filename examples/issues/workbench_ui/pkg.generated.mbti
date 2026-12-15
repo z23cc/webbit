@@ -20,7 +20,7 @@ pub fn rename_key(String) -> String
 
 pub fn render_list(Array[@issues_api_spec.IssueView], String, String?) -> @html.Html
 
-pub fn render_results(Array[@issues_api_spec.IssueView], String, String?, String?, form_nonce~ : String, rename_values? : Map[String, Array[String]], rename_fault? : @spec.Fault) -> @html.Html
+pub fn render_results(Array[@issues_api_spec.IssueView], String, String?, String?, form_nonce~ : String, rename_values? : Map[String, Array[String]], rename_fault? : @spec.Fault, rename_revision? : Int32) -> @html.Html
 
 pub fn selection_fault() -> @spec.Fault
 

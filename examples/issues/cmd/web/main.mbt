@@ -61,6 +61,19 @@ extern "js" fn initial_attr(name : String) -> String =
   #| name => globalThis.document?.querySelector?.("#issue-results")?.getAttribute(name) ?? ""
 
 ///|
+/// The revision the server-rendered rename form was drawn against, when it is
+/// older than the issue beside it (a redrawn draft keeps its starting revision).
+fn rendered_pinned_revision() -> Int32? {
+  let raw = initial_attr("data-pinned-revision")
+  let revision = @string.parse_int(raw) catch { _ => return None }
+  if revision > 0 && revision.to_string() == raw {
+    Some(revision)
+  } else {
+    None
+  }
+}
+
+///|
 fn start() -> Unit {
   let json = @json.parse(initial_attr("data-items")) catch { _ => return }
   guard @api.list_issues_output_schema().decode(json) is Ok(out) else { return }
@@ -78,7 +91,13 @@ fn start() -> Unit {
     items: out.items,
     query: initial_attr("data-query"),
     selected,
-    pinned_revision: selected.map(item => item.revision),
+    // A server-rendered page may carry a form that was redrawn against an older
+    // revision than the list now shows. Hydration must submit against the form
+    // on the page, not against the newer value beside it.
+    pinned_revision: match selected {
+      Some(item) => Some(rendered_pinned_revision().unwrap_or(item.revision))
+      None => None
+    },
     rename: None,
     search: 0,
     obsolete: false,

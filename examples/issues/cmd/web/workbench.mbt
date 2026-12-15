@@ -30,6 +30,9 @@ extern "js" fn replace_results(
   #|   root.innerHTML = markup;
   #|   root.setAttribute("data-items", items);
   #|   root.setAttribute("data-query", query);
+  #|   // Every re-render pins the editor to the revision it just drew, so any
+  #|   // frozen pin and its notice are gone with the node that carried them.
+  #|   root.removeAttribute("data-pinned-revision");
   #|   if (selected) root.setAttribute("data-selected", selected);
   #|   else root.removeAttribute("data-selected");
   #| }
@@ -139,7 +142,7 @@ fn Workbench::accept_rename(self : Workbench, updated : @api.IssueView) -> Unit 
     // `updated`, silently overwriting it, so the draft keeps its starting
     // revision and the next submit earns a 409 the person can act on.
     let pristine = self.selected.map(item => item.title).unwrap_or("")
-    if rename_draft_is_dirty(pristine, updated.title) {
+    if self.draft_blocks_revision(updated, pristine) {
       self.selected = Some(updated)
       let pinned = self.pinned_revision.unwrap_or(updated.revision)
       announce_remote_update(
@@ -189,27 +192,59 @@ extern "js" fn new_form_nonce() -> String =
   #| }
 
 ///|
-/// Whether the editor holds text that is neither the title it was opened with
-/// nor the title that just arrived. Read exactly like the submit bridge reads
-/// its fields, so a draft is judged by what would actually be submitted.
-extern "js" fn rename_draft_is_dirty(
-  pristine : String,
-  incoming : String,
-) -> Bool =
-  #| (pristine, incoming) => {
+/// The text the submit bridge would send for `title`, read exactly the way it
+/// reads its fields, or `None` when this page has no rename editor.
+extern "js" fn rename_draft_text() -> String? =
+  #| () => {
   #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
-  #|   if (!form) return false;
-  #|   let value = null;
+  #|   if (!form) return null;
   #|   const input = form.elements?.namedItem?.("title");
-  #|   if (input && typeof input.value === "string") value = input.value;
-  #|   if (value === null && Array.isArray(form.__webbitFields)) {
+  #|   if (input && typeof input.value === "string") return input.value;
+  #|   if (Array.isArray(form.__webbitFields)) {
   #|     for (const entry of form.__webbitFields) {
-  #|       if (String(entry[0]) === "title") value = String(entry[1]);
+  #|       if (String(entry[0]) === "title") return String(entry[1]);
   #|     }
   #|   }
-  #|   if (value === null) return false;
-  #|   return value !== pristine && value !== incoming;
+  #|   return null;
   #| }
+
+///|
+/// What the service would store for this draft, decoded through the very schema
+/// the submit path decodes, so `title`'s declared trim is applied once and here
+/// too. `None` when the draft could not be stored as written.
+fn settled_draft_title(id : String, revision : Int32, raw : String) -> String? {
+  let spec = @api.rename_issue_spec()
+  guard @wb.decode_form_input(
+      [("title", raw)],
+      spec.input.json_schema(),
+      path_params=Map([("id", id), ("expected_revision", revision.to_string())]),
+    )
+    is Ok(json) else {
+    return None
+  }
+  guard spec.input.decode(json) is Ok(input) else { return None }
+  Some(input.title)
+}
+
+///|
+/// Whether the editor holds a draft that must keep its pinned revision. A
+/// receipt whose stored title is what this editor would submit is this
+/// submission landing, not a remote write, even when the service trimmed it.
+fn Workbench::draft_blocks_revision(
+  self : Workbench,
+  updated : @api.IssueView,
+  pristine : String,
+) -> Bool {
+  guard rename_draft_text() is Some(raw) else { return false }
+  if raw == pristine {
+    return false
+  }
+  let pinned = self.pinned_revision.unwrap_or(updated.revision)
+  guard settled_draft_title(updated.id, pinned, raw) is Some(settled) else {
+    return true
+  }
+  settled != updated.title
+}
 
 ///|
 /// Tell the page the record moved on while keeping the editor node, its draft
@@ -230,6 +265,10 @@ extern "js" fn announce_remote_update(
   #| }
 
 ///|
+/// The only place a rename form's revision advances, so it is also the place
+/// that makes the submittable text match the revision: a form standing at the
+/// receipt's revision while its field still holds older text would submit that
+/// older text as if its author had read the receipt.
 extern "js" fn sync_rename_editor(
   action : String,
   title : String,
@@ -239,10 +278,20 @@ extern "js" fn sync_rename_editor(
   #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
   #|   if (!form) return;
   #|   form.setAttribute("action", action);
+  #|   document.querySelector("#issue-results")?.removeAttribute("data-pinned-revision");
   #|   form.parentElement?.querySelector?.(".webbit-remote-update")?.remove();
-  #|   // defaultValue refreshes a pristine field without overwriting a dirty one.
   #|   const input = form.elements?.namedItem("title");
-  #|   if (input) input.defaultValue = title;
+  #|   if (input) {
+  #|     // Assigning value sets the dirty flag, so only defaultValue can refresh
+  #|     // a pristine field; both must move for the text to be the receipt's.
+  #|     if (input.value !== title) input.value = title;
+  #|     input.defaultValue = title;
+  #|   }
+  #|   if (Array.isArray(form.__webbitFields)) {
+  #|     for (const entry of form.__webbitFields) {
+  #|       if (String(entry[0]) === "title") entry[1] = title;
+  #|     }
+  #|   }
   #|   const editor = form.parentElement;
   #|   const note = editor?.querySelector(".webbit-replace-note");
   #|   if (!note) return;

@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/json",
+  "moonbitlang/core/string",
   "z23cc/webbit" @wb,
   "z23cc/issues_example/workbench_ui" @ui,
   "z23cc/webbit/schema",

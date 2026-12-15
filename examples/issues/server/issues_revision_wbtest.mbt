@@ -262,17 +262,27 @@ async test "Issues MCP rename requires an expected revision" {
 }
 
 ///|
-fn rendered_rename_nonce(page : @wb.HttpResponse) -> String raise {
-  assert_eq(page.status, 200)
+/// The replay key of the single rename form a page rendered, asserting it
+/// stands at `revision`.
+fn rendered_rename_nonce_at(
+  page : @wb.HttpResponse,
+  revision : Int32,
+) -> String raise {
   let html = page.body_text().unwrap()
-  let action = "action=\"/ui/issues/ISS-2/rename?revision=1&amp;key="
+  let action = "action=\"/ui/issues/ISS-2/rename?revision=\{revision}&amp;key="
   let parts = html.split(action).collect()
-  assert_eq(parts.length(), 2)
+  assert_eq(parts.length(), 2, msg=html)
   let nonce = parts[1].split("&amp;status=closed\"").collect()
   assert_eq(nonce.length(), 2)
   let key = nonce[0].to_owned()
   assert_true(@ui.is_form_nonce(key))
   key
+}
+
+///|
+fn rendered_rename_nonce(page : @wb.HttpResponse) -> String raise {
+  assert_eq(page.status, 200)
+  rendered_rename_nonce_at(page, 1)
 }
 
 ///|
@@ -345,4 +355,71 @@ test "rename nonce rejects empty, separator, whitespace, and overlength strings"
   for nonce in ["", "a b", "a/b", "a&b", max_nonce + "a"] {
     assert_false(@ui.is_form_nonce(nonce), msg=nonce)
   }
+}
+
+///|
+async test "An SSR validation failure redraws the draft at its starting revision" {
+  // With the browser bundle served, the page must also tell hydration which
+  // revision the rendered form stands at.
+  let (router, _) = build_issues_stack(
+    mount_workbench=true,
+    web_asset_js=b"// stub",
+  )
+  let svc = IssueService::new()
+  let selection = [("selected", "ISS-2"), ("status", "closed")]
+  let key = rendered_rename_nonce(m21_get_workbench(router, svc, selection))
+
+  // Another writer moves the issue on while this draft is being typed.
+  let other = router.handle(
+    svc,
+    revision_patch("Other editor's title", "other", expected_revision=1),
+  )
+  assert_eq(other.status, 200)
+  assert_eq(svc.issues["ISS-2"].revision, 2)
+  let before = svc.issues.copy()
+
+  // Too short for `title`, so nothing is written and nothing about the
+  // concurrent write is shown.
+  let invalid = m21_submit_closed_rename(
+    router,
+    svc,
+    [("revision", "1"), ("key", key), ("status", "closed")],
+    "ab",
+  )
+  let html = invalid.body_text().unwrap()
+  assert_eq(invalid.status, 422, msg=html)
+  assert_workbench_rename_input(html, "ab")
+  assert_false(html.contains("changed to revision 2"))
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 1)
+
+  // The correction is still written against revision 1: adopting revision 2
+  // here would let it overwrite a title its author was never shown.
+  let retry_key = rendered_rename_nonce_at(invalid, 1)
+  assert_true(retry_key != key)
+  assert_eq(html.split("data-pinned-revision=\"1\"").collect().length(), 2)
+  let corrected = m21_submit_closed_rename(
+    router,
+    svc,
+    [("revision", "1"), ("key", retry_key), ("status", "closed")],
+    "A corrected title",
+  )
+  assert_eq(corrected.status, 409, msg=corrected.body_text().unwrap())
+  assert_eq(svc.issues, before)
+  assert_eq(svc.mutations, 1)
+
+  // Only the conflict tells the person the issue moved on, so only its redraw
+  // starts from the revision they just read.
+  let conflict_html = corrected.body_text().unwrap()
+  assert_true(conflict_html.contains("changed to revision 2 after revision 1"))
+  let resume_key = rendered_rename_nonce_at(corrected, 2)
+  let resumed = m21_submit_closed_rename(
+    router,
+    svc,
+    [("revision", "2"), ("key", resume_key), ("status", "closed")],
+    "A corrected title",
+  )
+  assert_eq(resumed.status, 303, msg=resumed.body_text().unwrap_or(""))
+  assert_eq(svc.issues["ISS-2"].title, "A corrected title")
+  assert_eq(svc.mutations, 2)
 }

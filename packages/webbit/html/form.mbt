@@ -415,6 +415,18 @@ pub fn[I, O, E] render_op_form(
     Some(Object(p)) => p
     _ => Map([])
   }
+  // A `.secret()` root object marks the whole input, so every field inherits it
+  // even though none carries the flag. Read the root's own flag only: recursing
+  // here would let one secret child blank its non-secret siblings.
+  let root_write_only = schema_map.get("writeOnly") == Some(Json::boolean(true))
+  if verb == Get && root_write_only {
+    return Err(
+      @spec.Fault::forbidden(
+        "GET form cannot include secret (writeOnly) input for op '\{spec.name}'",
+        code="form.secret_in_get",
+      ),
+    )
+  }
   let required : Set[String] = Set([])
   if schema_map.get("required") is Some(Array(req_arr)) {
     for item in req_arr {
@@ -441,9 +453,8 @@ pub fn[I, O, E] render_op_form(
   // Properties a `render_field` slot must own because no flat control can hold them.
   let custom_only : Set[String] = Set([])
   for prop_name, prop_json in props {
-    if path_params.contains(prop_name) {
-      continue
-    }
+    // Reserved before skipped: `_csrf` is this renderer's own hidden field, so a
+    // path parameter or caller-supplied skip of that name must not slip past it.
     if prop_name == "_csrf" {
       return Err(
         @spec.Fault::validation(
@@ -458,6 +469,9 @@ pub fn[I, O, E] render_op_form(
           message="op declares reserved form field '_csrf'",
         ),
       )
+    }
+    if path_params.contains(prop_name) {
+      continue
     }
     if verb == Get && @schema.json_contains_write_only(prop_json) {
       return Err(
@@ -494,6 +508,13 @@ pub fn[I, O, E] render_op_form(
   }
   for name in custom_only {
     prefill_skip.insert(name)
+  }
+  if root_write_only {
+    // No field of a secret input shows a value, so none has a round-trip to
+    // verify, and a value nobody renders must not fail the form on its drift.
+    for name, _ in props {
+      prefill_skip.insert(name)
+    }
   }
   let prefill = match
     @schema.form_prefill_rows(spec.input, values, draft~, skip=prefill_skip) {
@@ -601,8 +622,10 @@ pub fn[I, O, E] render_op_form(
       Some(d) => Some(d)
       None => schema_json_string(eff_meta, "description")
     }
-    // Recursive writeOnly check catches top-level, nullable, AND array-of-secret fields.
-    let write_only = @schema.json_contains_write_only(prop_json)
+    // Recursive writeOnly check catches top-level, nullable, AND array-of-secret
+    // fields; a `.secret()` root object makes every one of its fields secret.
+    let write_only = root_write_only ||
+      @schema.json_contains_write_only(prop_json)
     let encoded_prop = encode_html_id_token(prop_name)
     // Role prefixes (`field-`, `help-`, `error-`, `item-<idx>-`) precede the
     // injective encoded property token so derived IDs are pairwise disjoint for

@@ -98,7 +98,7 @@ pub fn FaultView::from_json(raw : Json) -> FaultView? {
   }
   // The wire marker decides a retry from a reconcile, so a malformed one is
   // rejected. A payload predating the field keeps the codes that are unresolved
-  // by construction (see `@spec.Fault::parse`).
+  // by construction (see `@spec.Fault::from_json`).
   let write_outcome : @spec.WriteOutcome = match m.get("write_outcome") {
     Some(String("known")) => Known
     Some(String("unknown")) => Unknown

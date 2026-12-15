@@ -346,8 +346,8 @@ See the
 [0.4 to 0.5 migration guide](packages/webbit/README.mbt.md#migrating-from-04-to-05).
 
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
-declarations by target and package (`0.4.sha256`, retaining `0.1.sha256`,
-`0.2.sha256`, and `0.3.sha256`). Updating a generated interface alone cannot
+declarations by target and package (`0.5.sha256`, retaining `0.1.sha256`
+through `0.4.sha256`). Updating a generated interface alone cannot
 change this baseline. Review each difference for compatibility before accepting
 new checksums. `z23cc/webbit_browser` is verified separately via its own
 `.mbti` snapshots.

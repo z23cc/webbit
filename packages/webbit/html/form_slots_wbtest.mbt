@@ -216,3 +216,104 @@ test "omitting form slots preserves the original WebMCP form markup" {
   ].join("")
   assert_eq(form.render(), expected)
 }
+
+///|
+/// A `.secret()` root object marks the whole input: no field carries the flag,
+/// so only the root's own marker can keep its values off the page.
+fn secret_root_spec() -> @spec.OpSpec[String, Unit, Unit] {
+  slot_spec(slot_field("token", @schema.string()).secret())
+}
+
+///|
+test "a secret root object is refused on a GET form" {
+  guard render_op_form(secret_root_spec(), action="/edit", verb=Get)
+    is Err(fault) else {
+    fail("expected a GET form carrying a secret input to be refused")
+  }
+  assert_eq(fault.code, "form.secret_in_get")
+  assert_eq(fault.http_status(), 403)
+}
+
+///|
+test "a secret root object blanks every field of its POST form" {
+  let captured : Array[FormFieldContext] = []
+  let rendered = render_op_form(
+    secret_root_spec(),
+    action="/edit",
+    values=Map([("token", ["submitted secret"])]),
+    draft=true,
+    render_field=ctx => {
+      captured.push(ctx)
+      None
+    },
+  )
+  guard rendered is Ok(form) else { fail("expected a POST form") }
+  let html = form.render()
+  assert_false(html.contains("submitted secret"))
+  assert_false(html.contains("value="))
+  assert_true(html.contains("type=\"password\""))
+  assert_eq(captured.length(), 1)
+  let ctx = captured[0]
+  assert_true(ctx.write_only)
+  assert_eq(ctx.values, [])
+  assert_eq(ctx.value(), "")
+  // The slot declining the field must not reveal what the slot was denied.
+  guard render_op_form(
+      secret_root_spec(),
+      action="/edit",
+      values=Map([("token", ["submitted secret"])]),
+      draft=true,
+    )
+    is Ok(default_form) else {
+    fail("expected the same form without a slot")
+  }
+  assert_eq(default_form.render(), html)
+}
+
+///|
+test "a secret field does not blank its non-secret sibling" {
+  let spec = slot_spec(
+    @schema.object(b => {
+      let token = b.req("token", @schema.string().secret(), (
+        x : (String, String),
+      ) => x.0)
+      let name = b.req("name", @schema.string(), (x : (String, String)) => x.1)
+      r => (r.get(token), r.get(name))
+    }),
+  )
+  let captured : Map[String, FormFieldContext] = Map([])
+  let rendered = render_op_form(
+    spec,
+    action="/edit",
+    values=Map([("token", ["submitted secret"]), ("name", ["Ada"])]),
+    draft=true,
+    render_field=ctx => {
+      captured[ctx.name] = ctx
+      None
+    },
+  )
+  guard rendered is Ok(form) else { fail("expected a POST form") }
+  let html = form.render()
+  assert_false(html.contains("submitted secret"))
+  assert_true(html.contains("value=\"Ada\""))
+  assert_true(captured.get("token").unwrap().write_only)
+  assert_false(captured.get("name").unwrap().write_only)
+  assert_eq(captured.get("name").unwrap().values, ["Ada"])
+}
+
+///|
+test "a reserved _csrf path parameter is refused" {
+  let spec : @spec.OpSpec[String, Unit, Unit] = @spec.OpSpec::new(
+    name="slot_example",
+    summary="Edit a field",
+    effect=ReadOnly,
+    input=slot_field("_csrf", @schema.string()),
+    output=@schema.empty_object(),
+    http=@spec.HttpBind::new(Post, "/edit/{_csrf}"),
+  )
+  guard render_op_form(spec, action="/edit/x", skip_fields=Set(["_csrf"]))
+    is Err(fault) else {
+    fail("expected a reserved _csrf field to be refused as a path parameter")
+  }
+  assert_eq(fault.code, "form.reserved_field")
+}

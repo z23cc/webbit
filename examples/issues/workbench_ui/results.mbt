@@ -119,11 +119,16 @@ pub fn render_results(
   form_nonce~ : String,
   rename_values~ : Map[String, Array[String]] = Map([]),
   rename_fault? : @wb.Fault,
+  rename_revision? : Int32,
 ) -> @wb.Html {
   let sections = [render_list(items, query, selected)]
   if selected is Some(focus_id) && lookup(items, focus_id) is Some(item) {
     let focus_title = item.title
-    let action = rename_action(focus_id, item.revision, query, nonce=form_nonce)
+    // A redrawn draft keeps the revision it was written against. Adopting the
+    // stored one would let the correction silently overwrite whoever moved the
+    // issue on while this draft was being fixed.
+    let revision = rename_revision.unwrap_or(item.revision)
+    let action = rename_action(focus_id, revision, query, nonce=form_nonce)
     let spec = @api.rename_issue_spec()
     // The revision rides in the action query, so the form shows no control for
     // it and an agent cannot bind one.

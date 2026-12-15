@@ -76,6 +76,25 @@ class Form extends Element {
   }
 }
 
+// Models the HTML dirty value flag: once anything assigns `value`, refreshing
+// `defaultValue` no longer moves what the field would submit.
+class Input {
+  #dirty = false;
+  #value = '';
+
+  constructor(defaultValue) { this.defaultValue = defaultValue; }
+
+  get value() { return this.#dirty ? this.#value : this.defaultValue; }
+
+  set value(next) { this.#dirty = true; this.#value = String(next); }
+}
+
+function attachInput(form, defaultValue) {
+  const input = new Input(defaultValue);
+  form.elements = { namedItem: name => (name === 'title' ? input : null) };
+  return input;
+}
+
 class Results extends Element {
   html = '';
   forms = new Map();
@@ -367,6 +386,47 @@ await test('a same-issue receipt freezes an unsaved draft at its starting revisi
   assert.strictEqual(await select(initial.id), form);
   assert.equal((await summary()).pinned_revision, 1);
   assert.deepEqual(form.__webbitFields, [['title', draft]]);
+});
+
+await test('an advanced rename form never keeps text older than its revision', async () => {
+  await listForm.agentSubmit({});
+  const form = await select(initial.id);
+  const input = attachInput(form, initial.title);
+  // Typed, then typed back: the field is dirty but reads as the opening title.
+  input.value = 'Typed while the agent was writing';
+  input.value = initial.title;
+
+  const pending = form.agentSubmit({ title: updatedOriginal.title });
+  resolveOriginalRename(json(updatedOriginal));
+  assert.deepEqual(await pending, updatedOriginal);
+
+  // Either the form stays at the revision its text was written against, or its
+  // text is the receipt's. A form at revision 2 still holding revision 1's text
+  // would submit that text as if its author had read revision 2.
+  const advanced = renameAction(form).href.includes('revision=2');
+  assert.ok(advanced || input.value === initial.title);
+  if (advanced) assert.equal(input.value, updatedOriginal.title);
+  assert.equal((await summary()).pinned_revision, advanced ? 2 : 1);
+  assert.equal(results.getAttribute('data-pinned-revision'), null);
+});
+
+await test('a receipt that only trims the submitted title is not a remote update', async () => {
+  await listForm.agentSubmit({});
+  const form = await select(initial.id);
+  const spaced = `  ${updatedOriginal.title}  `;
+
+  const pending = form.agentSubmit({ title: spaced });
+  // The schema trims `title`, so the write and its receipt carry no spaces.
+  assert.equal(JSON.parse(requests.at(-1).body).title, updatedOriginal.title);
+  resolveOriginalRename(json(updatedOriginal));
+  assert.deepEqual(await pending, updatedOriginal);
+
+  assert.doesNotMatch(results.innerHTML, /class="webbit-remote-update"/);
+  assert.equal((await summary()).pinned_revision, 2, 'trimming is not another writer');
+  assert.deepEqual(form.__webbitFields, [['title', updatedOriginal.title]]);
+  const next = await form.agentSubmit({ title: 'Original issue revised again' });
+  assert.notEqual(next?.isError, true, JSON.stringify(next));
+  assert.equal(JSON.parse(requests.at(-1).body).expected_revision, 2);
 });
 
 await test('a rename conflict leaves the selection and its draft intact', async () => {

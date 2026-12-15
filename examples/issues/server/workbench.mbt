@@ -133,6 +133,7 @@ fn render_workbench_page(
   rename_target_id? : String,
   rename_values~ : Map[String, Array[String]] = Map([]),
   rename_fault? : @wb.Fault,
+  rename_revision? : Int32,
 ) -> @wb.Html {
   let head_extra = workbench_head(has_web_asset)
   let sections : Array[@wb.Html] = []
@@ -190,6 +191,11 @@ fn render_workbench_page(
       ),
     )
     attrs.push(("data-csrf", csrf_opt.unwrap_or("")))
+    // Hydration must submit against the revision the rendered form carries, not
+    // the newer one the list already shows.
+    if rename_revision is Some(revision) {
+      attrs.push(("data-pinned-revision", revision.to_string()))
+    }
   }
   sections.push(
     @wb.el("div", attrs~, children=[
@@ -201,6 +207,7 @@ fn render_workbench_page(
         form_nonce~,
         rename_values~,
         rename_fault?,
+        rename_revision?,
       ),
     ]),
   )
@@ -464,6 +471,16 @@ pub fn register_issues_workbench(
           } else {
             svc.mint_form_nonce()
           }
+          // A conflict is the one failure that tells the person the issue moved
+          // on, so its redraw may start from the revision they just read. Every
+          // other failure leaves them correcting the draft they already had, and
+          // advancing that form's revision would turn the fix into a silent
+          // overwrite of a concurrent write nobody showed them.
+          let retry_revision = if f.code == "revision_conflict" {
+            None
+          } else {
+            Some(revision)
+          }
           let html = render_workbench_page(
             items,
             csrf_opt,
@@ -473,6 +490,7 @@ pub fn register_issues_workbench(
             rename_target_id=id,
             rename_values=values,
             rename_fault=f,
+            rename_revision?=retry_revision,
           ).render()
           @wb.HttpResponse::html(f.http_status(), html, headers=[
             ("cache-control", "private, no-store"),

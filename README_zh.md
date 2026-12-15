@@ -233,7 +233,7 @@ _build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
 
 从 `0.4.x` 升级至 `0.5.0` 源码兼容，唯一例外是只读的 `testkit` `FaultView` 新增了一个字段，不带 `..` 的穷尽式模式匹配需要跟着改。每个 `Fault` 现在都会把 `write_outcome` 发到线上，读不到结果的写入一律报 `Unknown` 而不再宣称"写入已被拒绝"，Agent 因此能区分"可安全重试"与"必须先对账"。本版还新增了中立的 HTTP 投影内核（`project_http_request`、`build_op_http_request`、`QueryOmissionPolicy`、`parse_fault_json(..., effect?)` 与 `http.*` 错误码）、HTML 表单逐字段插槽（`render_op_form(..., skip_fields?, render_field?)` 与 `FormFieldContext`），以及配套的 `testkit` 能力（`check_webmcp_form_contract(..., skip_fields?)`、`FaultView.write_outcome`）。详见 [0.4 迁移至 0.5 指南](packages/webbit/README.mbt.md#migrating-from-04-to-05)。
 
-[API 基线](scripts/fixtures/api/README.md) 按目标与包记录了所有打包公开声明的校验和（`0.4.sha256`，同时保留 `0.1`–`0.3` 历史基线）；`z23cc/webbit_browser` 通过独立 `.mbti` 快照校验。升级生产应用时，请务必留意[已保留幂等键的兼容规则](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)（[ledger 校验](examples/ledger/README.md#build-and-verify) 会用候选版本回放旧版回执，若历史回执无法解码将返回 `internal.output_contract` 且不修改原记录）。
+[API 基线](scripts/fixtures/api/README.md) 按目标与包记录了所有打包公开声明的校验和（`0.5.sha256`，同时保留 `0.1`–`0.4` 历史基线）；`z23cc/webbit_browser` 通过独立 `.mbti` 快照校验。升级生产应用时，请务必留意[已保留幂等键的兼容规则](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)（[ledger 校验](examples/ledger/README.md#build-and-verify) 会用候选版本回放旧版回执，若历史回执无法解码将返回 `internal.output_contract` 且不修改原记录）。
 
 ## 验证仓库检出
 
