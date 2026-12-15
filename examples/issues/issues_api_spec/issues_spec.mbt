@@ -369,6 +369,7 @@ pub fn create_issue_spec() -> @wb.OpSpec[
       },
     ],
     error_samples=[TitleTaken(title="Duplicate")],
+    reconcile_ops=["issues_list"],
   )
 }
 
@@ -410,6 +411,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
       NotFound(id="ISS-999"),
       RevisionConflict(id="ISS-1", expected=1, actual=2),
     ],
+    reconcile_ops=["issues_list"],
   )
 }
 
@@ -427,6 +429,7 @@ pub fn export_submit_spec() -> @wb.OpSpec[Unit, ExportJobView, IssueError] {
     mcp=@wb.McpBind::default(),
     input_samples=[()],
     output_samples=[{ export_id: "EXP-1", state: Running, progress_pct: 0, }],
+    reconcile_ops=["issues_export_status"],
   )
 }
 
@@ -473,5 +476,6 @@ pub fn export_cancel_spec() -> @wb.OpSpec[
     input_samples=[{ export_id: "EXP-1", }],
     output_samples=[{ export_id: "EXP-1", state: Cancelled, progress_pct: 50, }],
     error_samples=[ExportNotFound(export_id="EXP-404")],
+    reconcile_ops=["issues_export_status"],
   )
 }

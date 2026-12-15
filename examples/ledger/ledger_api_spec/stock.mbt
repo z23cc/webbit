@@ -96,5 +96,6 @@ pub fn take_spec() -> @wb.OpSpec[Take, Balance, StockError] {
     input_samples=[{ id: "bolts", qty: 2, }],
     output_samples=[{ remaining: 3, }],
     error_samples=[NotFound, Insufficient, Unavailable],
+    reconcile_ops=["stock_get"],
   )
 }
