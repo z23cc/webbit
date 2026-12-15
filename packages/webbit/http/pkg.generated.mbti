@@ -4,11 +4,15 @@ package "z23cc/webbit/http"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "moonbitlang/core/set",
   "z23cc/webbit/core",
+  "z23cc/webbit/schema",
   "z23cc/webbit/spec",
 }
 
 // Values
+pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
+
 pub fn decode_form_input(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, @spec.Fault]
 
 pub fn decode_form_pairs(Bytes) -> Result[Array[(String, String)], @spec.Fault]
@@ -24,6 +28,10 @@ pub fn form_pairs_to_values(Array[(String, String)], reserved_keys? : Array[Stri
 pub fn is_json_content_type(String) -> Bool
 
 pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
+
+pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
+
+pub fn project_http_request(@spec.HttpBind, Map[String, @json.Json], QueryOmissionPolicy, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 
 pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, deps? : @core.RuntimeDeps, mcp_mounted? : Bool, include_mcp_names? : Bool) -> String
 
@@ -104,6 +112,11 @@ pub struct MemoryBodySink {
 pub fn MemoryBodySink::new() -> Self
 pub fn MemoryBodySink::to_text(Self) -> String
 pub impl BodySink for MemoryBodySink
+
+pub(all) enum QueryOmissionPolicy {
+  SchemaPairs((Map[String, @json.Json], @set.Set[String]) -> Result[Array[(String, String)], @schema.FieldError])
+  StrictRejectNullAndEmptyArray
+}
 
 pub struct RawRoute[Env] {
   decl : @core.RawRouteDecl

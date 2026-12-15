@@ -91,6 +91,10 @@ pub using @http {
   type McpMount,
   type RouterConfig,
   type Router,
+  type QueryOmissionPolicy,
+  project_http_request,
+  build_op_http_request,
+  parse_fault_json,
 }
 
 ///|

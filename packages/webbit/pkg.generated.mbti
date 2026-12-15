@@ -18,6 +18,8 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(@spec.OpSpec[I,
 
 pub fn boolean(desc? : String) -> @schema.Schema[Bool]
 
+pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
+
 pub fn decode_form_input(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, @spec.Fault]
 
 pub fn decode_form_pairs(Bytes) -> Result[Array[(String, String)], @spec.Fault]
@@ -62,7 +64,11 @@ pub fn[S] object((@schema.ObjectBuilder[S]) -> (@schema.ObjectReader) -> S raise
 
 pub fn[Env] page_route(String, reason~ : String, access~ : @spec.Access, render~ : async (Env, @core.Principal?, @http.HttpRequest, Map[String, String]) -> @html.Html) -> @http.RawRoute[Env]
 
+pub fn parse_fault_json(Int32, @json.Json?) -> @spec.Fault
+
 pub fn peek_stdio_line(String) -> @mcp.StdioPeek
+
+pub fn project_http_request(@spec.HttpBind, Map[String, @json.Json], @http.QueryOmissionPolicy, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 
 pub fn raw_trusted(String) -> @html.Html
 
@@ -170,6 +176,8 @@ pub using @core {type Policy}
 pub using @core {type PolicyError}
 
 pub using @core {type Principal}
+
+pub using @http {type QueryOmissionPolicy}
 
 pub using @http {type RawRoute}
 

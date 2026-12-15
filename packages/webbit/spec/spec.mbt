@@ -607,6 +607,12 @@ pub fn Fault::to_json(self : Fault) -> Json {
   out["code"] = Json::string(self.code)
   out["message"] = Json::string(self.message)
   out["retryable"] = Json::boolean(self.retryable)
+  out["write_outcome"] = Json::string(
+    match self.write_outcome {
+      Known => "known"
+      Unknown => "unknown"
+    },
+  )
   if self.pointer is Some(p) {
     out["pointer"] = Json::string(p)
   }
@@ -637,7 +643,7 @@ pub fn Fault::to_json(self : Fault) -> Json {
 
 ///|
 /// Map an HTTP error status code to its canonical `FaultCategory` (shared by
-/// `Fault::from_json` and `browser::parse_fault_json`).
+/// `Fault::from_json` and `http::parse_fault_json`).
 pub fn FaultCategory::from_http_status(status : Int32) -> FaultCategory {
   match status {
     401 => Unauthorized
@@ -704,6 +710,19 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
     Some(String(s)) => Some(s)
     _ => None
   }
+  // A missing, non-string or unrecognized marker means the peer predates the
+  // wire field, so recover the two codes that are unknown by construction.
+  let write_outcome : WriteOutcome = match m.get("write_outcome") {
+    Some(String("known")) => Known
+    Some(String("unknown")) => Unknown
+    _ =>
+      if code == "idempotency.outcome_unknown" ||
+        code == "idempotency.settle_failed" {
+        Unknown
+      } else {
+        Known
+      }
+  }
   let field_errors : Array[@schema.FieldError] = []
   if m.get("field_errors") is Some(Array(items)) {
     for item in items {
@@ -734,6 +753,7 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
       field_errors~,
       hint?,
       suggested_ops~,
+      write_outcome~,
     ),
   )
 }

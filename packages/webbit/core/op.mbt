@@ -562,16 +562,23 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       let result = match outcome {
         Succeeded(json) => Ok(json)
         OutputContractViolation =>
+          // A non-ReadOnly operation reaches this point only after the handler
+          // returned, so the mutation may already have committed.
           Err(
-            @spec.Fault::internal(
-              "operation '\{spec.name}' violated its output contract",
-              code="internal.output_contract",
-              hint=if spec.effect == ReadOnly {
-                "Report this output contract violation to the application owner."
-              } else {
-                "The write may have taken effect. Check the current state before proceeding. Do not retry with a new key."
-              },
-            ),
+            if spec.effect == ReadOnly {
+              @spec.Fault::internal(
+                "operation '\{spec.name}' violated its output contract",
+                code="internal.output_contract",
+                hint="Report this output contract violation to the application owner.",
+              )
+            } else {
+              @spec.Fault::outcome_unknown(
+                code="internal.output_contract",
+                message="operation '\{spec.name}' violated its output contract",
+                category=Internal,
+                hint="The write may have taken effect. Check the current state before proceeding. Do not retry with a new key.",
+              )
+            },
           )
       }
       trace_result(Some(redacted_in), replayed, result, None)
@@ -749,9 +756,10 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             _ =>
               return trace_fail(
                 Some(redacted_in),
-                @spec.Fault::internal(
-                  "could not confirm idempotency settlement",
+                @spec.Fault::outcome_unknown(
                   code="idempotency.settle_failed",
+                  message="could not confirm idempotency settlement",
+                  category=Internal,
                   hint="The write may have taken effect. Stop automatic retries and check the current state.",
                   suggested_ops=effective_reconcile_ops.copy(),
                 ),
