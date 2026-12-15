@@ -528,6 +528,15 @@ async test "NativeHttpServer live loopback TCP: lossless headers, Set-Cookie, CL
     )
     assert_eq(evil_resp.code, 403)
     assert_true(evil_body.text().contains("mcp.origin_forbidden"))
+    // Rejected before dispatch, so no handler ran and the write outcome is proven.
+    guard @json.parse(evil_body.text()) is Object(evil_problem) else {
+      fail("expected RFC 9457 problem JSON from the Origin gate")
+    }
+    assert_eq(evil_problem.get("write_outcome"), Some(Json::string("known")))
+    guard @wb.Fault::from_json(Json::object(evil_problem)) is Some(evil_fault) else {
+      fail("the Origin problem should decode to a Fault")
+    }
+    assert_eq(evil_fault.write_outcome, Known)
 
     let (mcp_resp, mcp_body) = @ahttp.post(
       "\{base}/mcp",

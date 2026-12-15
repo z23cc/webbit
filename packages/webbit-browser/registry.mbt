@@ -199,6 +199,49 @@ fn is_safe_same_origin_base(base_path : String) -> Bool {
 }
 
 ///|
+/// The projection kernel reports neutral `http.*` codes. This module has always
+/// published them under its own `browser.*` namespace, so rebrand exactly those
+/// codes — on the fault and on every field error — and leave anything else
+/// (`field.required`, `type.expected_object`) untouched.
+fn rebrand_projection_code(code : String) -> String? {
+  for
+    suffix in [
+      "missing_http_bind", "unsafe_base_path", "invalid_route_path", "non_scalar_path_param",
+      "invalid_path_param", "unrepresentable_empty_array", "unrepresentable_query_param",
+    ] {
+    if code == "http." + suffix {
+      return Some("browser." + suffix)
+    }
+  }
+  None
+}
+
+///|
+/// Every projection fault is a `Fault::validation`, so rebuilding it through the
+/// same constructor reproduces it field for field with the renamed codes. A path
+/// parameter fault keeps the default `input.invalid` code and names the offender
+/// only in `field_errors`, so both levels are rebranded independently.
+fn rebrand_projection_fault(fault : @spec.Fault) -> @spec.Fault {
+  let code = rebrand_projection_code(fault.code)
+  let field_errors : Array[@schema.FieldError] = fault.field_errors.map(fe => {
+    match rebrand_projection_code(fe.code) {
+      Some(renamed) => { ..fe, code: renamed, }
+      None => fe
+    }
+  })
+  guard code is Some(_) || field_errors != fault.field_errors else {
+    return fault
+  }
+  @spec.Fault::validation(
+    field_errors,
+    code=code.unwrap_or(fault.code),
+    message=fault.message,
+    hint?=fault.hint,
+    suggested_ops=fault.suggested_ops.copy(),
+  )
+}
+
+///|
 /// Project a typed `OpSpec` input value onto its same-origin HTTP `(verb, url, body?)`
 /// matching `webbit/http`'s `merge_http_input` wire contract. Thin delegation to
 /// the target-neutral `@http.build_op_http_request` projection kernel.
@@ -207,7 +250,10 @@ pub fn[I, O, E] build_op_http_request(
   input : I,
   base_path~ : String = "",
 ) -> Result[(@spec.HttpMethod, String, Json?), @spec.Fault] {
-  @http.build_op_http_request(spec, input, base_path~)
+  match @http.build_op_http_request(spec, input, base_path~) {
+    Err(fault) => Err(rebrand_projection_fault(fault))
+    Ok(built) => Ok(built)
+  }
 }
 
 ///|

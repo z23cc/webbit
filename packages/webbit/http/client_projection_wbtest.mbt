@@ -62,7 +62,7 @@ test "typed HTTP projection rejects empty, dot, missing and non-scalar path para
   let input : ProjectionInput = { id: "item", tags: ["tag"], note: "", }
   for id in ["", ".", ".."] {
     let response = build_op_http_request(spec, { ..input, id, })
-    assert_projection_field_error(response, "/id", "browser.invalid_path_param")
+    assert_projection_field_error(response, "/id", "http.invalid_path_param")
   }
   let missing : @spec.OpSpec[Unit, Unit, Unit] = @spec.OpSpec::new(
     name="missing_id",
@@ -91,18 +91,18 @@ test "typed HTTP projection rejects empty, dot, missing and non-scalar path para
   assert_projection_field_error(
     build_op_http_request(non_scalar, ["item"]),
     "/id",
-    "browser.non_scalar_path_param",
+    "http.non_scalar_path_param",
   )
   for base_path in ["//host", "/api/../v1", "/api/%2e", "/api?x=1", "/api/"] {
     let result = build_op_http_request(spec, input, base_path~)
     assert_true(
-      result is Err({ code: "browser.unsafe_base_path", .. }),
+      result is Err({ code: "http.unsafe_base_path", .. }),
       msg=base_path,
     )
   }
   assert_true(
     build_op_http_request(projection_spec(), input)
-    is Err({ code: "browser.missing_http_bind", .. }),
+    is Err({ code: "http.missing_http_bind", .. }),
   )
 }
 
@@ -127,19 +127,19 @@ test "strict query projection rejects loss and retains field diagnostics" {
       [
         (
           Json::null(),
-          "browser.unrepresentable_query_param",
+          "http.unrepresentable_query_param",
           "/tags",
           "query field 'tags' cannot be represented losslessly by omission",
         ),
         (
           [],
-          "browser.unrepresentable_empty_array",
+          "http.unrepresentable_empty_array",
           "/tags",
           "query field 'tags' cannot be represented losslessly by omission",
         ),
         (
           ["first", "second", {}],
-          "browser.unrepresentable_query_param",
+          "http.unrepresentable_query_param",
           "/tags/2",
           "query field 'tags' requires finite scalar values",
         ),
@@ -176,12 +176,12 @@ test "schema query policy permits omissions that decode to frozen defaults" {
       (
         tags_schema.encode([]),
         SchemaPairs((f, x) => tags_schema.query_pairs(f, x)),
-        "browser.unrepresentable_empty_array",
+        "http.unrepresentable_empty_array",
       ),
       (
         note_schema.encode(None),
         SchemaPairs((f, x) => note_schema.query_pairs(f, x)),
-        "browser.unrepresentable_query_param",
+        "http.unrepresentable_query_param",
       ),
     ] {
     guard input is Object(fields) else { fail("expected encoded fields") }
@@ -251,7 +251,7 @@ test "projected query round trips through the HTTP input merger" {
     assert_projection_field_error(
       project_http_request(bind, fields, policy),
       "/id",
-      "browser.invalid_path_param",
+      "http.invalid_path_param",
     )
   }
 }

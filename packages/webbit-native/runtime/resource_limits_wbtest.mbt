@@ -92,8 +92,53 @@ async test "M20 handler timeout cancels the handler, sends a non-retryable 504 a
     }
     assert_eq(problem.get("code"), Some(Json::string("http.handler_timeout")))
     assert_eq(problem.get("retryable"), Some(Json::boolean(false)))
+    // A safe method cannot have mutated anything, so keep its retry unblocked.
+    assert_eq(problem.get("write_outcome"), Some(Json::string("known")))
     assert_true(exited.val)
   })
+}
+
+///|
+async test "M20 a handler timeout on an unsafe method reports an unknown write outcome" {
+  let router = @wb.Router::new(@wb.App::new())
+  let release : @async.Queue[Unit] = @async.Queue(kind=Unbounded)
+  m20_add_route(
+    router,
+    "/deduct",
+    () => {
+      release.get()
+      @wb.HttpResponse::empty(200)
+    },
+    verb=Post,
+  )
+  m20_serve(router, HttpServerConfig::new(handler_timeout_ms=150), (server, _) => {
+    let wire = raw_tcp_exchange(
+      server.port(),
+      "POST /deduct HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+    )
+    guard wire.split_once("\r\n\r\n") is Some((headers, body)) else {
+      fail("expected a complete HTTP timeout response")
+    }
+    assert_true(headers.has_prefix("HTTP/1.1 504 "))
+    guard @json.parse(body.to_owned()) is Object(problem) else {
+      fail("expected JSON problem from handler timeout")
+    }
+    assert_eq(problem.get("code"), Some(Json::string("http.handler_timeout")))
+    assert_eq(problem.get("write_outcome"), Some(Json::string("unknown")))
+    guard @wb.Fault::from_json(Json::object(problem)) is Some(fault) else {
+      fail("the timeout problem should decode to a Fault")
+    }
+    assert_eq(fault.write_outcome, Unknown)
+  })
+}
+
+///|
+test "a legacy handler timeout without the marker still decodes as an unknown write" {
+  guard @wb.Fault::from_json({ "code": "http.handler_timeout", "status": 504 })
+    is Some(fault) else {
+    fail("a legacy timeout problem should decode")
+  }
+  assert_eq(fault.write_outcome, Unknown)
 }
 
 ///|

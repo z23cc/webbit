@@ -74,6 +74,9 @@ fn mcp_problem(
       ("code", Json::string(code)),
       ("detail", Json::string(message)),
       ("retryable", Json::boolean(false)),
+      // Every caller rejects before `resolve_auth()` and dispatch, so no handler
+      // ran and no write can have landed.
+      ("write_outcome", Json::string("known")),
       ("hint", Json::string(hint)),
     ]),
   )

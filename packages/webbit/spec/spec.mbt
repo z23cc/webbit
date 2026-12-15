@@ -720,7 +720,8 @@ pub fn Fault::from_json(raw : Json, fallback_status~ : Int32 = 500) -> Fault? {
     Some(String("unknown")) => Unknown
     _ =>
       if code == "idempotency.outcome_unknown" ||
-        code == "idempotency.settle_failed" {
+        code == "idempotency.settle_failed" ||
+        code == "http.handler_timeout" {
         Unknown
       } else {
         Known

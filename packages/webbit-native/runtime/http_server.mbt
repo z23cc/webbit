@@ -1007,6 +1007,7 @@ async fn write_problem_wire(
   hint : String,
   verb : @wb.HttpMethod?,
   should_close : Bool,
+  write_outcome~ : @wb.WriteOutcome = Known,
 ) -> Unit {
   let payload = Json::object(
     Map([
@@ -1017,6 +1018,17 @@ async fn write_problem_wire(
       ("code", Json::string(code)),
       ("message", Json::string(message)),
       ("retryable", Json::boolean(false)),
+      // Defaults to `Known`: every other caller rejects the request before
+      // dispatch, so the handler never ran.
+      (
+        "write_outcome",
+        Json::string(
+          match write_outcome {
+            Known => "known"
+            Unknown => "unknown"
+          },
+        ),
+      ),
       ("hint", Json::string(hint)),
     ]),
   )
@@ -1520,6 +1532,9 @@ async fn[Env] NativeHttpServer::serve_connection(
               duration_ms=@async.now() - started_ms,
             ),
           )
+          // The handler started and was cut off, so an unsafe method may
+          // already have committed. A safe method cannot mutate, so keep its
+          // retry unblocked.
           write_problem_wire(
             writer,
             504,
@@ -1528,6 +1543,7 @@ async fn[Env] NativeHttpServer::serve_connection(
             "Stop automatic retries. For writes, check application state and keep the original key if one was supplied.",
             Some(head.verb),
             true,
+            write_outcome=if head.verb.is_safe() { Known } else { Unknown },
           )
           break
         }

@@ -51,7 +51,9 @@ test "Fault infers the outcome for missing or invalid legacy markers" {
     (code, status, expected) in [
       ("idempotency.outcome_unknown", 409, Unknown),
       ("idempotency.settle_failed", 500, Unknown),
+      ("http.handler_timeout", 504, Unknown),
       ("revision_conflict", 409, Known),
+      ("http.request_timeout", 408, Known),
     ] {
     for marker in ([None, Some(1), Some("maybe")] : Array[Json?]) {
       let fields = Map([

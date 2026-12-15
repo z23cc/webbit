@@ -160,11 +160,11 @@ pub fn project_http_request(
         [
           {
             pointer: "",
-            code: "browser.unsafe_base_path",
+            code: "http.unsafe_base_path",
             message: "base_path must be empty or a normalized same-origin path prefix without '?', '#', '..', or trailing '/'",
           },
         ],
-        code="browser.unsafe_base_path",
+        code="http.unsafe_base_path",
         message="base_path must be a normalized same-origin path prefix",
       ),
     )
@@ -174,8 +174,8 @@ pub fn project_http_request(
     Err(msg) =>
       return Err(
         @spec.Fault::validation(
-          [{ pointer: "", code: "browser.invalid_route_path", message: msg, }],
-          code="browser.invalid_route_path",
+          [{ pointer: "", code: "http.invalid_route_path", message: msg, }],
+          code="http.invalid_route_path",
           message=msg,
         ),
       )
@@ -196,7 +196,7 @@ pub fn project_http_request(
                   @spec.Fault::validation([
                     {
                       pointer: @schema.join_pointer("", param),
-                      code: "browser.non_scalar_path_param",
+                      code: "http.non_scalar_path_param",
                       message: "path parameter '\{param}' must be a finite scalar value",
                     },
                   ]),
@@ -218,7 +218,7 @@ pub fn project_http_request(
             @spec.Fault::validation([
               {
                 pointer: @schema.join_pointer("", param),
-                code: "browser.invalid_path_param",
+                code: "http.invalid_path_param",
                 message: "path parameter '\{param}' must not be empty, '.', or '..'",
               },
             ]),
@@ -254,9 +254,9 @@ pub fn project_http_request(
     let query_parts = match emitted {
       Err(e) => {
         let code = if e.code == "query.empty_array" {
-          "browser.unrepresentable_empty_array"
+          "http.unrepresentable_empty_array"
         } else {
-          "browser.unrepresentable_query_param"
+          "http.unrepresentable_query_param"
         }
         return Err(
           @spec.Fault::validation([{ ..e, code, }], code~, message=e.message),
@@ -293,11 +293,11 @@ pub fn[I, O, E] build_op_http_request(
         [
           {
             pointer: "",
-            code: "browser.missing_http_bind",
+            code: "http.missing_http_bind",
             message: "operation '\{spec.name}' has no HttpBind",
           },
         ],
-        code="browser.missing_http_bind",
+        code="http.missing_http_bind",
         message="operation '\{spec.name}' has no HttpBind",
       ),
     )
@@ -308,11 +308,11 @@ pub fn[I, O, E] build_op_http_request(
         [
           {
             pointer: "",
-            code: "browser.unsafe_base_path",
+            code: "http.unsafe_base_path",
             message: "base_path must be empty or a normalized same-origin path prefix without '?', '#', '..', or trailing '/'",
           },
         ],
-        code="browser.unsafe_base_path",
+        code="http.unsafe_base_path",
         message="base_path must be a normalized same-origin path prefix",
       ),
     )
