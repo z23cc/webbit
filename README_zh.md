@@ -1,7 +1,7 @@
 # Webbit
 
 [![CI](https://github.com/z23cc/webbit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/z23cc/webbit/actions/workflows/ci.yml)
-[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.4.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.5.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 [English](README.md) | **简体中文**
@@ -31,7 +31,7 @@ Webbit 是一个面向 **MoonBit 的 Agent-First Web 框架**。只需定义一�
 
 ### 方式一：克隆生产级 Starter 模板（推荐）
 
-如果需要一个直接消费 Mooncakes `0.4.0`、开箱即用的完整项目（内置 NUL 安全的原子 SQLite `IdempotencyStore`、重放前 ACL 撤权、`RuntimeObserver`、`serve_graceful` 以及 `SIGKILL`/`SIGTERM` CI 验收），建议直接从 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter) 起步：
+如果需要一个直接消费 Mooncakes `0.5.0`、开箱即用的完整项目（内置 NUL 安全的原子 SQLite `IdempotencyStore`、重放前 ACL 撤权、`RuntimeObserver`、`serve_graceful` 以及 `SIGKILL`/`SIGTERM` CI 验收），建议直接从 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter) 起步：
 
 ```sh
 git clone https://github.com/z23cc/webbit-starter
@@ -42,17 +42,17 @@ moon test --target native
 ### 方式二：添加到已有 MoonBit 模块
 
 ```sh
-moon add z23cc/webbit@0.4.0
-moon add z23cc/webbit_native@0.4.0
+moon add z23cc/webbit@0.5.0
+moon add z23cc/webbit_native@0.5.0
 # 可选：实验性浏览器 JS WebMCP 桥接模块
-moon add z23cc/webbit_browser@0.1.1
+moon add z23cc/webbit_browser@0.1.2
 ```
 
 随后可按核心文档中的 [Author one operation](packages/webbit/README.mbt.md#author-one-operation) 或 [Try a keyed write](packages/webbit/README.mbt.md#try-a-keyed-write) 编写第一个操作。
 
 ### 方式三：交给 Coding Agent 编写
 
-直接让 Claude Code、Codex、Cursor 或其他 Coding Agent 阅读 [`skills/webbit/SKILL.md`](skills/webbit/SKILL.md)（[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter) 中亦已内置）。该 Skill 经过多轮隔离盲测验证，提供 `0.4.0` 的标准包结构、Schema 写法、幂等模式与完整校验流程，帮助 Agent 一次生成可编译通过的服务代码。
+直接让 Claude Code、Codex、Cursor 或其他 Coding Agent 阅读 [`skills/webbit/SKILL.md`](skills/webbit/SKILL.md)（[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter) 中亦已内置）。该 Skill 经过多轮隔离盲测验证，提供 `0.5.0` 的标准包结构、Schema 写法、幂等模式与完整校验流程，帮助 Agent 一次生成可编译通过的服务代码。
 
 ## 一个操作，两种客户端
 
@@ -63,7 +63,7 @@ moon add z23cc/webbit_browser@0.1.1
 | HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release","expected_revision":1}` |
 | MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release","expected_revision":1}` |
 
-两个客户端都可以携带读取到的版本号。若用过期的 `expected_revision` 发起新写入，会返回 `409 revision_conflict`，提示先读取最新 Issue 再重新提交；省略该字段则执行无条件重命名。内置工作台表单会自动携带当前版本号。
+两个客户端都必须携带读取到的版本号：`expected_revision` 为必填，因此无论是人还是 Agent 都无法以无条件重命名覆盖另一个写入方。若用过期的版本号发起新写入，会返回 `409 revision_conflict`，提示先读取最新 Issue 再重新提交。内置工作台表单自己携带版本号——它走在表单 action 里而不是任何控件里，因此 HTML 投影用 `render_op_form(..., skip_fields=...)` 隐藏该字段。
 
 <details>
 <summary>查看 MoonBit 操作定义及其 HTTP / MCP / WebMCP 绑定</summary>
@@ -88,7 +88,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[
-      { id: "ISS-1", title: "Updated issue title", expected_revision: Some(1), },
+      { id: "ISS-1", title: "Updated issue title", expected_revision: 1 },
     ],
     output_samples=[
       {
@@ -157,7 +157,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.4.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.5.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -169,7 +169,7 @@ echo "$demo/stock"
 
 ### 跨进程重启保留写回执
 
-如需直接基于公网 Mooncakes `0.4.0`、带 NUL 安全原子 SQLite `IdempotencyStore`、重放前资源级 ACL 撤权、`RuntimeObserver`、`serve_graceful` 与 `SIGKILL`/`SIGTERM` 验收的项目模板，请直接使用 **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**。
+如需直接基于公网 Mooncakes `0.5.0`、带 NUL 安全原子 SQLite `IdempotencyStore`、重放前资源级 ACL 撤权、`RuntimeObserver`、`serve_graceful` 与 `SIGKILL`/`SIGTERM` 验收的项目模板，请直接使用 **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**。
 
 本仓库内也内置了 [SQLite ledger 示例](examples/ledger)，将库存扣减与幂等回执放在同一数据库事务中提交。安装 SQLite 开发库并通过 `python3 scripts/verify_packages.py` 构建本地候选归档后，运行 `sh examples/ledger/check.sh` 即可验证：两个 HTTP 进程并发争抢同一笔扣减，随后新启动的 MCP STDIO 进程直接从磁盘重放原始扣减结果。
 
@@ -221,9 +221,9 @@ _build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
 
 | 模块 | 版本 | 支持目标 | 定位 |
 | --- | --- | --- | --- |
-| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.4.0` | `native`、`js`、`wasm-gc` | 零第三方依赖、零 `extern "js"` 核心（`@wb` 门面导出 schema、spec、policy、HTTP、MCP、HTML；独立 [`testkit`](packages/webbit/testkit)）。 |
-| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.4.0` | `native` | 基于 `moonbitlang/async` 的 HTTP/1.1 与 MCP STDIO 运行时，提供 [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability)、[启动检查](packages/webbit-native/README.mbt.md#startup-checks)、[超时与 `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown) 及 [stock 监听示例](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example)。 |
-| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.1` | `js`（核心逻辑三目标可移植） | 独立演进的实验性 `0.x` W3C WebMCP 与渐进增强浏览器桥接模块，与核心 API 冻结解耦。 |
+| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.5.0` | `native`、`js`、`wasm-gc` | 零第三方依赖、零 `extern "js"` 核心（`@wb` 门面导出 schema、spec、policy、HTTP、MCP、HTML；独立 [`testkit`](packages/webbit/testkit)）。 |
+| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.5.0` | `native` | 基于 `moonbitlang/async` 的 HTTP/1.1 与 MCP STDIO 运行时，提供 [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability)、[启动检查](packages/webbit-native/README.mbt.md#startup-checks)、[超时与 `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown) 及 [stock 监听示例](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example)。 |
+| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.2` | `js`（核心逻辑三目标可移植） | 独立演进的实验性 `0.x` W3C WebMCP 与渐进增强浏览器桥接模块，与核心 API 冻结解耦。 |
 
 [Issues 示例](examples/issues) 作为仓库内顶层独立模块（`z23cc/issues_example`）维护，不会随 `webbit_native` 归档发布。使用 registry 依赖构建应用时，请勿在工作区中混入本地未发布的副本。
 
@@ -231,7 +231,7 @@ _build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
 
 请保持 `z23cc/webbit` 与 `z23cc/webbit_native` 版本一致。在 `0.4.x` 系列内，补丁版本保持已文档化的操作与宿主 API 兼容（涵盖 `TestHarness`、HTTP/MCP 绑定、`RuntimeObserver`、`serve_graceful`、自定义幂等存储、公开 trait 实现以及对 `BeginReplay` 的穷尽匹配）。破坏性变更会放在新的次版本中并提供迁移指南。`z23cc/webbit_browser` 为独立实验性 `0.x` 模块。
 
-从 `0.3.x` 升级至 `0.4.0` 完全源码兼容，新增了 `TestHarness::new(..., idempotency?=...)`、`OpSpec::new(..., reconcile_ops=...)`（自动继承到 `idempotency.outcome_unknown` 与 `idempotency.settle_failed`）、`NativeHttpServer::serve_graceful(on_shutdown?=...)` 以及更具可读性的 `schema::record` 类型参数名。详见 [0.3 迁移至 0.4 指南](packages/webbit/README.mbt.md#migrating-from-03-to-04)。
+从 `0.4.x` 升级至 `0.5.0` 完全源码兼容。每个 `Fault` 现在都会把 `write_outcome` 发到线上，读不到结果的写入一律报 `Unknown` 而不再宣称"写入已被拒绝"，Agent 因此能区分"可安全重试"与"必须先对账"。本版还新增了中立的 HTTP 投影内核（`project_http_request`、`build_op_http_request`、`QueryOmissionPolicy`、`parse_fault_json(..., effect?)` 与 `http.*` 错误码）、HTML 表单逐字段插槽（`render_op_form(..., skip_fields?, render_field?)` 与 `FormFieldContext`），以及配套的 `testkit` 能力（`check_webmcp_form_contract(..., skip_fields?)`、`FaultView.write_outcome`）。详见 [0.4 迁移至 0.5 指南](packages/webbit/README.mbt.md#migrating-from-04-to-05)。
 
 [API 基线](scripts/fixtures/api/README.md) 按目标与包记录了所有打包公开声明的校验和（`0.4.sha256`，同时保留 `0.1`–`0.3` 历史基线）；`z23cc/webbit_browser` 通过独立 `.mbti` 快照校验。升级生产应用时，请务必留意[已保留幂等键的兼容规则](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)（[ledger 校验](examples/ledger/README.md#build-and-verify) 会用候选版本回放旧版回执，若历史回执无法解码将返回 `internal.output_contract` 且不修改原记录）。
 

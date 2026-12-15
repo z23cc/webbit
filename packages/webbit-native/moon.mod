@@ -1,6 +1,6 @@
 name = "z23cc/webbit_native"
 
-version = "0.4.0"
+version = "0.5.0"
 
 readme = "README.mbt.md"
 
@@ -15,6 +15,6 @@ preferred_target = "native"
 description = "Native moonbitlang/async HTTP/1.1 & STDIO MCP runtime for webbit"
 
 import {
-  "z23cc/webbit@0.4.0",
+  "z23cc/webbit@0.5.0",
   "moonbitlang/async@0.22.11",
 }

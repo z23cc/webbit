@@ -1,7 +1,7 @@
 # Webbit
 
 [![CI](https://github.com/z23cc/webbit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/z23cc/webbit/actions/workflows/ci.yml)
-[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.4.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.5.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 **English** | [简体中文](README_zh.md)
@@ -46,7 +46,7 @@ Requires MoonBit `1.0-rc2`.
 
 ### Clone the production starter (recommended)
 
-For a ready-to-run service using Mooncakes `0.4.0` with a NUL-safe atomic
+For a ready-to-run service using Mooncakes `0.5.0` with a NUL-safe atomic
 SQLite `IdempotencyStore`, pre-replay ACL revocation, `RuntimeObserver`,
 `serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification, start from
 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter):
@@ -60,10 +60,10 @@ moon test --target native
 ### Add to an existing MoonBit module
 
 ```sh
-moon add z23cc/webbit@0.4.0
-moon add z23cc/webbit_native@0.4.0
+moon add z23cc/webbit@0.5.0
+moon add z23cc/webbit_native@0.5.0
 # Optional experimental JS browser WebMCP bridge:
-moon add z23cc/webbit_browser@0.1.1
+moon add z23cc/webbit_browser@0.1.2
 ```
 
 Then follow [Author one operation](packages/webbit/README.mbt.md#author-one-operation)
@@ -75,7 +75,7 @@ core guide.
 Point Claude Code, Codex, Cursor, or another coding agent at
 [`skills/webbit/SKILL.md`](skills/webbit/SKILL.md) (also bundled in
 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)). It gives
-agents the exact `0.4.0` package layout, schema idioms, replay patterns, and
+agents the exact `0.5.0` package layout, schema idioms, replay patterns, and
 verification loop so new services compile on the first pass.
 
 ## One operation, two clients
@@ -88,10 +88,14 @@ reach the [same rename handler](examples/issues/server/service.mbt).
 | HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release","expected_revision":1}` |
 | MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release","expected_revision":1}` |
 
-Both clients can send the revision they read. A new write with a stale
-`expected_revision` returns `409 revision_conflict`. Read the current issue
-and review the change before submitting a new edit. Omitting the field
-allows an unconditional rename. The workbench supplies it automatically.
+Both clients state the revision they read. `expected_revision` is required,
+so neither a person nor an agent can submit an unconditional rename over a
+concurrent writer. A new write with a stale revision returns
+`409 revision_conflict`. Read the current issue and review the change before
+submitting a new edit. The workbench supplies the revision itself: it travels
+in the form's action, never in a control, so the
+[HTML projection](packages/webbit/README.mbt.md#render-a-form-from-an-operation)
+hides the field with `render_op_form(..., skip_fields=...)`.
 
 <details>
 <summary>See the MoonBit operation and its HTTP, MCP and WebMCP bindings</summary>
@@ -116,7 +120,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[
-      { id: "ISS-1", title: "Updated issue title", expected_revision: Some(1), },
+      { id: "ISS-1", title: "Updated issue title", expected_revision: 1 },
     ],
     output_samples=[
       {
@@ -212,7 +216,7 @@ self-contained stock example alongside the local candidate archive:
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.4.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.5.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -225,7 +229,7 @@ for the handler.
 
 ### Keep a write across restarts
 
-For a cloneable project template consuming public Mooncakes `0.4.0` with a
+For a cloneable project template consuming public Mooncakes `0.5.0` with a
 NUL-safe atomic SQLite `IdempotencyStore`, pre-replay resource ACL revocation,
 `RuntimeObserver`, `serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification,
 start from **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**.
@@ -307,9 +311,9 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
 
 | Module | Version | Targets | Role |
 | --- | --- | --- | --- |
-| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.4.0` | `native`, `js`, `wasm-gc` | Zero-dependency, zero-`extern "js"` core (`@wb` facade for schemas, specs, policies, HTTP, MCP, HTML; separate [`testkit`](packages/webbit/testkit)). |
-| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.4.0` | `native` | `moonbitlang/async` HTTP/1.1 & MCP STDIO runtime, [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability), [startup checks](packages/webbit-native/README.mbt.md#startup-checks), [timeouts & `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown), and [stock listener guide](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example). |
-| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.1` | `js` (portable core on all targets) | Experimental `0.x` W3C WebMCP and progressive-enhancement browser bridge, decoupled from the core API freeze. |
+| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.5.0` | `native`, `js`, `wasm-gc` | Zero-dependency, zero-`extern "js"` core (`@wb` facade for schemas, specs, policies, HTTP, MCP, HTML; separate [`testkit`](packages/webbit/testkit)). |
+| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.5.0` | `native` | `moonbitlang/async` HTTP/1.1 & MCP STDIO runtime, [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability), [startup checks](packages/webbit-native/README.mbt.md#startup-checks), [timeouts & `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown), and [stock listener guide](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example). |
+| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.2` | `js` (portable core on all targets) | Experimental `0.x` W3C WebMCP and progressive-enhancement browser bridge, decoupled from the core API freeze. |
 
 The [Issues app](examples/issues) lives as a standalone top-level module
 (`z23cc/issues_example`) in this repository. The native archive ships only the
@@ -327,13 +331,17 @@ can break callers under `--deny-warn`. Changes that break these uses belong in
 a new minor release with migration guidance. `z23cc/webbit_browser` is an
 independent experimental `0.x` module.
 
-Upgrading from `0.3.x` to `0.4.0` is source-compatible and adds optional
-`TestHarness::new(..., idempotency?=...)` for custom store testing,
-`OpSpec::new(..., reconcile_ops=...)` (plus automatic inheritance onto
-`idempotency.outcome_unknown` and `idempotency.settle_failed`),
-`NativeHttpServer::serve_graceful(on_shutdown?=...)`, and self-documenting
-`schema::record` type parameter names. See the
-[0.3 to 0.4 migration guide](packages/webbit/README.mbt.md#migrating-from-03-to-04).
+Upgrading from `0.4.x` to `0.5.0` is source-compatible. Every `Fault` now
+publishes its `write_outcome` on the wire, and an unreadable write result
+reports `Unknown` instead of claiming the write was refused, so an agent can
+tell a safe retry from one that must reconcile first. It also adds the neutral
+HTTP projection kernel (`project_http_request`, `build_op_http_request`,
+`QueryOmissionPolicy`, `parse_fault_json(..., effect?)` and `http.*` codes),
+per-field HTML form slots (`render_op_form(..., skip_fields?, render_field?)`
+with `FormFieldContext`), and `testkit` coverage for both
+(`check_webmcp_form_contract(..., skip_fields?)`, `FaultView.write_outcome`).
+See the
+[0.4 to 0.5 migration guide](packages/webbit/README.mbt.md#migrating-from-04-to-05).
 
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
 declarations by target and package (`0.4.sha256`, retaining `0.1.sha256`,

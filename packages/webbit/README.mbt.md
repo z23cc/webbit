@@ -9,8 +9,8 @@ handler and policy, then check the registered application with `verify`.
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Run
-`moon add z23cc/webbit@0.4.0` inside the application module (which adds
-`"z23cc/webbit@0.4.0"` to `moon.mod`) and put `import { "z23cc/webbit" @wb, }`
+`moon add z23cc/webbit@0.5.0` inside the application module (which adds
+`"z23cc/webbit@0.5.0"` to `moon.mod`) and put `import { "z23cc/webbit" @wb, }`
 in the spec's `moon.pkg`. For offline local candidates, put the extracted core
 and your application in the same `moon.work` and omit registry copies.
 
@@ -154,7 +154,7 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.4.0",
+  "z23cc/webbit@0.5.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -553,6 +553,29 @@ an explicit replacement. This works because a blank title cannot be saved.
 For optional fields or lists, preserve the original value until the user
 chooses how to change it.
 
+Two optional slots let an application own part of the form without owning its
+invariants. `skip_fields=Set(["..."])` hides an input a page carries out of
+band, such as a revision travelling in the action query: the field renders no
+control, never prefills, and reports its `Fault.field_errors` on the form
+alert. `render_field=ctx => ...` is consulted for every rendered property and
+replaces the default control when it returns `Some(html)`; `None` falls back to
+the default control and its flat-representability check. A `FormFieldContext`
+carries the field's name, pointer, schema, required and `writeOnly` flags,
+description, the rows the default control would show, its aligned field errors,
+and the ready-made `field_id`, `error_id`, `help_id` and `described_by` values,
+so custom markup keeps the same accessibility wiring. A field no flat control
+can hold renders only through this slot, which also exempts it from the
+whole-form `form.unrepresentable_field` rejection.
+
+Neither slot can open a hole. A declared `_csrf` property, a secret
+(`writeOnly`) field in a `GET` form, and a WebMCP form's
+`is_webmcp_form_bindable_schema` contract are rejected whether a field is
+skipped, custom-rendered, or both, and a `writeOnly` field's context never
+carries a value to echo. `check_webmcp_form_contract(..., skip_fields=...)`
+takes the same set so a conformance check can describe such a page, and
+requires that a skipped field, like a route path parameter, contributes no
+submitted value at all — not through a control and not through a named button.
+
 ## Progressive MCP discovery
 
 Direct discovery returns the visible tools and their schemas in one
@@ -828,6 +851,44 @@ Drain in-flight writes before migrating receipts. Keep the original
 binding and store available until affected keys expire or are reconciled.
 With permanent receipts there is no automatic expiry. Clearing records
 or retrying under a fresh key can repeat a committed write.
+
+## Migrating from 0.4 to 0.5
+
+Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.5.0` (and
+`z23cc/webbit_browser` to `0.1.2` if used). `0.4.0` specs, handlers, policies
+and replay stores stay source-compatible. One read-only `testkit` struct gained
+a field; see the last entry.
+
+- **`WriteOutcome` crosses the wire**: every `Fault` publishes a
+  `write_outcome` member (`"known"` / `"unknown"`) in its RFC 9457 Problem
+  Details and in MCP `_meta.webbit_fault`, so an agent can tell a safe retry
+  from a write it must reconcile first. `Fault::parse` recovers the marker from
+  a peer that predates it, and no longer infers `retryable` from the category
+  alone: an unresolved write is never safely retryable.
+- **An unreadable write result is unresolved**: `idempotency.settle_failed` and
+  a non-`ReadOnly` `internal.output_contract` now report `Unknown` instead of
+  claiming the write was refused. The hand-built Problem writers report it too,
+  so `http.handler_timeout` on an unsafe method no longer invites a new-key
+  retry of a write that may have committed. If your client branched on
+  `retryable` alone, branch on `write_outcome` first.
+- **Neutral HTTP projection kernel (`@wb.project_http_request`,
+  `@wb.build_op_http_request`, `@wb.QueryOmissionPolicy`,
+  `@wb.parse_fault_json(..., effect?)`)**: the target-neutral request/fault
+  projection shared by the browser bridge is part of the core and reports
+  `http.*` codes. `webbit_browser` keeps its published `browser.*` namespace.
+  Pass the operation's `effect` to `parse_fault_json` so a bodyless `408` or
+  `5xx` on a write is reported as unresolved.
+- **Per-field HTML form slots (`render_op_form(..., skip_fields?, render_field?)`
+  and `@wb.FormFieldContext`)**: hide an input the page carries out of band, or
+  own one field's markup, without weakening any form invariant. See
+  [Form values and drafts](#form-values-and-drafts).
+- **`testkit` additions**: `check_webmcp_form_contract` takes the same
+  `skip_fields`, and now rejects a named `<button>` for a skipped field or a
+  route path parameter, which a flat control check used to miss.
+  `FaultView` carries `write_outcome`, so
+  `check_three_transport_fault_parity` proves HTTP, Streamable HTTP MCP and
+  STDIO MCP hand an agent the same settlement marker. The struct stays
+  read-only, so only an exhaustive pattern written without `..` needs updating.
 
 ## Migrating from 0.3 to 0.4
 
