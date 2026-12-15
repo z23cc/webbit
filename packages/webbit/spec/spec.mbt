@@ -329,8 +329,11 @@ pub(all) enum FaultCategory {
 }
 
 ///|
-/// Process-local settlement marker describing whether a write error proves no
-/// mutation committed (`Known`) or leaves the write outcome unresolved (`Unknown`).
+/// Settlement marker describing whether a write error proves no mutation
+/// committed (`Known`) or leaves the write outcome unresolved (`Unknown`).
+/// Carried across process boundaries as the `write_outcome` member of RFC 9457
+/// Problem Details, so an agent can tell a safe retry from one that must
+/// reconcile first.
 #derive(Debug, Eq)
 pub(all) enum WriteOutcome {
   Known
