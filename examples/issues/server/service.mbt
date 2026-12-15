@@ -16,6 +16,10 @@ pub struct IssueService {
 /// writes even when they start from the same issue revision, so a key may never
 /// be derived from `(id, revision)`: that let a person's draft and an agent's
 /// rename collide on one key.
+///
+/// A counter is enough for this in-memory demo, where the store restarts with
+/// the service. Backed by a persistent `IdempotencyStore`, prefix it with
+/// per-process random entropy so a restart cannot reissue a retired key.
 pub fn IssueService::mint_form_nonce(self : IssueService) -> String {
   self.next_form_nonce += 1
   "k\{self.next_form_nonce}"

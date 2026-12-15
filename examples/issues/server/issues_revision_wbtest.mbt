@@ -109,7 +109,7 @@ async test "Issues SSR keeps a stale draft on the latest action and replays a co
   // Each form carries its own replay key, so the reloaded form submits under a
   // key of its own instead of inheriting the stale form's.
   let stale_query = [("revision", "1"), ("key", "r1"), ("status", "closed")]
-  let current_query = [("revision", "2"), ("key", "r2"), ("status", "closed")]
+  let current_query = [("revision", "2"), ("key", "k1"), ("status", "closed")]
   let draft = "Keep this draft"
 
   let other = router.handle(
@@ -124,9 +124,11 @@ async test "Issues SSR keeps a stale draft on the latest action and replays a co
   assert_eq(stale.header("content-type"), Some("text/html; charset=utf-8"))
   assert_true(html.contains("changed to revision 2 after revision 1"))
   assert_workbench_rename_input(html, draft)
+  // A settled conflict wrote nothing and moved the action to revision 2, so the
+  // error page carries a freshly minted key instead of the stale form's.
   assert_true(
     html.contains(
-      "action=\"/ui/issues/ISS-2/rename?revision=2&amp;key=r1&amp;status=closed\"",
+      "action=\"/ui/issues/ISS-2/rename?revision=2&amp;key=k1&amp;status=closed\"",
     ),
   )
   assert_eq(svc.issues, before)

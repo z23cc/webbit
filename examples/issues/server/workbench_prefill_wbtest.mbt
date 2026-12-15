@@ -127,9 +127,14 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
   )
 
   let replacement = "东区  展厅"
-  let cases = [("", 422), (before["ISS-2"].title, 409), (replacement, 303)]
+  // Every error page mints its own retry key, so no two submissions share one.
+  let cases = [
+    ("", 422, "k2"),
+    (before["ISS-2"].title, 409, "k3"),
+    (replacement, 303, ""),
+  ]
   for entry in cases {
-    let (title, status) = entry
+    let (title, status, retry_nonce) = entry
     let response = router.handle(
       svc,
       @wb.HttpRequest::form(
@@ -156,7 +161,12 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
       assert_eq(svc.mutations, mutations)
       let html = response.body_text().unwrap()
       assert_true(html.contains("role=\"alert\""))
-      assert_workbench_replacement(html, title, stored.revision, nonce="r1")
+      assert_workbench_replacement(
+        html,
+        title,
+        stored.revision,
+        nonce=retry_nonce,
+      )
     }
   }
 

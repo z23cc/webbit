@@ -145,10 +145,11 @@ async test "M21 selected workbench rename replays the same write and refreshes i
     ("selected", "ISS-2"),
   ])
   assert_eq(refreshed.status, 200)
+  // The conflicting third submit already consumed a retry key for its error page.
   m21_assert_selected_closed(
     refreshed.body_text().unwrap(),
     expected["ISS-2"],
-    nonce="k1",
+    nonce="k2",
   )
 }
 

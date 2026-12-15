@@ -454,13 +454,21 @@ pub fn register_issues_workbench(
           f : @wb.Fault,
           items : Array[@api.IssueView],
         ) -> @wb.HttpResponse {
-          // Keep the submitted key so resubmitting this draft replays its
-          // original write instead of starting a second one.
+          // A settled failure proves this key wrote nothing, and the re-rendered
+          // action may even carry a newer revision, so the next submission is a
+          // new write with a key of its own. An unresolved one keeps the
+          // submitted key, so a blind resubmit is refused by the replay store
+          // instead of starting a second write nobody can account for.
+          let retry_nonce = if f.write_outcome == Unknown {
+            nonce
+          } else {
+            svc.mint_form_nonce()
+          }
           let html = render_workbench_page(
             items,
             csrf_opt,
             has_web_asset,
-            form_nonce=nonce,
+            form_nonce=retry_nonce,
             filters~,
             rename_target_id=id,
             rename_values=values,

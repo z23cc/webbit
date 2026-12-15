@@ -83,7 +83,7 @@ async fn check_filtered_rename_failure(
   assert_eq(svc.mutations, mutations)
   let html = response.body_text().unwrap()
   assert_workbench_rename_input(html, draft)
-  assert_filtered_replacement(html, revision, nonce="r1")
+  assert_filtered_replacement(html, revision, nonce="k2")
 }
 
 ///|
