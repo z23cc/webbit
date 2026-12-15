@@ -4,6 +4,7 @@ package "z23cc/webbit/testkit"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "moonbitlang/core/set",
   "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/mcp",
@@ -24,7 +25,7 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(TestHarness[Env], 
 
 pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(TestHarness[Env], @spec.OpSpec[I, O, E], Env, I, http_headers~ : Array[(String, String)], stdio_identity~ : @core.Identity, replay_key~ : String, get_mutations~ : (Env) -> Int32) -> Result[O, ConformanceFailure]
 
-pub fn[I, O, E] check_webmcp_form_contract(String, @spec.OpSpec[I, O, E], action~ : String, require_csrf? : Bool) -> Array[String]
+pub fn[I, O, E] check_webmcp_form_contract(String, @spec.OpSpec[I, O, E], action~ : String, require_csrf? : Bool, skip_fields? : @set.Set[String]) -> Array[String]
 
 pub async fn drain_body(@http.HttpResponse) -> (String, Int32)
 
@@ -65,6 +66,7 @@ pub struct FaultView {
   pointer : String?
   field_errors : Array[@schema.FieldError]
   suggested_ops : Array[String]
+  write_outcome : @spec.WriteOutcome
 }
 pub fn FaultView::from_fault(@spec.Fault) -> Self
 pub fn FaultView::from_json(@json.Json) -> Self?

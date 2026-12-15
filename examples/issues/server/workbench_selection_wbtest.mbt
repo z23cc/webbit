@@ -38,6 +38,7 @@ async fn m21_submit_closed_rename(
 fn m21_assert_selected_closed(
   html : String,
   issue : @api.IssueView,
+  nonce~ : String,
 ) -> Unit raise {
   assert_eq(html.split("toolname=\"issues_rename\"").count(), 2)
   assert_true(html.contains("data-selected=\"ISS-2\""))
@@ -45,7 +46,7 @@ fn m21_assert_selected_closed(
   assert_workbench_rename_input(html, issue.title)
   assert_true(
     html.contains(
-      "action=\"/ui/issues/ISS-2/rename?revision=\{issue.revision}&amp;status=closed\"",
+      "action=\"/ui/issues/ISS-2/rename?revision=\{issue.revision}&amp;key=\{nonce}&amp;status=closed\"",
     ),
   )
 }
@@ -84,7 +85,12 @@ async test "M21 workbench accepts exactly one selected issue in the current resu
     ("selected", "ISS-2"),
   ])
   assert_eq(selected.status, 200)
-  m21_assert_selected_closed(selected.body_text().unwrap(), svc.issues["ISS-2"])
+  // Each rendered form mints its own replay nonce; this is the service's first.
+  m21_assert_selected_closed(
+    selected.body_text().unwrap(),
+    svc.issues["ISS-2"],
+    nonce="k1",
+  )
 
   for
     selection in [
@@ -112,7 +118,11 @@ async test "M21 selected workbench rename replays the same write and refreshes i
   let before = svc.issues.copy()
   let mutations = svc.mutations
   let revision = before["ISS-2"].revision
-  let query = [("revision", revision.to_string()), ("status", "closed")]
+  let query = [
+    ("revision", revision.to_string()),
+    ("key", "r1"),
+    ("status", "closed"),
+  ]
   let title = "Closed ticket updated"
   for _ in 0..<2 {
     let response = m21_submit_closed_rename(router, svc, query, title)
@@ -135,11 +145,15 @@ async test "M21 selected workbench rename replays the same write and refreshes i
     ("selected", "ISS-2"),
   ])
   assert_eq(refreshed.status, 200)
-  m21_assert_selected_closed(refreshed.body_text().unwrap(), expected["ISS-2"])
+  m21_assert_selected_closed(
+    refreshed.body_text().unwrap(),
+    expected["ISS-2"],
+    nonce="k1",
+  )
 }
 
 ///|
-async test "M21 workbench rename requires a revision and a target in the submitted filter" {
+async test "M21 workbench rename requires a revision, a replay key and a target in the submitted filter" {
   let (router, _) = build_issues_stack(mount_workbench=true)
   assert_eq(router.verify(strict=true), [])
   let svc = IssueService::new()
@@ -148,8 +162,16 @@ async test "M21 workbench rename requires a revision and a target in the submitt
   let revision = before["ISS-2"].revision.to_string()
   for
     query in [
-      [("status", "closed")],
-      [("revision", revision), ("status", "open")],
+      [("status", "closed"), ("key", "r1")],
+      [("revision", revision), ("key", "r1"), ("status", "open")],
+      [("revision", revision), ("status", "closed")],
+      [("revision", revision), ("key", "bad key"), ("status", "closed")],
+      [
+        ("revision", revision),
+        ("key", "r1"),
+        ("key", "r2"),
+        ("status", "closed"),
+      ],
     ] {
     let response = m21_submit_closed_rename(
       router, svc, query, "Rejected rename",

@@ -156,6 +156,21 @@ fn schema_enum_strings(m : Map[String, Json]) -> Array[String]? {
 }
 
 ///|
+fn unrepresentable_field_fault(prop_name : String) -> @spec.Fault {
+  @spec.Fault::validation(
+    [
+      {
+        pointer: @schema.join_pointer("", prop_name),
+        code: "form.unrepresentable_field",
+        message: "field '\{prop_name}' cannot be represented losslessly as a flat HTML form control",
+      },
+    ],
+    code="form.unrepresentable_field",
+    message="field '\{prop_name}' is not HTML-form-representable",
+  )
+}
+
+///|
 fn is_safe_form_action(action : String) -> Bool {
   is_safe_url(action) && !action.has_prefix("#")
 }
@@ -190,6 +205,51 @@ fn form_input_type(
 }
 
 ///|
+/// Read-only description of one rendered input property, handed to the
+/// `render_op_form(..., render_field=...)` slot so an application can own a
+/// field's markup while webbit keeps owning the form's invariants.
+///
+/// `values` carries the rows the default control would show (business prefill,
+/// or the raw draft rows when `draft=true`), always empty for a `write_only`
+/// field so a custom control cannot echo a secret. For a field that is not flat
+/// HTML-form representable, webbit cannot prove a lossless round-trip, so
+/// `values` carries the caller's own rows for `name` unchanged.
+///
+/// `described_by` is the ready-to-use `aria-describedby` attribute value
+/// (`""` when the field has neither a description nor an error).
+pub struct FormFieldContext {
+  name : String
+  pointer : String
+  required : Bool
+  write_only : Bool
+  description : String?
+  schema_json : Json
+  values : Array[String]
+  errors : Array[String]
+  field_id : String
+  error_id : String
+  help_id : String
+  described_by : String
+  is_webmcp : Bool
+}
+
+///|
+/// The single row a scalar control would show (`""` when absent or secret).
+pub fn FormFieldContext::value(self : FormFieldContext) -> String {
+  if self.values.is_empty() {
+    ""
+  } else {
+    self.values[0]
+  }
+}
+
+///|
+/// Whether `Fault.field_errors` or `Fault.pointer` named this field.
+pub fn FormFieldContext::has_errors(self : FormFieldContext) -> Bool {
+  !self.errors.is_empty()
+}
+
+///|
 /// Render an accessible, XSS-safe, progressively-enhanced HTML `<form>` directly
 /// from an `OpSpec[I, O, E]`.
 ///
@@ -214,6 +274,23 @@ fn form_input_type(
 ///   redisplay a failed submission's raw rows (`form_pairs_to_values`) unchanged.
 /// - Pad arrays to their declared minimum. A minimum above 32 requires enough
 ///   existing visible rows or an application-specific form.
+///
+/// Application slots (both default to today's rendering):
+/// - `skip_fields` hides input properties the form carries out of band (a
+///   revision in the action query, a tenant from the session). A hidden field
+///   never renders a control, never prefills, and reports its `Fault`
+///   `field_errors` on the form alert instead of inline.
+/// - `render_field` is consulted for every rendered property. `Some(html)`
+///   replaces the default control inside the standard `webbit-field` wrapper;
+///   `None` falls back to the default control and its flat-representability
+///   check. A field that is not flat representable renders ONLY through this
+///   slot, which exempts it from the whole-form `form.unrepresentable_field`
+///   rejection while still receiving its aligned `Fault.field_errors`.
+///
+/// Neither slot can bypass a fail-closed invariant: a declared `_csrf`
+/// property, a secret (`writeOnly`) field in a `GET` form, and a WebMCP form's
+/// `@schema.is_webmcp_form_bindable_schema` contract are rejected whether a
+/// field is skipped, custom-rendered, or both.
 pub fn[I, O, E] render_op_form(
   spec : @spec.OpSpec[I, O, E],
   action~ : String,
@@ -224,6 +301,8 @@ pub fn[I, O, E] render_op_form(
   csrf_token? : String,
   submit_label~ : String = "Submit",
   id_prefix~ : String = "",
+  skip_fields~ : Set[String] = Set([]),
+  render_field? : (FormFieldContext) -> Html?,
 ) -> Result[Html, @spec.Fault] {
   if verb != Get && verb != Post {
     return Err(
@@ -359,6 +438,8 @@ pub fn[I, O, E] render_op_form(
   let is_webmcp = spec.webmcp is Some(_)
   // Validate representability and GET-secret rules of every rendered property fail-closed.
   let rendered_props : Set[String] = Set([])
+  // Properties a `render_field` slot must own because no flat control can hold them.
+  let custom_only : Set[String] = Set([])
   for prop_name, prop_json in props {
     if path_params.contains(prop_name) {
       continue
@@ -386,30 +467,36 @@ pub fn[I, O, E] render_op_form(
         ),
       )
     }
-    let representable = if is_webmcp {
-      @schema.is_webmcp_form_bindable_schema(prop_json)
-    } else {
-      is_plain_form_representable_schema(prop_json)
+    // A WebMCP agent fills flat pairs, so its bindability contract holds even
+    // for a skipped or custom-rendered field.
+    if is_webmcp && !@schema.is_webmcp_form_bindable_schema(prop_json) {
+      return Err(unrepresentable_field_fault(prop_name))
     }
-    if !representable {
-      return Err(
-        @spec.Fault::validation(
-          [
-            {
-              pointer: @schema.join_pointer("", prop_name),
-              code: "form.unrepresentable_field",
-              message: "field '\{prop_name}' cannot be represented losslessly as a flat HTML form control",
-            },
-          ],
-          code="form.unrepresentable_field",
-          message="field '\{prop_name}' is not HTML-form-representable",
-        ),
-      )
+    if skip_fields.contains(prop_name) {
+      continue
+    }
+    if !is_webmcp && !is_plain_form_representable_schema(prop_json) {
+      if render_field is None {
+        return Err(unrepresentable_field_fault(prop_name))
+      }
+      custom_only.insert(prop_name)
     }
     rendered_props.insert(prop_name)
   }
+  // A hidden field never prefills, and a custom-rendered field has no flat
+  // control whose round-trip webbit could verify.
+  let prefill_skip : Set[String] = Set([])
+  for name in path_params {
+    prefill_skip.insert(name)
+  }
+  for name in skip_fields {
+    prefill_skip.insert(name)
+  }
+  for name in custom_only {
+    prefill_skip.insert(name)
+  }
   let prefill = match
-    @schema.form_prefill_rows(spec.input, values, draft~, skip=path_params) {
+    @schema.form_prefill_rows(spec.input, values, draft~, skip=prefill_skip) {
     Ok(rows) => rows
     Err(fe) =>
       return Err(
@@ -497,7 +584,7 @@ pub fn[I, O, E] render_op_form(
     encode_html_id_token(id_prefix) + "-"
   }
   for prop_name, prop_json in props {
-    if path_params.contains(prop_name) {
+    if path_params.contains(prop_name) || skip_fields.contains(prop_name) {
       continue
     }
     let is_req = required.contains(prop_name)
@@ -532,8 +619,47 @@ pub fn[I, O, E] render_op_form(
     if has_err {
       described_ids.push(err_id)
     }
-    let rows = prefill.get(prop_name).unwrap_or([])
+    let rows = if custom_only.contains(prop_name) {
+      if write_only {
+        []
+      } else {
+        values.get(prop_name).unwrap_or([]).copy()
+      }
+    } else {
+      prefill.get(prop_name).unwrap_or([])
+    }
     let single_val = if write_only || rows.is_empty() { "" } else { rows[0] }
+
+    if render_field is Some(render) {
+      let ctx : FormFieldContext = {
+        name: prop_name,
+        pointer: @schema.join_pointer("", prop_name),
+        required: is_req,
+        write_only,
+        description: desc,
+        schema_json: prop_json,
+        values: if write_only {
+          []
+        } else {
+          rows
+        },
+        errors: f_errs,
+        field_id,
+        error_id: err_id,
+        help_id,
+        described_by: described_ids.join(" "),
+        is_webmcp,
+      }
+      if render(ctx) is Some(custom) {
+        form_children.push(
+          el("div", attrs=[("class", "webbit-field")], children=[custom]),
+        )
+        continue
+      }
+    }
+    if custom_only.contains(prop_name) {
+      return Err(unrepresentable_field_fault(prop_name))
+    }
 
     let ty = schema_json_string(eff_meta, "type").unwrap_or("string")
     let field_nodes : Array[Html] = []

@@ -15,15 +15,40 @@ pub fn page_url(query : String, selected? : String) -> String {
 }
 
 ///|
-pub fn rename_key(id : String, revision : Int32) -> String {
-  "issues-rename-\{id}-r\{revision}"
+/// The replay key of one rendered form, never of `(id, revision)`: two
+/// submissions standing at the same revision are two independent writes, and
+/// sharing one key makes the second collide with the first instead of being
+/// judged on its own expected revision.
+pub fn rename_key(nonce : String) -> String {
+  "issues-rename-\{nonce}"
 }
 
 ///|
-/// The `revision` query names the replay key and the expected revision.
-pub fn rename_action(id : String, revision : Int32, query : String) -> String {
+/// A rename form carries its expected revision and its own replay nonce in the
+/// action query, so neither a person nor an agent can edit or drop them.
+pub fn rename_action(
+  id : String,
+  revision : Int32,
+  query : String,
+  nonce~ : String,
+) -> String {
   let suffix = if query == "" { "" } else { "&" + query }
-  "/ui/issues/\{id}/rename?revision=\{revision}\{suffix}"
+  "/ui/issues/\{id}/rename?revision=\{revision}&key=\{nonce}\{suffix}"
+}
+
+///|
+/// Accept only the nonce alphabet this workbench mints, so a hostile query
+/// cannot smuggle separators or whitespace into a replay key.
+pub fn is_form_nonce(raw : String) -> Bool {
+  if raw == "" || raw.length() > 64 {
+    return false
+  }
+  for ch in raw {
+    if !(ch is ('0'..<='9' | 'a'..<='z' | 'A'..<='Z' | '-')) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -91,14 +116,18 @@ pub fn render_results(
   query : String,
   selected : String?,
   csrf_opt : String?,
+  form_nonce~ : String,
   rename_values~ : Map[String, Array[String]] = Map([]),
   rename_fault? : @wb.Fault,
 ) -> @wb.Html {
   let sections = [render_list(items, query, selected)]
   if selected is Some(focus_id) && lookup(items, focus_id) is Some(item) {
     let focus_title = item.title
-    let action = rename_action(focus_id, item.revision, query)
-    let spec = @api.rename_issue_form_spec()
+    let action = rename_action(focus_id, item.revision, query, nonce=form_nonce)
+    let spec = @api.rename_issue_spec()
+    // The revision rides in the action query, so the form shows no control for
+    // it and an agent cannot bind one.
+    let hidden : Set[String] = Set(["expected_revision"])
     let render_rename = fn(values, draft, replacing) {
       @wb.render_op_form(
         spec,
@@ -113,6 +142,7 @@ pub fn render_results(
           "Rename \{focus_id}"
         },
         id_prefix="rename",
+        skip_fields=hidden,
       )
     }
     // The stored title determines whether replacement is needed, even on a failed draft.

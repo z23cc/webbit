@@ -420,11 +420,16 @@ fn check_tag_safety(tag : ParsedTag, errs : Array[String]) -> Unit {
 /// `javascript:` URIs, bind field assertions to real enabled form controls,
 /// and never cross-match sibling forms or page prose.
 /// Returns `[]` when all contract checks pass.
+///
+/// `skip_fields` mirrors `render_op_form(..., skip_fields=...)`: a field the
+/// page carries out of band is checked like a route path parameter, so it must
+/// NOT appear as a form control.
 pub fn[I, O, E] check_webmcp_form_contract(
   html : String,
   spec : @spec.OpSpec[I, O, E],
   action~ : String,
   require_csrf~ : Bool = false,
+  skip_fields~ : Set[String] = Set([]),
 ) -> Array[String] {
   let errs : Array[String] = []
   let matched : Array[ParsedForm] = []
@@ -508,12 +513,17 @@ pub fn[I, O, E] check_webmcp_form_contract(
     if spec.input.json_schema() is Object(root_m) &&
       root_m.get("properties") is Some(Object(props)) {
       for prop_name, prop_json in props {
-        if path_params.contains(prop_name) {
+        if path_params.contains(prop_name) || skip_fields.contains(prop_name) {
+          let role = if path_params.contains(prop_name) {
+            "path parameter"
+          } else {
+            "hidden field"
+          }
           for inner in form.inner_tags {
             if is_form_control_tag(inner) &&
               inner.attrs.get("name") == Some(prop_name) {
               errs.push(
-                "path parameter '\{prop_name}' must not be rendered as a form control",
+                "\{role} '\{prop_name}' must not be rendered as a form control",
               )
               break
             }

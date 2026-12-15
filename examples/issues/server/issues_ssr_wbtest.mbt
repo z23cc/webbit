@@ -145,10 +145,10 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
     name="bad_auto",
     summary="Bad auto",
     effect=Mutating,
-    input=@api.rename_issue_form_spec().input,
+    input=@api.rename_issue_input_schema(),
     output=@api.issue_view_schema(),
     webmcp=@wb.WebMcpBind::default(auto_submit=true),
-    input_samples=[{ id: "ISS-1", title: "abc", expected_revision: None, }],
+    input_samples=[{ id: "ISS-1", title: "abc", expected_revision: 1, }],
     output_samples=[
       { id: "ISS-1", title: "abc", status: Open, tags: [], revision: 1, },
     ],
@@ -366,7 +366,9 @@ test "M7 verify: App::verify catches all WebMCP static rules including nullable 
 
 ///|
 test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged forms and accepts valid variations" {
-  let rename_spec = @api.rename_issue_form_spec()
+  let rename_spec = @api.rename_issue_spec()
+  // The page carries the revision in its action, exactly like the workbench.
+  let hidden : Set[String] = Set(["expected_revision"])
 
   // FAKE1: non-control <div name="title">, disabled _csrf, toolautosubmit inside data-note
   let fake1 = "<form action=\"/ui/issues/ISS-1/rename\" data-webbit-op=\"issues_rename\" toolname=\"issues_rename\" tooldescription=\"Rename issue\" data-note=\"toolautosubmit\"><input type=\"hidden\" name=\"_csrf\" value=\"\" disabled><div name=\"title\" toolparamdescription=\"New unique issue title\"></div></form>"
@@ -375,6 +377,7 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
     rename_spec,
     action="/ui/issues/ISS-1/rename",
     require_csrf=true,
+    skip_fields=hidden,
   )
   assert_true(errs1.length() >= 2)
 
@@ -385,6 +388,7 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
     rename_spec,
     action="/ui/issues/ISS-1/rename",
     require_csrf=true,
+    skip_fields=hidden,
   )
   assert_true(errs2.any(e => e.contains("forbidden URI scheme")))
 
@@ -395,6 +399,7 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
     rename_spec,
     action="/ui/issues/ISS-1/rename",
     require_csrf=true,
+    skip_fields=hidden,
   )
   assert_true(errs3.any(e => e.contains("path parameter 'id'")))
 
@@ -406,6 +411,7 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
       rename_spec,
       action="/ui/issues/ISS-1/rename",
       require_csrf=true,
+      skip_fields=hidden,
     ),
     [],
   )
@@ -414,7 +420,16 @@ test "M7 testkit: HTML parser-based check_webmcp_form_contract rejects forged fo
 ///|
 async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409, per-session CSRF, auth-before-422, and JSON Op isolation" {
   let app = build_issues_app()
-  let rename_spec = @api.rename_issue_form_spec()
+  let rename_spec = @api.rename_issue_spec()
+  // The page owns the expected revision: it is never a control a person or an
+  // agent can edit, and the POST handler supplies the stored one.
+  let hidden : Set[String] = Set(["expected_revision"])
+  let revision_of = fn(svc : IssueService, id : String) -> String {
+    match svc.issues.get(id) {
+      Some(issue) => issue.revision.to_string()
+      None => "1"
+    }
+  }
   let list_spec = webmcp_list_spec()
 
   let harness = @tk.TestHarness::new(
@@ -463,6 +478,7 @@ async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409,
           values=Map([("title", [current_title])]),
           csrf_token=csrf,
           submit_label="Save title",
+          skip_fields=hidden,
         ) {
         Ok(h) => h
         Err(f) => @wb.text(f.message)
@@ -504,6 +520,7 @@ async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409,
             fault=f,
             csrf_token=csrf,
             submit_label="Save title",
+            skip_fields=hidden,
           ) {
           Ok(h) => @wb.render_document(title="Edit \{id}", h).render()
           Err(rf) => rf.message
@@ -517,7 +534,10 @@ async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409,
         @wb.decode_form_input(
           pairs,
           @api.rename_issue_spec().input.json_schema(),
-          path_params~,
+          path_params=Map([
+            ("id", id),
+            ("expected_revision", revision_of(svc, id)),
+          ]),
         ) {
         Ok(j) => j
         Err(f) => return render_err_page(f)
@@ -612,6 +632,7 @@ async test "M7 E2E: App::call, RawRoute.handler compat, zero-JS SSR PRG/422/409,
       rename_spec,
       action="/ui/issues/ISS-1/rename",
       require_csrf=true,
+      skip_fields=hidden,
     ),
     [],
   )

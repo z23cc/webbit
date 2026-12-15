@@ -1,8 +1,12 @@
 ///|
-fn assert_filtered_replacement(html : String, revision : String) -> Unit raise {
+fn assert_filtered_replacement(
+  html : String,
+  revision : String,
+  nonce~ : String,
+) -> Unit raise {
   assert_true(
     html.contains(
-      "action=\"/ui/issues/ISS-51/rename?revision=\{revision}&amp;tags=last\"",
+      "action=\"/ui/issues/ISS-51/rename?revision=\{revision}&amp;key=\{nonce}&amp;tags=last\"",
     ),
   )
   assert_eq(
@@ -62,7 +66,7 @@ async fn check_filtered_rename_failure(
   let initial_html = initial.body_text().unwrap()
   assert_eq(initial_html.split("data-issue-id=").count(), 2)
   assert_true(initial_html.contains("data-issue-id=\"ISS-51\""))
-  assert_filtered_replacement(initial_html, revision)
+  assert_filtered_replacement(initial_html, revision, nonce="k1")
 
   let response = router.handle(
     svc,
@@ -70,7 +74,7 @@ async fn check_filtered_rename_failure(
       Post,
       "/ui/issues/ISS-51/rename",
       [("_csrf", DEMO_EDITOR_CSRF), ("title", draft)],
-      query=[("revision", revision), ("tags", "last")],
+      query=[("revision", revision), ("key", "r1"), ("tags", "last")],
       headers=[..headers, ("origin", "https://app.example.com")],
     ),
   )
@@ -79,7 +83,7 @@ async fn check_filtered_rename_failure(
   assert_eq(svc.mutations, mutations)
   let html = response.body_text().unwrap()
   assert_workbench_rename_input(html, draft)
-  assert_filtered_replacement(html, revision)
+  assert_filtered_replacement(html, revision, nonce="r1")
 }
 
 ///|

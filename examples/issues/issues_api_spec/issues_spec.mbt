@@ -148,16 +148,14 @@ pub fn create_issue_input_schema() -> @wb.Schema[CreateIssueInput] {
 pub(all) struct RenameIssueInput {
   id : String
   title : String
-  expected_revision : Int32?
+  expected_revision : Int32
 }
 
 ///|
+/// `expected_revision` is required: an unconditional rename would let one
+/// writer (agent or person) silently overwrite another writer's title, so
+/// every caller states the revision it read.
 pub fn rename_issue_input_schema() -> @wb.Schema[RenameIssueInput] {
-  rename_input_schema(conditional=true)
-}
-
-///|
-fn rename_input_schema(conditional~ : Bool) -> @wb.Schema[RenameIssueInput] {
   @wb.object(desc="Rename an existing issue", b => {
     let id = b.req(
       "id",
@@ -171,25 +169,16 @@ fn rename_input_schema(conditional~ : Bool) -> @wb.Schema[RenameIssueInput] {
       s => s.title,
       desc="New unique issue title",
     )
-    let expected = if conditional {
-      Some(
-        b.opt(
-          "expected_revision",
-          @wb.int(min=1),
-          s => s.expected_revision,
-          desc="Reject with 409 unless the issue is still at this revision",
-        ),
-      )
-    } else {
-      None
-    }
+    let expected_revision = b.req(
+      "expected_revision",
+      @wb.int(min=1),
+      s => s.expected_revision,
+      desc="Reject with 409 unless the issue is still at this revision",
+    )
     r => {
       id: r.get(id),
       title: r.get(title),
-      expected_revision: match expected {
-        Some(field) => r.get(field)
-        None => None
-      },
+      expected_revision: r.get(expected_revision),
     }
   })
 }
@@ -384,48 +373,28 @@ pub fn create_issue_spec() -> @wb.OpSpec[
 }
 
 ///|
+/// A form never shows `expected_revision`: its revision travels in the action
+/// query (SSR) or the bridge's path params (WebMCP), so neither people nor
+/// agents can edit or drop it. The HTML projection hides the field with
+/// `render_op_form(..., skip_fields=...)`.
 pub fn rename_issue_spec() -> @wb.OpSpec[
   RenameIssueInput,
   IssueView,
   IssueError,
 ] {
-  rename_op(rename_issue_input_schema(), sample_revision=Some(1))
-}
-
-///|
-/// Render-only projection of `issues_rename` without `expected_revision`.
-/// A form's revision travels in its action (SSR) or path params (WebMCP),
-/// so neither people nor agents can edit or drop it.
-pub fn rename_issue_form_spec() -> @wb.OpSpec[
-  RenameIssueInput,
-  IssueView,
-  IssueError,
-] {
-  rename_op(rename_input_schema(conditional=false), sample_revision=None)
-}
-
-///|
-fn rename_op(
-  input : @wb.Schema[RenameIssueInput],
-  sample_revision~ : Int32?,
-) -> @wb.OpSpec[RenameIssueInput, IssueView, IssueError] {
   @wb.OpSpec::new(
     name="issues_rename",
     toolset="issues",
     summary="Rename an existing issue",
     effect=Mutating,
     idempotent=false,
-    input~,
+    input=rename_issue_input_schema(),
     output=issue_view_schema(),
     http=@wb.HttpBind::new(Patch, "/issues/{id}"),
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[
-      {
-        id: "ISS-1",
-        title: "Updated issue title",
-        expected_revision: sample_revision,
-      },
+      { id: "ISS-1", title: "Updated issue title", expected_revision: 1, },
     ],
     output_samples=[
       {

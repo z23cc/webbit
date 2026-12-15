@@ -34,9 +34,11 @@ pub struct IssueService {
   exports : Map[String, @issues_api_spec.ExportJobView]
   mut next_issue_id : Int32
   mut next_export_id : Int32
+  mut next_form_nonce : Int32
   mut mutations : Int32
   mut slow_ms : Int32
 }
+pub fn IssueService::mint_form_nonce(Self) -> String
 pub fn IssueService::new() -> Self
 pub fn IssueService::set_slow_ms(Self, Int32) -> Unit
 

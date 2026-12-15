@@ -125,6 +125,7 @@ fn render_workbench_page(
   items : Array[@api.IssueView],
   csrf_opt : String?,
   has_web_asset : Bool,
+  form_nonce~ : String,
   filters~ : Array[(String, String)] = [],
   filter_fault? : @wb.Fault,
   create_values~ : Map[String, Array[String]] = Map([]),
@@ -197,6 +198,7 @@ fn render_workbench_page(
         query,
         rename_target_id,
         csrf_opt,
+        form_nonce~,
         rename_values~,
         rename_fault?,
       ),
@@ -268,6 +270,16 @@ fn rename_revision(query : Array[(String, String)]) -> Int32? {
 }
 
 ///|
+fn rename_nonce(query : Array[(String, String)]) -> String? {
+  guard query.filter(p => p.0 == "key") is [(_, raw)] else { return None }
+  if @ui.is_form_nonce(raw) {
+    Some(raw)
+  } else {
+    None
+  }
+}
+
+///|
 /// Register the Phase 2 SSR + WebMCP Issues Workbench routes (`GET /`,
 /// `POST /ui/demo-login`, `POST /ui/issues/create`, `POST /ui/issues/{id}/rename`,
 /// and optional `GET /assets/web.js`) onto `router` without polluting `/mcp` or
@@ -313,6 +325,7 @@ pub fn register_issues_workbench(
                 items,
                 csrf_opt,
                 has_web_asset,
+                form_nonce=svc.mint_form_nonce(),
                 filters~,
                 filter_fault?=fault,
                 rename_target_id?=selected,
@@ -369,6 +382,7 @@ pub fn register_issues_workbench(
             visible,
             csrf_opt,
             has_web_asset,
+            form_nonce=svc.mint_form_nonce(),
             create_values=values,
             create_fault=f,
           ).render()
@@ -407,15 +421,18 @@ pub fn register_issues_workbench(
       handle=async fn(svc, principal, req, path_params, pairs) {
         let id = path_params.get("id").unwrap_or("")
         let csrf_opt = workbench_csrf_for(req)
-        let filters = req.query.filter(p => p.0 != "revision")
+        let filters = req.query.filter(p => p.0 != "revision" && p.0 != "key")
         let visible = match
           load_authorized_issues(app, svc, principal, deps, filters) {
           Ok(items) => items
           Err(f) => return @wb.HttpResponse::problem(f)
         }
-        // An original form may be retried after its first write advanced the revision.
-        // The original key and input digest decide replay or conflict.
-        guard rename_revision(req.query) is Some(revision) &&
+        // An original form may be retried after its first write advanced the
+        // revision. Each rendered form carries its own key, so reloading one
+        // form never becomes a second write and two forms standing at the same
+        // revision never collide on one key.
+        guard rename_nonce(req.query) is Some(nonce) &&
+          rename_revision(req.query) is Some(revision) &&
           @ui.lookup(visible, id) is Some(target) &&
           revision <= target.revision else {
           let f = @ui.selection_fault()
@@ -423,6 +440,7 @@ pub fn register_issues_workbench(
             visible,
             csrf_opt,
             has_web_asset,
+            form_nonce=svc.mint_form_nonce(),
             filters~,
             filter_fault=f,
           ).render()
@@ -436,10 +454,13 @@ pub fn register_issues_workbench(
           f : @wb.Fault,
           items : Array[@api.IssueView],
         ) -> @wb.HttpResponse {
+          // Keep the submitted key so resubmitting this draft replays its
+          // original write instead of starting a second one.
           let html = render_workbench_page(
             items,
             csrf_opt,
             has_web_asset,
+            form_nonce=nonce,
             filters~,
             rename_target_id=id,
             rename_values=values,
@@ -473,7 +494,7 @@ pub fn register_issues_workbench(
             decoded,
             principal?,
             deps~,
-            req=@wb.RequestMeta::new(replay_key=@ui.rename_key(id, revision)),
+            req=@wb.RequestMeta::new(replay_key=@ui.rename_key(nonce)),
           ) {
           Ok(_) =>
             @wb.HttpResponse::redirect_see_other(

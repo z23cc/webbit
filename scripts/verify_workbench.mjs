@@ -51,6 +51,12 @@ class Form extends Element {
     this.submitListeners.delete(listener);
   }
 
+  insertAdjacentHTML(position, markup) {
+    assert.equal(position, 'beforebegin');
+    // Append without re-parsing, so the editor node and its draft survive.
+    results.html += markup;
+  }
+
   agentSubmit(fields) {
     assert.equal(this.submitListeners.size, 1, 'expected one active submit listener');
     this.__webbitFields = Object.entries(fields);
@@ -138,6 +144,24 @@ const requests = [];
 let resolveOpenQuery;
 let resolveOriginalRename;
 const json = (value, status = 200) => ({ status, text: async () => JSON.stringify(value) });
+// Every write states the revision it read, so a stale one is a conflict.
+const conflict = (id, expected, actual) => json({
+  status: 409,
+  code: 'revision_conflict',
+  detail: `issue '${id}' changed to revision ${actual} after revision ${expected}`,
+  pointer: '/expected_revision',
+}, 409);
+const keyPattern = /^issues-rename-[0-9a-zA-Z-]+$/;
+const renameKeys = () => requests
+  .filter(({ method, url }) => method === 'PATCH' && url.pathname.startsWith('/issues/'))
+  .map(({ headers }) => headers.get('idempotency-key'));
+// A form's revision and replay key ride in its action, never in its controls.
+function renameAction(form) {
+  const url = new URL(form.getAttribute('action'), origin);
+  const key = url.searchParams.get('key');
+  url.searchParams.delete('key');
+  return { key, href: `${url.pathname}${url.search}` };
+}
 globalThis.fetch = (target, { method, headers, body }) => {
   const url = new URL(target, origin);
   requests.push({ url, method, headers: new Headers(headers), body });
@@ -149,23 +173,20 @@ globalThis.fetch = (target, { method, headers, body }) => {
     }
   }
   if (url.origin === origin && method === 'PATCH' && url.pathname === '/issues/ISS-2') {
-    const title = JSON.parse(body).title;
-    if (title === renamed.title) return Promise.resolve(json(renamed));
-    if (title === renamedAgain.title) return Promise.resolve(json(renamedAgain));
+    const { title, expected_revision: expected } = JSON.parse(body);
+    if (title === renamed.title) {
+      return Promise.resolve(expected === 1 ? json(renamed) : conflict('ISS-2', expected, 2));
+    }
+    if (title === renamedAgain.title) {
+      return Promise.resolve(expected === 2 ? json(renamedAgain) : conflict('ISS-2', expected, 3));
+    }
   }
   if (url.origin === origin && method === 'PATCH' && url.pathname === '/issues/ISS-1') {
-    const { title } = JSON.parse(body);
-    if (title === updatedOriginal.title) {
+    const { title, expected_revision: expected } = JSON.parse(body);
+    if (title === updatedOriginal.title && expected === 1) {
       return new Promise((resolve) => { resolveOriginalRename = resolve; });
     }
-    if (title === 'Stale browser draft') {
-      return Promise.resolve(json({
-        status: 409,
-        code: 'revision_conflict',
-        detail: "issue 'ISS-1' changed to revision 2 after revision 1",
-        pointer: '/expected_revision',
-      }, 409));
-    }
+    if (expected !== 2) return Promise.resolve(conflict('ISS-1', expected, 2));
     return Promise.resolve(json({ ...updatedOriginal, title, revision: 3 }));
   }
   throw new Error(`Unexpected offline request: ${method} ${url.href}`);
@@ -187,6 +208,7 @@ async function select(id) {
   const form = renameForm();
   assert.ok(form, `expected rename form for ${id}`);
   assert.equal(new URL(form.getAttribute('action'), origin).pathname, `/ui/issues/${id}/rename`);
+  assert.ok(renameAction(form).key, `expected a replay key in the action for ${id}`);
   assert.equal(form.submitListeners.size, 1);
   return form;
 }
@@ -219,12 +241,13 @@ resolveOpenQuery(json({ items: [initial] }));
 await olderQuery;
 assert.equal(location.searchParams.get('status'), 'closed');
 assert.equal((await summary()).selected_id, closed.id);
-assert.equal(renameForm()?.getAttribute('action'), '/ui/issues/ISS-2/rename?revision=1&status=closed&limit=20');
+assert.equal(renameAction(renameForm()).href, '/ui/issues/ISS-2/rename?revision=1&status=closed&limit=20');
 
 const submittedForm = renameForm();
 assert.deepEqual(await submittedForm.agentSubmit({ title: renamed.title }), renamed);
 assert.strictEqual(renameForm(), submittedForm, 'a successful rename must keep the editor node');
 assert.equal(new URL(submittedForm.getAttribute('action'), origin).searchParams.get('revision'), '2');
+assert.equal((await summary()).pinned_revision, 2, 'a saved editor follows its own receipt');
 assert.ok(decodeHtml(results.innerHTML).includes(renamed.title), 'updated title is missing');
 assert.ok(!results.innerHTML.includes('<em>'), 'issue title must be HTML-escaped');
 assert.equal((await summary()).selected_id, closed.id);
@@ -235,13 +258,13 @@ assert.equal(oldRename.getAttribute('toolname'), null);
 assert.deepEqual(await renameForm().agentSubmit({ title: renamedAgain.title }), renamedAgain);
 const writes = requests.filter(({ method }) => method !== 'GET');
 assert.ok(writes.every(({ headers }) => headers.get('x-csrf-token') === 'synthetic'));
-assert.deepEqual(writes.map(({ method, url, headers, body }) => [
-  method, url.pathname, headers.get('idempotency-key'),
-  JSON.parse(body).title, JSON.parse(body).expected_revision,
+assert.deepEqual(writes.map(({ method, url, body }) => [
+  method, url.pathname, JSON.parse(body).title, JSON.parse(body).expected_revision,
 ]), [
-  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r1', renamed.title, 1],
-  ['PATCH', '/issues/ISS-2', 'issues-rename-ISS-2-r2', renamedAgain.title, 2],
+  ['PATCH', '/issues/ISS-2', renamed.title, 1],
+  ['PATCH', '/issues/ISS-2', renamedAgain.title, 2],
 ]);
+assert.ok(renameKeys().every((key) => keyPattern.test(key)), 'every write carries a replay key');
 
 const invalid = await listForm.agentSubmit({ status: 'closed', limit: '0' });
 assert.equal(invalid.isError, true);
@@ -292,7 +315,7 @@ await test('a late rename refreshes its row without replacing another issue draf
   await refreshed.agentSubmit({ title: 'Original issue revised again' });
   const write = requests.at(-1);
   assert.equal(write.url.pathname, '/issues/ISS-1');
-  assert.equal(write.headers.get('idempotency-key'), 'issues-rename-ISS-1-r2');
+  assert.equal(JSON.parse(write.body).expected_revision, 2);
 });
 
 await test('a late list snapshot cannot undo a rename receipt or switch the selection', async () => {
@@ -310,9 +333,10 @@ await test('a late list snapshot cannot undo a rename receipt or switch the sele
   assert.equal((await summary()).selected_revision, updatedOriginal.revision);
 });
 
-await test('a same-issue receipt preserves a newer draft and advances its revision', async () => {
+await test('a same-issue receipt freezes an unsaved draft at its starting revision', async () => {
   await listForm.agentSubmit({});
   const form = await select(initial.id);
+  const frozen = form.getAttribute('action');
   const pending = form.agentSubmit({ title: updatedOriginal.title });
   const draft = 'Title edited while the rename is in flight';
   form.__webbitFields = [['title', draft]];
@@ -321,16 +345,28 @@ await test('a same-issue receipt preserves a newer draft and advances its revisi
   assert.deepEqual(await pending, updatedOriginal);
   assert.strictEqual(renameForm(), form);
   assert.deepEqual(form.__webbitFields, [['title', draft]]);
-  assert.equal(new URL(form.getAttribute('action'), origin).searchParams.get('revision'), '2');
+  // The draft was typed against revision 1 and is never rebased onto a newer
+  // one behind the author's back, so its submit earns a conflict they can see.
+  assert.equal(form.getAttribute('action'), frozen);
+  assert.equal((await summary()).pinned_revision, 1);
   assert.equal((await summary()).selected_revision, 2);
+  assert.equal(results.getAttribute('data-pinned-revision'), '1');
+  assert.match(results.innerHTML, /class="webbit-remote-update"/);
+  assert.match(decodeHtml(results.innerHTML), /now revision 2/);
+  assert.ok(!results.innerHTML.includes('<em>'), 'the notice must be HTML-escaped');
 
-  assert.deepEqual(await form.agentSubmit({ title: draft }), {
-    ...updatedOriginal, title: draft, revision: 3,
-  });
+  const rejected = await form.agentSubmit({ title: draft });
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected.fault.code, 'revision_conflict');
   const write = requests.at(-1);
   assert.equal(write.url.pathname, '/issues/ISS-1');
-  assert.equal(write.headers.get('idempotency-key'), 'issues-rename-ISS-1-r2');
-  assert.equal(JSON.parse(write.body).expected_revision, 2);
+  assert.equal(JSON.parse(write.body).expected_revision, 1);
+
+  // Reselecting the same issue keeps the draft and its frozen revision: only a
+  // reload or a fresh search rebuilds the editor from the newer title.
+  assert.strictEqual(await select(initial.id), form);
+  assert.equal((await summary()).pinned_revision, 1);
+  assert.deepEqual(form.__webbitFields, [['title', draft]]);
 });
 
 await test('a rename conflict leaves the selection and its draft intact', async () => {
@@ -348,4 +384,12 @@ await test('a rename conflict leaves the selection and its draft intact', async 
   assert.strictEqual(renameForm(), form);
   assert.deepEqual(form.__webbitFields, [['title', draft]]);
   assert.equal(form.getAttribute('action'), action);
+});
+
+await test('no two rename submissions ever share a replay key', async () => {
+  const keys = renameKeys();
+  assert.ok(keys.length >= 6, `expected several writes, saw ${keys.length}`);
+  assert.ok(keys.every((key) => keyPattern.test(key)), 'every write carries a replay key');
+  assert.equal(new Set(keys).size, keys.length,
+    'a key derived from (id, revision) would collide across submissions');
 });

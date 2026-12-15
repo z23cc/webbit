@@ -1,11 +1,11 @@
 ///|
 test "F2 strict WebMCP verification rejects a multiline title sample" {
-  let input = @api.rename_issue_form_spec().input
+  let input = @api.rename_issue_input_schema()
   for title in ["East  Wing", "East\nWing"] {
     let sample : @api.RenameIssueInput = {
       id: "ISS-1",
       title,
-      expected_revision: None,
+      expected_revision: 1,
     }
     let roundtrip = input.roundtrips_via_form(sample, Set(["id"]))
     let spec : @wb.OpSpec[
@@ -65,6 +65,7 @@ fn assert_workbench_replacement(
   html : String,
   draft : String,
   revision : Int32,
+  nonce~ : String,
 ) -> Unit raise {
   assert_true(
     html.contains(
@@ -78,7 +79,9 @@ fn assert_workbench_replacement(
     ),
   )
   assert_true(
-    html.contains("action=\"/ui/issues/ISS-1/rename?revision=\{revision}\""),
+    html.contains(
+      "action=\"/ui/issues/ISS-1/rename?revision=\{revision}&amp;key=\{nonce}\"",
+    ),
   )
   assert_true(html.contains(">Replace title of ISS-1</button>"))
   assert_eq(html.split("toolname=\"issues_rename\"").count(), 2)
@@ -95,7 +98,7 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
   let seed = app.call(
     @api.rename_issue_spec(),
     svc,
-    { id: "ISS-1", title: original, expected_revision: None, },
+    { id: "ISS-1", title: original, expected_revision: 1, },
     principal=@wb.Principal::from_bearer(
       @wb.Identity::new(subject="agent-alice", scopes=["issues:write"]),
     ),
@@ -120,6 +123,7 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
     workbench.body_text().unwrap(),
     "",
     stored.revision,
+    nonce="k1",
   )
 
   let replacement = "东区  展厅"
@@ -132,7 +136,7 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
         Post,
         "/ui/issues/ISS-1/rename",
         [("_csrf", DEMO_EDITOR_CSRF), ("title", title)],
-        query=[("revision", stored.revision.to_string())],
+        query=[("revision", stored.revision.to_string()), ("key", "r1")],
         headers=[..headers, ("origin", "https://app.example.com")],
       ),
     )
@@ -152,7 +156,7 @@ async test "F2 workbench replaces multiline titles only after a valid explicit s
       assert_eq(svc.mutations, mutations)
       let html = response.body_text().unwrap()
       assert_true(html.contains("role=\"alert\""))
-      assert_workbench_replacement(html, title, stored.revision)
+      assert_workbench_replacement(html, title, stored.revision, nonce="r1")
     }
   }
 

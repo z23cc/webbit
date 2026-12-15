@@ -2,6 +2,8 @@
 package "z23cc/webbit/html"
 
 import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/set",
   "z23cc/webbit/core",
   "z23cc/webbit/http",
   "z23cc/webbit/spec",
@@ -24,13 +26,31 @@ pub fn raw_trusted(String) -> Html
 
 pub fn render_document(title~ : String, Html, head_extra? : Array[Html], lang? : String) -> Html
 
-pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], draft? : Bool, fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String) -> Result[Html, @spec.Fault]
+pub fn[I, O, E] render_op_form(@spec.OpSpec[I, O, E], action~ : String, verb? : @spec.HttpMethod, values? : Map[String, Array[String]], draft? : Bool, fault? : @spec.Fault, csrf_token? : String, submit_label? : String, id_prefix? : String, skip_fields? : @set.Set[String], render_field? : (FormFieldContext) -> Html?) -> Result[Html, @spec.Fault]
 
 pub fn text(String) -> Html
 
 // Errors
 
 // Types and methods
+pub struct FormFieldContext {
+  name : String
+  pointer : String
+  required : Bool
+  write_only : Bool
+  description : String?
+  schema_json : @json.Json
+  values : Array[String]
+  errors : Array[String]
+  field_id : String
+  error_id : String
+  help_id : String
+  described_by : String
+  is_webmcp : Bool
+}
+pub fn FormFieldContext::has_errors(Self) -> Bool
+pub fn FormFieldContext::value(Self) -> String
+
 pub struct Html {
   // private fields
 }

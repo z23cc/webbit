@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from html import escape
+from html import escape, unescape
 from itertools import count
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -67,6 +67,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 NO_REDIRECT_OPENER = urllib.request.build_opener(NoRedirect())
+
+
+def extract_rename_action(html: str, issue_id: str) -> str:
+    """The server mints each rename form's replay key, so read the real action."""
+    m = re.search(
+        rf'action="(/ui/issues/{re.escape(issue_id)}/rename\?[^"]*)"', html
+    )
+    assert m, f"missing rename form action for {issue_id}"
+    return unescape(m.group(1))
 
 
 def extract_form_csrf(html: str, action: str) -> str:
@@ -257,12 +266,22 @@ def verify_stdio_progressive(tools: list[dict], exchange: Callable[[dict], bytes
     )
 
     rename = next(op for op in call_description["operations"] if op["tool_name"] == "issues_rename")
-    assert set(rename["input_schema"]["required"]) == {"id", "title"}, rename
+    # An agent cannot omit the revision it read, so it cannot overwrite a
+    # concurrent writer by submitting an unconditional rename.
+    assert set(rename["input_schema"]["required"]) == {
+        "id",
+        "title",
+        "expected_revision",
+    }, rename
     replay = rename["replay"]
     assert replay["available"] is True and replay["key"] == "arguments.idempotency_key", replay
     _, key = replay["key"].split(".", 1)
 
-    edit = {"id": "ISS-2", "title": "Renamed through progressive STDIO"}
+    edit = {
+        "id": "ISS-2",
+        "title": "Renamed through progressive STDIO",
+        "expected_revision": 1,
+    }
     args = {"tool_name": rename["tool_name"], "arguments": edit, key: "subproc-progressive-rename"}
     first, _ = call("webbit_call_op", args)
     retried, _ = call("webbit_call_op", args)
@@ -292,7 +311,10 @@ def verify_workbench_rename(base: str, cookie_header: str) -> None:
     selected_path = "/?status=closed&selected=ISS-2"
     selected = get_page(selected_path)
     assert selected.count(rename_tool) == 1
-    action = "/ui/issues/ISS-2/rename?revision=1&status=closed"
+    action = extract_rename_action(selected, "ISS-2")
+    assert action.startswith("/ui/issues/ISS-2/rename?revision=1&key=")
+    assert action.endswith("&status=closed")
+    nonce = urllib.parse.parse_qs(urllib.parse.urlparse(action).query)["key"][0]
     csrf = extract_form_csrf(selected, escape(action))
 
     title = "Renamed closed ticket"
@@ -303,7 +325,7 @@ def verify_workbench_rename(base: str, cookie_header: str) -> None:
         headers={**same_origin, "Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    # Resubmit the original action so each retry uses the revision-1 replay key.
+    # Resubmit the original action so every retry of THIS form replays its own key.
     for attempt in range(1, 4):
         try:
             with NO_REDIRECT_OPENER.open(req_rename, timeout=5) as resp:
@@ -314,12 +336,16 @@ def verify_workbench_rename(base: str, cookie_header: str) -> None:
                 assert err.headers.get("Location") == selected_path
 
     refreshed = get_page(selected_path)
-    next_action = escape("/ui/issues/ISS-2/rename?revision=2&status=closed")
-    assert f'action="{next_action}"' in refreshed
+    next_action = extract_rename_action(refreshed, "ISS-2")
+    assert next_action.startswith("/ui/issues/ISS-2/rename?revision=2&key=")
+    assert next_action.endswith("&status=closed")
+    # A reloaded form is a new submission: it never inherits the first key.
+    assert next_action != action
     assert f'value="{title}"' in refreshed
 
     other = get_page("/?selected=ISS-1")
-    assert 'action="/ui/issues/ISS-1/rename?revision=1"' in other
+    other_action = extract_rename_action(other, "ISS-1")
+    assert other_action.startswith("/ui/issues/ISS-1/rename?revision=1&key=")
     assert 'value="Initial issue"' in other
 
     req_patch = urllib.request.Request(
@@ -330,7 +356,7 @@ def verify_workbench_rename(base: str, cookie_header: str) -> None:
             **same_origin,
             "Content-Type": "application/json",
             "X-CSRF-Token": csrf,
-            "Idempotency-Key": "issues-rename-ISS-2-r1",
+            "Idempotency-Key": f"issues-rename-{nonce}",
         },
         method="PATCH",
     )

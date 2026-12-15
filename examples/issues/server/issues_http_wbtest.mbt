@@ -494,7 +494,12 @@ async test "review regressions: HEAD/OPTIONS/405, percent-decode, Vary, OpenAPI 
     @wb.HttpRequest::json(
       Patch,
       "/issues/ISS%2D1",
-      Json::object(Map([("title", Json::string("Percent decoded"))])),
+      Json::object(
+        Map([
+          ("title", Json::string("Percent decoded")),
+          ("expected_revision", Json::number(1)),
+        ]),
+      ),
       headers=[("authorization", "Bearer editor-tok")],
     ),
   )

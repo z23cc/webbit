@@ -129,6 +129,7 @@ pub using @html {
   fragment,
   raw_trusted,
   render_document,
+  type FormFieldContext,
   render_op_form,
   page_route,
   form_action_route,

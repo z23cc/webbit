@@ -5,6 +5,7 @@ priv struct UiSummaryOut {
   visible_ids : Array[String]
   selected_id : String?
   selected_revision : Int32?
+  pinned_revision : Int32?
 }
 
 ///|
@@ -25,12 +26,19 @@ fn ui_summary_schema() -> @schema.Schema[UiSummaryOut] {
     let revision = b.req("selected_revision", @schema.nullable(@schema.int()), s => {
       s.selected_revision
     })
+    let pinned = b.req(
+      "pinned_revision",
+      @schema.nullable(@schema.int()),
+      s => s.pinned_revision,
+      desc="Revision the rename editor submits against, frozen while a draft is unsaved",
+    )
     r => {
       attached_forms: r.get(forms),
       webmcp_available: r.get(available),
       visible_ids: r.get(ids),
       selected_id: r.get(id),
       selected_revision: r.get(revision),
+      pinned_revision: r.get(pinned),
     }
   })
 }
@@ -59,6 +67,7 @@ fn start() -> Unit {
   let registry = @browser.WebMcpRegistry::new(
     @browser.BrowserModelContextHost::new() as &@browser.ModelContextHost,
   )
+  let selected = @ui.lookup(out.items, initial_attr("data-selected"))
   let state : Workbench = {
     registry,
     fetcher: @browser.BrowserFetchHost::new() as &@browser.FetchHost,
@@ -68,7 +77,8 @@ fn start() -> Unit {
     },
     items: out.items,
     query: initial_attr("data-query"),
-    selected: @ui.lookup(out.items, initial_attr("data-selected")),
+    selected,
+    pinned_revision: selected.map(item => item.revision),
     rename: None,
     search: 0,
     obsolete: false,
@@ -123,6 +133,7 @@ fn start() -> Unit {
           visible_ids: state.items.map(i => i.id),
           selected_id: state.selected.map(i => i.id),
           selected_revision: state.selected.map(i => i.revision),
+          pinned_revision: state.pinned_revision,
         })
       },
     )

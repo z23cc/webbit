@@ -6,6 +6,11 @@ priv struct Workbench {
   mut items : Array[@api.IssueView]
   mut query : String
   mut selected : @api.IssueView?
+  /// The revision the attached editor submits against. It stays at the
+  /// revision the draft was started from while that draft is unsaved, even
+  /// after a newer revision arrives, so a stale draft is rejected with
+  /// `409 revision_conflict` instead of silently overwriting the newer title.
+  mut pinned_revision : Int32?
   mut rename : @browser.ToolHandle?
   mut search : Int32
   mut obsolete : Bool
@@ -44,10 +49,18 @@ fn Workbench::show(
     self.rename = None
   }
   self.selected = selected
+  self.pinned_revision = selected.map(item => item.revision)
   let id = selected.map(item => item.id)
   let body = match notice {
     Some(message) => @wb.el("section", children=[message])
-    None => @ui.render_results(self.items, self.query, id, self.csrf)
+    None =>
+      @ui.render_results(
+        self.items,
+        self.query,
+        id,
+        self.csrf,
+        form_nonce=new_form_nonce(),
+      )
   }
   replace_results(
     body.render(),
@@ -62,7 +75,7 @@ fn Workbench::show(
 ///|
 fn Workbench::attach_rename(self : Workbench) -> Unit {
   guard self.selected is Some(item) else { return }
-  let key = @ui.rename_key(item.id, item.revision)
+  let revision = self.pinned_revision.unwrap_or(item.revision)
   if @browser.attach_declarative_form(
       self.registry,
       "form[data-webbit-op='issues_rename']",
@@ -70,10 +83,13 @@ fn Workbench::attach_rename(self : Workbench) -> Unit {
       self.fetcher,
       path_params=Map([
         ("id", item.id),
-        ("expected_revision", item.revision.to_string()),
+        ("expected_revision", revision.to_string()),
       ]),
       csrf_token=() => self.csrf,
-      idempotency_key=() => Some(key),
+      // One key per submission: two submissions are two writes even when both
+      // start from the same revision, and a shared key would make the second
+      // collide with the first instead of being judged on its own revision.
+      idempotency_key=() => Some(@ui.rename_key(new_form_nonce())),
       enhance_human_submit=false,
       on_result=result => {
         if result is Ok(updated) && updated.id == item.id {
@@ -118,6 +134,28 @@ fn Workbench::accept_rename(self : Workbench, updated : @api.IssueView) -> Unit 
     @api.list_issues_output_schema().encode({ items: self.items, }).stringify(),
   )
   if selected == Some(updated.id) {
+    // An unsaved draft was written against the revision the editor is pinned
+    // to. Advancing it here would submit that draft as if its author had read
+    // `updated`, silently overwriting it, so the draft keeps its starting
+    // revision and the next submit earns a 409 the person can act on.
+    let pristine = self.selected.map(item => item.title).unwrap_or("")
+    if rename_draft_is_dirty(pristine, updated.title) {
+      self.selected = Some(updated)
+      let pinned = self.pinned_revision.unwrap_or(updated.revision)
+      announce_remote_update(
+        pinned.to_string(),
+        @wb.el(
+          "p",
+          attrs=[("role", "status"), ("class", "webbit-remote-update")],
+          children=[
+            @wb.text(
+              "\{updated.id} is now revision \{updated.revision} ('\{updated.title}'). Your unsaved draft still targets revision \{pinned}; submit it to see the conflict, or reload to start from the newer title.",
+            ),
+          ],
+        ).render(),
+      )
+      return
+    }
     // Keep the editor node with its draft, focus and selection, but submit it
     // only against the new revision and key so it cannot replay this receipt.
     if self.rename is Some(handle) {
@@ -125,14 +163,71 @@ fn Workbench::accept_rename(self : Workbench, updated : @api.IssueView) -> Unit 
       self.rename = None
     }
     self.selected = Some(updated)
+    self.pinned_revision = Some(updated.revision)
     sync_rename_editor(
-      @ui.rename_action(updated.id, updated.revision, self.query),
+      @ui.rename_action(
+        updated.id,
+        updated.revision,
+        self.query,
+        nonce=new_form_nonce(),
+      ),
       updated.title,
       "Rename \{updated.id}",
     )
     self.attach_rename()
   }
 }
+
+///|
+/// Mint one replay nonce. `crypto.randomUUID` keeps two submissions, two tabs
+/// and two writers from ever sharing a key.
+extern "js" fn new_form_nonce() -> String =
+  #| () => {
+  #|   const uuid = globalThis.crypto?.randomUUID?.();
+  #|   if (uuid) return uuid;
+  #|   return `${Date.now().toString(36)}-${Math.floor(Math.random() * 2147483647).toString(36)}`;
+  #| }
+
+///|
+/// Whether the editor holds text that is neither the title it was opened with
+/// nor the title that just arrived. Read exactly like the submit bridge reads
+/// its fields, so a draft is judged by what would actually be submitted.
+extern "js" fn rename_draft_is_dirty(
+  pristine : String,
+  incoming : String,
+) -> Bool =
+  #| (pristine, incoming) => {
+  #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
+  #|   if (!form) return false;
+  #|   let value = null;
+  #|   const input = form.elements?.namedItem?.("title");
+  #|   if (input && typeof input.value === "string") value = input.value;
+  #|   if (value === null && Array.isArray(form.__webbitFields)) {
+  #|     for (const entry of form.__webbitFields) {
+  #|       if (String(entry[0]) === "title") value = String(entry[1]);
+  #|     }
+  #|   }
+  #|   if (value === null) return false;
+  #|   return value !== pristine && value !== incoming;
+  #| }
+
+///|
+/// Tell the page the record moved on while keeping the editor node, its draft
+/// and its frozen action untouched.
+extern "js" fn announce_remote_update(
+  pinned_revision : String,
+  markup : String,
+) -> Unit =
+  #| (pinnedRevision, markup) => {
+  #|   const root = document.querySelector("#issue-results");
+  #|   if (!root) return;
+  #|   root.setAttribute("data-pinned-revision", pinnedRevision);
+  #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
+  #|   if (!form) return;
+  #|   const stale = form.parentElement?.querySelector?.(".webbit-remote-update");
+  #|   if (stale) stale.remove();
+  #|   form.insertAdjacentHTML?.("beforebegin", markup);
+  #| }
 
 ///|
 extern "js" fn sync_rename_editor(
@@ -144,6 +239,7 @@ extern "js" fn sync_rename_editor(
   #|   const form = document.querySelector("form[data-webbit-op='issues_rename']");
   #|   if (!form) return;
   #|   form.setAttribute("action", action);
+  #|   form.parentElement?.querySelector?.(".webbit-remote-update")?.remove();
   #|   // defaultValue refreshes a pristine field without overwriting a dirty one.
   #|   const input = form.elements?.namedItem("title");
   #|   if (input) input.defaultValue = title;

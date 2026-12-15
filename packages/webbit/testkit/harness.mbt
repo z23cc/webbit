@@ -11,6 +11,7 @@ pub struct FaultView {
   pointer : String?
   field_errors : Array[@schema.FieldError]
   suggested_ops : Array[String]
+  write_outcome : @spec.WriteOutcome
 }
 
 ///|
@@ -25,6 +26,7 @@ pub fn FaultView::from_fault(f : @spec.Fault) -> FaultView {
     pointer: f.pointer,
     field_errors: f.field_errors,
     suggested_ops: f.suggested_ops,
+    write_outcome: f.write_outcome,
   }
 }
 
@@ -94,6 +96,22 @@ pub fn FaultView::from_json(raw : Json) -> FaultView? {
       }
     Some(_) => return None
   }
+  // The wire marker decides a retry from a reconcile, so a malformed one is
+  // rejected. A payload predating the field keeps the codes that are unresolved
+  // by construction (see `@spec.Fault::parse`).
+  let write_outcome : @spec.WriteOutcome = match m.get("write_outcome") {
+    Some(String("known")) => Known
+    Some(String("unknown")) => Unknown
+    Some(_) => return None
+    None =>
+      if code == "idempotency.outcome_unknown" ||
+        code == "idempotency.settle_failed" ||
+        code == "http.handler_timeout" {
+        Unknown
+      } else {
+        Known
+      }
+  }
   let suggested_ops : Array[String] = []
   match m.get("suggested_ops") {
     None => ()
@@ -116,6 +134,7 @@ pub fn FaultView::from_json(raw : Json) -> FaultView? {
     pointer,
     field_errors,
     suggested_ops,
+    write_outcome,
   })
 }
 

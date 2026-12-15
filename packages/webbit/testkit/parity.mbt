@@ -14,6 +14,14 @@ pub(all) enum ConformanceFailure {
 }
 
 ///|
+fn describe_write_outcome(outcome : @spec.WriteOutcome) -> String {
+  match outcome {
+    Known => "known"
+    Unknown => "unknown"
+  }
+}
+
+///|
 fn[O] describe_mcp_failure(outcome : McpCallOutcome[O]) -> String {
   match outcome {
     ToolOk(_) => "unexpected ToolOk"
@@ -215,8 +223,10 @@ pub async fn[Env, I, O : Eq, E] check_three_transport_replay_parity(
 /// Streamable HTTP MCP, and STDIO MCP:
 /// - `harness.verify(strict=true)` passes (`VerifyFailed` otherwise).
 /// - All three transports return completely equal `FaultView` values (code,
-///   status, retryable, retry_after_ms, hint, pointer, field_errors, suggested_ops)
-///   with `code == expected_code` and HTTP wire status matching `fault.status`.
+///   status, retryable, retry_after_ms, hint, pointer, field_errors,
+///   suggested_ops, write_outcome) with `code == expected_code` and HTTP wire
+///   status matching `fault.status`. An agent therefore reads the same
+///   settlement marker (safe retry vs. reconcile first) on every transport.
 /// - `get_mutations(env)` remains completely unchanged across all three calls.
 pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   harness : TestHarness[Env],
@@ -296,7 +306,7 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   if mcp_http_fv != http_fv {
     return Err(
       FaultMismatch(
-        "MCP HTTP FaultView differed from HTTP FaultView (code='\{mcp_http_fv.code}' vs '\{http_fv.code}', status=\{mcp_http_fv.status} vs \{http_fv.status})",
+        "MCP HTTP FaultView differed from HTTP FaultView (code='\{mcp_http_fv.code}' vs '\{http_fv.code}', status=\{mcp_http_fv.status} vs \{http_fv.status}, write_outcome=\{describe_write_outcome(mcp_http_fv.write_outcome)} vs \{describe_write_outcome(http_fv.write_outcome)})",
       ),
     )
   }
@@ -320,7 +330,7 @@ pub async fn[Env, I, O, E] check_three_transport_fault_parity(
   if stdio_fv != http_fv {
     return Err(
       FaultMismatch(
-        "MCP STDIO FaultView differed from HTTP FaultView (code='\{stdio_fv.code}' vs '\{http_fv.code}', status=\{stdio_fv.status} vs \{http_fv.status})",
+        "MCP STDIO FaultView differed from HTTP FaultView (code='\{stdio_fv.code}' vs '\{http_fv.code}', status=\{stdio_fv.status} vs \{http_fv.status}, write_outcome=\{describe_write_outcome(stdio_fv.write_outcome)} vs \{describe_write_outcome(http_fv.write_outcome)})",
       ),
     )
   }

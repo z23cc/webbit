@@ -6,8 +6,19 @@ pub struct IssueService {
   exports : Map[String, @api.ExportJobView]
   mut next_issue_id : Int32
   mut next_export_id : Int32
+  mut next_form_nonce : Int32
   mut mutations : Int32
   mut slow_ms : Int32
+}
+
+///|
+/// Mint the replay key of one rendered rename form. Two submissions are two
+/// writes even when they start from the same issue revision, so a key may never
+/// be derived from `(id, revision)`: that let a person's draft and an agent's
+/// rename collide on one key.
+pub fn IssueService::mint_form_nonce(self : IssueService) -> String {
+  self.next_form_nonce += 1
+  "k\{self.next_form_nonce}"
 }
 
 ///|
@@ -32,6 +43,7 @@ pub fn IssueService::new() -> IssueService {
     exports: Map([]),
     next_issue_id: 3,
     next_export_id: 1,
+    next_form_nonce: 0,
     mutations: 0,
     slow_ms: 0,
   }
@@ -225,12 +237,12 @@ pub fn build_issues_app() -> @wb.App[IssueService] {
       guard cap.svc.issues.get(input.id) is Some(existing) else {
         raise @api.IssueError::NotFound(id=input.id)
       }
-      // No await between this check and the write below.
-      if input.expected_revision is Some(expected) &&
-        expected != existing.revision {
+      // Every entry (HTTP, MCP, HTML) states the revision it read, and no await
+      // separates this check from the write below.
+      if input.expected_revision != existing.revision {
         raise @api.IssueError::RevisionConflict(
           id=input.id,
-          expected~,
+          expected=input.expected_revision,
           actual=existing.revision,
         )
       }
