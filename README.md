@@ -331,7 +331,9 @@ can break callers under `--deny-warn`. Changes that break these uses belong in
 a new minor release with migration guidance. `z23cc/webbit_browser` is an
 independent experimental `0.x` module.
 
-Upgrading from `0.4.x` to `0.5.0` is source-compatible. Every `Fault` now
+Upgrading from `0.4.x` to `0.5.0` is source-compatible, except that the
+read-only `testkit` `FaultView` gained a field, so an exhaustive pattern over
+it written without `..` needs updating. Every `Fault` now
 publishes its `write_outcome` on the wire, and an unreadable write result
 reports `Unknown` instead of claiming the write was refused, so an agent can
 tell a safe retry from one that must reconcile first. It also adds the neutral

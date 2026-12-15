@@ -977,9 +977,9 @@ implementations remain source-compatible with one test-side detail (`TraceEvent.
 - **`z23cc/webbit/core`**: `Authenticator`, read-only `Principal`, stock `Policy` factories, `bind` with optional pre-replay `authorize(C, I)`, atomic lease `IdempotencyStore` with SHA-256 input digests and `nocancel` `complete`/`abort`/`abandon`, `TraceSink` with `TraceEvent.tenant`, typed `App::call`, `App::verify`, and scope-filtered discovery.
 - **`z23cc/webbit/http`**: Sans-IO lossless `HttpRequest`/`HttpResponse`, streaming `BodySink`, injection-safe `SseEvent`, authenticated `RawRoute` & `RawRoute::form_post`, specificity `Router` with auto `HEAD`/`OPTIONS`, and `/llms.txt` + OpenAPI 3.1 projection.
 - **`z23cc/webbit/mcp`**: first-party Sans-IO MCP JSON-RPC 2.0 server (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, Streamable HTTP, progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
-- **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form`, `render_document`, `page_route`, and `form_action_route`.
-- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]` (with optional custom `idempotency?` store), `VirtualClock`, HTML WebMCP contract checker, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
-- **Separate experimental module — `z23cc/webbit_browser@0.1.1`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
+- **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form` (with `skip_fields` and `render_field` application slots over a read-only `FormFieldContext`), `render_document`, `page_route`, and `form_action_route`.
+- **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]` (with optional custom `idempotency?` store), `VirtualClock`, HTML WebMCP contract checker (`skip_fields`-aware), transport-neutral `FaultView` carrying `write_outcome`, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
+- **Separate experimental module — `z23cc/webbit_browser@0.1.2`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
 
 ## License
 
