@@ -390,3 +390,131 @@ async test "raising before a write releases the claim and successful retries sha
     (true, true),
   ])
 }
+
+///|
+fn assert_wire_write_outcome(
+  payload : Json,
+  code : String,
+  marker : String,
+  outcome : @wb.WriteOutcome,
+) -> @wb.Fault raise {
+  guard payload is Object(fields) else { fail("expected a problem object") }
+  assert_eq(fields.get("code"), Some(Json::string(code)))
+  assert_eq(fields.get("status"), Some(500))
+  assert_eq(fields.get("retryable"), Some(false))
+  assert_eq(fields.get("write_outcome"), Some(Json::string(marker)))
+  guard @wb.Fault::from_json(payload) is Some(fault) else {
+    fail("problem object should decode to a Fault")
+  }
+  assert_eq(
+    (fault.code, fault.http_status(), fault.retryable, fault.write_outcome),
+    (code, 500, false, outcome),
+  )
+  fault
+}
+
+///|
+fn mcp_wire_fault(payload : Json) -> Json raise {
+  guard payload
+    is {
+      "result": { "isError": true, "_meta": { "webbit_fault": fault, .. }, .. },
+      ..
+    } else {
+    fail("expected a tool error with _meta.webbit_fault")
+  }
+  fault
+}
+
+///|
+async test "failed settlement preserves an uncertain outcome on the HTTP and MCP wires" {
+  let spec : @wb.OpSpec[Int32, Int32, @wb.PolicyError] = @wb.OpSpec::new(
+    name="reserve",
+    summary="Reserve stock",
+    effect=Mutating,
+    input=reserve_spec().input,
+    output=@wb.int(min=0),
+    http=@wb.HttpBind::new(Post, "/reserve"),
+    mcp=@wb.McpBind::default(),
+    input_samples=[1],
+    output_samples=[3],
+    reconcile_ops=["read_stock"],
+  )
+  let read_stock : @wb.OpSpec[Unit, Int32, @wb.PolicyError] = @wb.OpSpec::new(
+    name="read_stock",
+    summary="Read stock",
+    effect=ReadOnly,
+    input=@wb.empty_object(),
+    output=@wb.int(min=0),
+    input_samples=[()],
+    output_samples=[3],
+  )
+  let app : @wb.App[Unit] = @wb.App::new()
+  let mut writes = 0
+  app.add(
+    @wb.bind(spec, @wb.Policy::public_unit(), (_, _) => {
+      writes += 1
+      3
+    }),
+  )
+  app.add(@wb.bind(read_stock, @wb.Policy::public_unit(), (_, _) => 3))
+  let store : BrokenSettlement = {
+    store: @wb.MemoryIdempotencyStore::new(now_ms=() => 0L),
+    saved: false,
+    aborts: 0,
+    completions: 0,
+  }
+  let router = @wb.Router::new(
+    app,
+    authenticator=SettlementActor::{ },
+    config=@wb.RouterConfig::new(
+      deps=@wb.RuntimeDeps::new(idempotency=store),
+      mcp_mount=@wb.McpServer::new(app).http_mount(),
+    ),
+  )
+  assert_eq(router.verify(strict=true), [])
+  let server = @runtime.NativeHttpServer::bind(router, (), addr="127.0.0.1:0")
+  defer server.close()
+  let base = "http://127.0.0.1:\{server.port()}"
+  @async.with_timeout(2_000, () => {
+    @async.with_task_group(group => {
+      group.spawn_bg(() => server.serve(), no_wait=true)
+      let content_type = @ahttp.CaseInsensitiveString("content-type")
+      let (http, http_body) = @ahttp.post(
+        base + "/reserve",
+        "{\"qty\":1}",
+        headers=Map([
+          (content_type, "application/json"),
+          (@ahttp.CaseInsensitiveString("idempotency-key"), "http-key"),
+        ]),
+      )
+      assert_eq(http.code, 500)
+      assert_eq(
+        http.headers.get(content_type),
+        Some("application/problem+json; charset=utf-8"),
+      )
+      let (rpc, rpc_body) = @ahttp.post(
+        base + "/mcp",
+        reservation_call().stringify(),
+        headers=Map([(content_type, "application/json")]),
+      )
+      assert_eq(rpc.code, 200)
+      let code = "idempotency.settle_failed"
+      for
+        problem in [
+          @json.parse(http_body.text()),
+          mcp_wire_fault(@json.parse(rpc_body.text())),
+        ] {
+        assert_true(problem is { "suggested_ops": ["read_stock"], .. })
+        let fault = assert_wire_write_outcome(problem, code, "unknown", Unknown)
+        assert_eq(fault.suggested_ops, ["read_stock"])
+        assert_eq(
+          fault.hint,
+          Some(
+            "The write may have taken effect. Stop automatic retries and check the current state.",
+          ),
+        )
+      }
+    })
+  })
+  assert_eq((writes, store.completions), (2, 2))
+}

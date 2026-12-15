@@ -1,3 +1,7 @@
 import {
   "z23cc/webbit/schema",
 }
+
+import {
+  "moonbitlang/core/json",
+} for "wbtest"

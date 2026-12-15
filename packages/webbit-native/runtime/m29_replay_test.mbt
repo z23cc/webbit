@@ -195,3 +195,106 @@ async test "M29 HTTP and MCP still replay a compatible successful receipt" {
     (true, true),
   ])
 }
+
+///|
+async test "M29 replayed output contract failures retain the uncertain outcome on both wires" {
+  let (router, writes, _) = m29_replay_after_schema_change(7)
+  let http = router.handle((), m29_write_request())
+  assert_eq(http.status, 500)
+  let rpc = router.handle(
+    (),
+    @wb.HttpRequest::json(Post, "/mcp", {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "local_write",
+        "arguments": { "qty": 1 },
+        "_meta": { "idempotencyKey": "one" },
+      },
+    }),
+  )
+  assert_eq(rpc.status, 200)
+  for
+    problem in [
+      @json.parse(http.body_text().unwrap()),
+      mcp_wire_fault(@json.parse(rpc.body_text().unwrap())),
+    ] {
+    let fault = assert_wire_write_outcome(
+      problem,
+      "internal.output_contract",
+      "unknown",
+      Unknown,
+    )
+    assert_eq(
+      fault.hint,
+      Some(
+        "The write may have taken effect. Check the current state before proceeding. Do not retry with a new key.",
+      ),
+    )
+  }
+  assert_eq(writes.val, 0)
+}
+
+///|
+async test "output contract faults preserve the operation's effect on the HTTP and MCP wires" {
+  for
+    (effect, verb, marker, outcome) in [
+      (
+        @wb.Effect::ReadOnly,
+        @wb.HttpMethod::Get,
+        "known",
+        @wb.WriteOutcome::Known,
+      ),
+      (Mutating, Post, "unknown", Unknown),
+      (Destructive, Delete, "unknown", Unknown),
+    ] {
+    let spec : @wb.OpSpec[Unit, Int32, @wb.PolicyError] = @wb.OpSpec::new(
+      name="output",
+      summary="Return an output",
+      effect~,
+      input=@wb.empty_object(),
+      output=@wb.int(min=0),
+      http=@wb.HttpBind::new(verb, "/output"),
+      mcp=@wb.McpBind::default(),
+      input_samples=[()],
+      output_samples=[1],
+    )
+    let app : @wb.App[Unit] = @wb.App::new()
+    app.add(@wb.bind(spec, @wb.Policy::public_unit(), (_, _) => -1))
+    let router = @wb.Router::new(
+      app,
+      config=@wb.RouterConfig::new(
+        mcp_mount=@wb.McpServer::new(app).http_mount(),
+      ),
+    )
+    assert_eq(router.verify(strict=true), [])
+    let http = router.handle((), @wb.HttpRequest::new(verb, "/output"))
+    assert_eq(http.status, 500)
+    let rpc = router.handle(
+      (),
+      @wb.HttpRequest::json(Post, "/mcp", {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "output", "arguments": {} },
+      }),
+    )
+    assert_eq(rpc.status, 200)
+    for
+      problem in [
+        @json.parse(http.body_text().unwrap()),
+        mcp_wire_fault(@json.parse(rpc.body_text().unwrap())),
+      ] {
+      let fault = assert_wire_write_outcome(
+        problem, "internal.output_contract", marker, outcome,
+      )
+      let hint = if effect == ReadOnly {
+        "Report this output contract violation to the application owner."
+      } else {
+        "The write may have taken effect. Check the current state before proceeding. Do not retry with a new key."
+      }
+      assert_eq(fault.hint, Some(hint))
+    }
+  }
+}
