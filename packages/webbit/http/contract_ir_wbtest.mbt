@@ -111,3 +111,135 @@ test "the contract IR never shares mutable JSON with the registry" {
   input_schema["type"] = Json::string("tampered")
   assert_eq(render_contract_ir(app, config), expected)
 }
+
+///|
+fn[I : Eq] ir_schema_probe(
+  input : @schema.Schema[I],
+  sample : I,
+  revision_pointer? : String,
+) -> @core.App[Unit] {
+  let app : @core.App[Unit] = @core.App::new()
+  let spec : @spec.OpSpec[I, Int32, @core.PolicyError] = @spec.OpSpec::new(
+    name="schema_probe",
+    summary="Probe input schema",
+    effect=ReadOnly,
+    input~,
+    output=@schema.int(),
+    revision_pointer?,
+    input_samples=[sample],
+    output_samples=[1],
+  )
+  app.add(@core.bind(spec, @core.Policy::public_unit(), (_, _) => 1))
+  app
+}
+
+///|
+fn[I : Eq] ir_schema_input(input : @schema.Schema[I], sample : I) -> Json raise {
+  let app = ir_schema_probe(input, sample)
+  assert_eq(app.verify(strict=true), [])
+  let ir = render_contract_ir(app, DiscoveryConfig::new())
+  guard ir_operations(ir) is [{ "input_schema": schema, .. }] else {
+    fail("expected one operation with an input schema")
+  }
+  schema
+}
+
+///|
+fn ir_text_field(
+  name : String,
+  field : @schema.Schema[String],
+) -> @schema.Schema[String] {
+  @schema.object(b => {
+    let key = b.req(name, field, value => value)
+    r => r.get(key)
+  })
+}
+
+///|
+test "Contract IR preserves secret locations in input schemas" {
+  let leaf = @schema.string().secret()
+  let nullable = ir_schema_input(@schema.nullable(leaf), Some("hidden"))
+  guard nullable
+    is {
+      "anyOf": [
+        { "type": "string", "writeOnly": true, .. },
+        { "type": "null", .. },
+      ],
+      ..
+    } &&
+    nullable is Object(wrapper) else {
+    fail("expected writeOnly on the non-null branch")
+  }
+  assert_false(wrapper.contains("writeOnly"))
+
+  let array = ir_schema_input(@schema.array(leaf), ["hidden"])
+  guard array
+    is {
+      "type": "array",
+      "items": { "type": "string", "writeOnly": true, .. },
+      ..
+    } &&
+    array is Object(container) else {
+    fail("expected writeOnly on the array item schema")
+  }
+  assert_false(container.contains("writeOnly"))
+
+  let root = ir_schema_input(
+    ir_text_field("title", @schema.string()).secret(),
+    "hidden",
+  )
+  guard root
+    is {
+      "type": "object",
+      "writeOnly": true,
+      "properties": { "title": Object(title), .. },
+      ..
+    } else {
+    fail("expected writeOnly on the root object")
+  }
+  assert_false(title.contains("writeOnly"))
+
+  let nested = ir_schema_input(ir_text_field("note", leaf), "hidden")
+  guard nested
+    is {
+      "type": "object",
+      "properties": { "note": { "type": "string", "writeOnly": true, .. }, .. },
+      ..
+    } &&
+    nested is Object(container) else {
+    fail("expected writeOnly on the nested field")
+  }
+  assert_false(container.contains("writeOnly"))
+}
+
+///|
+fn[I : Eq] assert_invalid_ir_revision_pointer(
+  input : @schema.Schema[I],
+  sample : I,
+  pointer : String,
+  reason : String,
+) -> Unit raise {
+  let app = ir_schema_probe(input, sample, revision_pointer=pointer)
+  assert_eq(app.verify(strict=true), [
+    @core.VerifyIssue::new(
+      op_name="schema_probe",
+      code="verify.invalid_revision_pointer",
+      message="revision_pointer '\{pointer}' \{reason}",
+    ),
+  ])
+}
+
+///|
+test "revision pointers cannot cross a secret nullable object" {
+  let parent = @schema.nullable(ir_text_field("rev", @schema.string())).secret()
+  let input : @schema.Schema[String?] = @schema.object(b => {
+    let key = b.req("parent", parent, value => value)
+    r => r.get(key)
+  })
+  assert_invalid_ir_revision_pointer(
+    input,
+    Some("r1"),
+    "/parent/rev",
+    "crosses write-only field, so it can never be read back",
+  )
+}
