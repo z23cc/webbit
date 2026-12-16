@@ -146,6 +146,7 @@ pub struct OpMeta {
   fault_catalog : Array[@spec.Fault]
   reconcile_ops : Array[String]
   revision_pointer : String?
+  // private fields
 }
 pub fn OpMeta::replay_info(Self, RuntimeDeps, Principal?, String) -> ReplayInfo?
 pub fn OpMeta::standard_fault_catalog(Self) -> Array[@spec.Fault]

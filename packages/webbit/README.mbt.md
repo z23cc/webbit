@@ -9,8 +9,8 @@ handler and policy, then check the registered application with `verify`.
 ## Author one operation
 
 Use a sibling `catalog_api_spec` package shared by the server and browser. Run
-`moon add z23cc/webbit@0.5.0` inside the application module (which adds
-`"z23cc/webbit@0.5.0"` to `moon.mod`) and put `import { "z23cc/webbit" @wb, }`
+`moon add z23cc/webbit@0.6.0` inside the application module (which adds
+`"z23cc/webbit@0.6.0"` to `moon.mod`) and put `import { "z23cc/webbit" @wb, }`
 in the spec's `moon.pkg`. For offline local candidates, put the extracted core
 and your application in the same `moon.work` and omit registry copies.
 
@@ -154,7 +154,7 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.5.0",
+  "z23cc/webbit@0.6.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -852,6 +852,46 @@ binding and store available until affected keys expire or are reconciled.
 With permanent receipts there is no automatic expiry. Clearing records
 or retrying under a fresh key can repeat a committed write.
 
+## Migrating from 0.5 to 0.6
+
+Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.6.0` (and
+`z23cc/webbit_browser` to `0.1.3` if used). `0.5.0` specs, handlers, policies
+and replay stores stay source-compatible. Two read-only structs gained a field;
+see the last entry.
+
+- **`Contract IR` export**: `render_contract_ir(app, config, principal?, deps?)`
+  emits one versioned JSON document (`contract_ir_version`, currently `1`)
+  describing every registered operation, including MCP-only ones that the
+  OpenAPI projection necessarily drops. Unlike that projection it keeps each
+  root `input_schema` whole, so `writeOnly`, `required`, `enum`, bounds and
+  `default` survive, and it carries `reconcile_ops`, `revision_pointer` and a
+  per-operation `fault_catalog`. It is pure and renders on all three targets.
+  `tools/webbit-tsgen` turns that document into one strict TypeScript module.
+
+- **Optional `revision_pointer` on an operation**: `OpSpec::new(...,
+  revision_pointer="/expected_revision")` names the input field carrying the
+  revision a caller last observed, so an agent recovering from an
+  optimistic-lock conflict knows which field to re-pin. `App::verify` reports a
+  bad one as `verify.invalid_revision_pointer`: the pointer must be RFC 6901
+  (a bare `~` is rejected; only `~0` and `~1` are escapes), must resolve
+  through declared `properties`, and must not cross or name a `writeOnly`
+  field, since a redacted value can never be read back. A revision beside a
+  secret sibling stays usable.
+
+- **A `Public` operation that can still reject a caller publishes the auth
+  codes**: `Policy::public_with` and `bind(..., authorize=...)` both raise
+  `PolicyError`, which the kernel returns as `auth.unauthorized` or
+  `auth.forbidden`. Those two codes now appear in such an operation's standard
+  fault catalog, where a catalog keyed off `access` alone had omitted them.
+  `Policy::public_unit()` on its own still publishes neither, so a plain public
+  read does not gain codes it cannot return.
+
+- **`OpMeta` and `OpSpec` each gained a field** (`revision_pointer`, plus a
+  private flag on `OpMeta`). Both stay `pub` read-only, so construction and
+  field access are unaffected, but an exhaustive pattern over either written
+  without `..` needs updating. This is the same class of change as the
+  `FaultView` field in 0.5.0.
+
 ## Migrating from 0.4 to 0.5
 
 Upgrade `z23cc/webbit` and `z23cc/webbit_native` together to `0.5.0` (and
@@ -985,7 +1025,7 @@ implementations remain source-compatible with one test-side detail (`TraceEvent.
 - **`z23cc/webbit/mcp`**: first-party Sans-IO MCP JSON-RPC 2.0 server (`2025-11-25` / `2025-06-18`), unconditional `Origin` allowlist gate, Streamable HTTP, progressive discovery meta-tools, and bounded STDIO framing + `InFlightRegistry` cancellation.
 - **`z23cc/webbit/html`**: XSS-safe `Html` builder (`text`, `el`, `fragment`, `raw_trusted`, `Html::render`), declarative WebMCP `render_op_form` (with `skip_fields` and `render_field` application slots over a read-only `FormFieldContext`), `render_document`, `page_route`, and `form_action_route`.
 - **`z23cc/webbit/testkit`**: zero-port typed `TestHarness[Env]` (with optional custom `idempotency?` store), `VirtualClock`, HTML WebMCP contract checker (`skip_fields`-aware), transport-neutral `FaultView` carrying `write_outcome`, SSE `drain_body`, `check_idempotency_store_conformance`, and three-transport replay/fault/security/privacy conformance checks.
-- **Separate experimental module — `z23cc/webbit_browser@0.1.2`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
+- **Separate experimental module — `z23cc/webbit_browser@0.1.3`**: W3C WebMCP (`document.modelContext.registerTool`) & progressive-enhancement browser bridge (`packages/webbit-browser`).
 
 ## License
 

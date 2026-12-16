@@ -1,6 +1,6 @@
 ---
 name: webbit
-description: Author, test, and verify MoonBit Agent-First HTTP + MCP services with z23cc/webbit@0.5.0, z23cc/webbit_native@0.5.0, and optional z23cc/webbit_browser@0.1.2. Use when building MoonBit APIs, MCP servers, persistent keyed writes, or WebMCP forms with Webbit.
+description: Author, test, and verify MoonBit Agent-First HTTP + MCP services with z23cc/webbit@0.6.0, z23cc/webbit_native@0.6.0, and optional z23cc/webbit_browser@0.1.3. Use when building MoonBit APIs, MCP servers, persistent keyed writes, or WebMCP forms with Webbit.
 ---
 
 # Webbit 0.4 Authoring Skill
@@ -20,13 +20,13 @@ version = "0.1.0"
 preferred_target = "native"
 
 import {
-  "z23cc/webbit@0.5.0",
-  "z23cc/webbit_native@0.5.0",
+  "z23cc/webbit@0.6.0",
+  "z23cc/webbit_native@0.6.0",
   "moonbitlang/async@0.22.11",
 }
 ```
 
-Add `"z23cc/webbit_browser@0.1.2"` only in browser JS bundles (`supported_targets = "+js"`).
+Add `"z23cc/webbit_browser@0.1.3"` only in browser JS bundles (`supported_targets = "+js"`).
 
 Split every service into three packages:
 - `<name>_api_spec/`: pure multi-target (`native` / `js` / `wasm-gc`) DTOs, errors, schemas, and `OpSpec`s. `moon.pkg`: `import { "z23cc/webbit" @wb, }`. Do not name this package `contract`.

@@ -36,6 +36,10 @@ pub struct OpMeta {
   fault_catalog : Array[@spec.Fault]
   reconcile_ops : Array[String]
   revision_pointer : String?
+  /// Whether this binding can reject a caller on authorization grounds, from
+  /// either its `Policy` grant or a per-record `authorize`. Read `access` for
+  /// who may call; read this for whether `auth.*` is reachable.
+  priv can_raise_auth_fault : Bool
 }
 
 ///|
@@ -86,30 +90,34 @@ fn unknown_write_outcome(reconcile_ops : Array[String]) -> @spec.Fault {
 
 ///|
 /// Reverse `@schema.escape_pointer_token`: `~1` -> `/` and `~0` -> `~`.
-fn unescape_pointer_token(token : String) -> String {
+/// RFC 6901 allows `~` only in those two escapes, so a bare `~` (including a
+/// trailing one) is a malformed pointer rather than a literal tilde. Returning
+/// the reason instead of silently passing it through keeps a typo from
+/// resolving to some other field, or to none at all.
+fn unescape_pointer_token(token : String) -> Result[String, String] {
   let buf = StringBuilder()
   let chars = token.to_array()
   let mut i = 0
   while i < chars.length() {
-    if chars[i] == '~' && i + 1 < chars.length() {
-      match chars[i + 1] {
-        '0' => {
-          buf.write_char('~')
-          i += 2
-          continue
-        }
-        '1' => {
-          buf.write_char('/')
-          i += 2
-          continue
-        }
-        _ => ()
+    if chars[i] == '~' {
+      if i + 1 >= chars.length() {
+        return Err("ends with a bare '~'")
       }
+      match chars[i + 1] {
+        '0' => buf.write_char('~')
+        '1' => buf.write_char('/')
+        other =>
+          return Err(
+            "contains '~\{other}', but RFC 6901 allows only '~0' and '~1'",
+          )
+      }
+      i += 2
+      continue
     }
     buf.write_char(chars[i])
     i += 1
   }
-  buf.to_string()
+  Ok(buf.to_string())
 }
 
 ///|
@@ -142,7 +150,10 @@ fn revision_pointer_defect(input_schema : Json, pointer : String) -> String? {
       first = false
       continue
     }
-    let token = unescape_pointer_token(part.to_owned())
+    let token = match unescape_pointer_token(part.to_owned()) {
+      Ok(t) => t
+      Err(reason) => return Some(reason)
+    }
     if token == "" {
       return Some("contains an empty reference token")
     }
@@ -290,6 +301,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       fault_catalog: fault_catalog.map(f => f.copy()),
       reconcile_ops: effective_reconcile_ops.copy(),
       revision_pointer: spec.revision_pointer,
+      can_raise_auth_fault: policy.can_reject || authorize is Some(_),
     }
   }
   let self_check = fn(

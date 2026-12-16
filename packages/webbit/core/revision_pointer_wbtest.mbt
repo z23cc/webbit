@@ -243,3 +243,53 @@ test "revision_pointer unescapes RFC 6901 ~1 and ~0 tokens when resolving keys" 
   let app = rev_verify_app(escaped, ("r1", "r2", "r3"), "/a~1b")
   assert_eq(app.verify(strict=true), [])
 }
+
+///|
+test "revision_pointer rejects a bare tilde instead of taking it literally" {
+  // The schema really does declare a property named `a~b`, whose only correct
+  // encoding is `/a~0b`. Passing the raw name through used to resolve too,
+  // which quietly accepted a pointer no other RFC 6901 reader would agree with.
+  let escaped : @schema.Schema[(String, String)] = @schema.object(b => {
+    let tilde = b.req("a~b", @schema.string(), value => value.0)
+    let rev = b.req("rev", @schema.string(), value => value.1)
+    r => (r.get(tilde), r.get(rev))
+  })
+  let schema = escaped.json_schema()
+  assert_eq(revision_pointer_defect(schema, "/a~0b"), None)
+  assert_eq(
+    revision_pointer_defect(schema, "/a~b"),
+    Some("contains '~b', but RFC 6901 allows only '~0' and '~1'"),
+  )
+  // A trailing `~` has no escape character after it at all.
+  assert_eq(
+    revision_pointer_defect(schema, "/rev~"),
+    Some("ends with a bare '~'"),
+  )
+  assert_eq(revision_pointer_defect(schema, "/~"), Some("ends with a bare '~'"))
+  // A malformed token is reported even when a later token would also fail, so
+  // the first defect on the path is the one an author sees.
+  assert_eq(
+    revision_pointer_defect(schema, "/a~2b/missing"),
+    Some("contains '~2', but RFC 6901 allows only '~0' and '~1'"),
+  )
+
+  // Surface through App::verify with the canonical code and message format.
+  for
+    (pointer, reason) in [
+      ("/a~b", "contains '~b', but RFC 6901 allows only '~0' and '~1'"),
+      ("/rev~", "ends with a bare '~'"),
+    ] {
+    let app = rev_verify_app(escaped, ("t1", "r1"), pointer)
+    assert_eq(app.verify(strict=true), [
+      VerifyIssue::new(
+        op_name="rev_probe",
+        code="verify.invalid_revision_pointer",
+        message="revision_pointer '\{pointer}' \{reason}",
+      ),
+    ])
+  }
+
+  // The correct encoding still verifies clean.
+  let ok = rev_verify_app(escaped, ("t1", "r1"), "/a~0b")
+  assert_eq(ok.verify(strict=true), [])
+}

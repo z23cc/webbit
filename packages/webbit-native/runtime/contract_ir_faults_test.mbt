@@ -5,6 +5,7 @@ fn catalog_fault_app(
   replay~ : @wb.ReplayPolicy = Optional,
   run~ : async (Unit, Int32) -> Int32 raise @wb.PolicyError = (_, value) =>
     value,
+  authorize? : async (Unit, Int32) -> Unit raise @wb.PolicyError,
   reconcile~ : Bool = false,
 ) -> @wb.App[Unit] {
   let app = @wb.App::new()
@@ -19,7 +20,7 @@ fn catalog_fault_app(
     input_samples=[1],
     output_samples=[1],
   )
-  app.add(@wb.bind(spec, policy, run))
+  app.add(@wb.bind(spec, policy, run, authorize?))
   let lookup : @wb.OpSpec[Unit, Int32, @wb.PolicyError] = @wb.OpSpec::new(
     name="catalog_lookup",
     summary="Look up the write result",
@@ -216,6 +217,61 @@ async test "Contract IR matches runtime validation, access, and missing-key faul
     "validation",
     principal~,
   )
+}
+
+///|
+async test "Contract IR carries the auth faults a Public operation can still return" {
+  // `access: Public` does not mean "cannot reject". A `public_with` grant and a
+  // per-record `authorize` both raise `PolicyError`, which the kernel maps to
+  // these two codes, so a catalog keyed off `access` alone leaves a generated
+  // client unable to narrow on a fault it really receives.
+  let grant_rejects = catalog_fault_app(
+    effect=ReadOnly,
+    policy=@wb.Policy::public_with((_, principal) => {
+      if principal is None {
+        raise Unauthenticated("this public read still wants a caller")
+      }
+    }),
+  )
+  assert_eq(grant_rejects.verify(strict=true), [])
+  assert_ir_runtime_fault(
+    grant_rejects,
+    grant_rejects.invoke("catalog_probe", (), None, Json::number(1)),
+    "auth.unauthorized",
+    Unauthorized,
+    "unauthorized",
+    compare_hint=false,
+  )
+
+  let authorize_rejects = catalog_fault_app(effect=ReadOnly, authorize=(_, _) => {
+    raise Forbidden("not your record")
+  })
+  assert_eq(authorize_rejects.verify(strict=true), [])
+  assert_ir_runtime_fault(
+    authorize_rejects,
+    authorize_rejects.invoke("catalog_probe", (), None, Json::number(1)),
+    "auth.forbidden",
+    Forbidden,
+    "forbidden",
+    compare_hint=false,
+  )
+
+  // A plain `public_unit` operation still publishes neither code, so the fix
+  // does not widen every public read's union.
+  let plain = catalog_fault_app(effect=ReadOnly)
+  let ir = @wb.render_contract_ir(plain, @wb.DiscoveryConfig::new())
+  guard ir is { "operations": Array(operations), .. } else {
+    fail("expected operations in the contract IR")
+  }
+  for op in operations {
+    if op is { "name": "catalog_probe", "fault_catalog": Array(catalog), .. } {
+      let codes = catalog.filter(entry => {
+        entry is { "code": String(code), .. } &&
+        (code == "auth.unauthorized" || code == "auth.forbidden")
+      })
+      assert_eq(codes.length(), 0, msg="public_unit must publish no auth code")
+    }
+  }
 }
 
 ///|

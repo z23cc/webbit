@@ -39,6 +39,125 @@ function rejectUnknownKeywords(schema: JsonObject, where: string): void {
   }
 }
 
+/**
+ * One decision about what a schema node is, shared by both walkers.
+ *
+ * `tsType` and `collectPointers` have now disagreed about a schema three times
+ * (an unconstrained map, a nullable-wrapped secret, a non-nullable `anyOf`).
+ * Each was the same defect: two walkers judging one node independently. Every
+ * rejection and every shape decision lives here, so a node either classifies
+ * once for both of them or fails the run.
+ */
+type SchemaKind =
+  | { readonly kind: "scalar"; readonly ts: string }
+  | { readonly kind: "enum"; readonly ts: string }
+  | { readonly kind: "nullable"; readonly inner: JsonObject }
+  | { readonly kind: "array"; readonly items: JsonValue }
+  | {
+      readonly kind: "object";
+      readonly props: JsonObject;
+      readonly required: ReadonlySet<string>;
+    }
+  | { readonly kind: "map"; readonly value: JsonValue };
+
+/** True for a node that addresses a single value rather than a subtree. */
+function isLeafKind(kind: SchemaKind): boolean {
+  return kind.kind === "scalar" || kind.kind === "enum";
+}
+
+function classify(node: JsonValue | undefined, where: string): SchemaKind {
+  const schema = asObject(node, where);
+  rejectUnknownKeywords(schema, where);
+
+  const inner = nullableBranch(schema);
+  if (inner !== null) return { kind: "nullable", inner };
+
+  // Only `@wb.nullable(T)` emits `anyOf` (see `schema/primitives.mbt`). Any
+  // other union would have to be projected as a TypeScript union, and a union
+  // has no single pointer set: one branch could mark a location secret while
+  // another leaves it readable, which is exactly how a `writeOnly` field used
+  // to reach `ReadablePointer`. Reject it like `$ref`.
+  if (Array.isArray(schema["anyOf"])) {
+    throw new IrError(
+      `${where}: only a nullable(T) "anyOf" is supported, not an arbitrary union. ` +
+        `Declare one concrete schema so the generated type and its pointers agree.`,
+    );
+  }
+
+  const enumValues = schema["enum"];
+  if (Array.isArray(enumValues)) {
+    if (enumValues.length === 0) {
+      throw new IrError(`${where}.enum: must list at least one value`);
+    }
+    const members = enumValues.map((value, index) =>
+      literalOf(value, `${where}.enum[${index}]`),
+    );
+    return { kind: "enum", ts: [...new Set(members)].join(" | ") };
+  }
+
+  const type = schema["type"];
+  if (typeof type !== "string") {
+    throw new IrError(`${where}: expected a string "type"`);
+  }
+  switch (type) {
+    case "string":
+      return { kind: "scalar", ts: "string" };
+    case "integer":
+    case "number":
+      return { kind: "scalar", ts: "number" };
+    case "boolean":
+      return { kind: "scalar", ts: "boolean" };
+    case "null":
+      return { kind: "scalar", ts: "null" };
+    case "array": {
+      const items = schema["items"];
+      if (items === undefined) {
+        throw new IrError(`${where}: an array schema must declare "items"`);
+      }
+      return { kind: "array", items };
+    }
+    case "object": {
+      const properties = schema["properties"];
+      const additional = schema["additionalProperties"];
+      // `@wb.map(...)` always declares a value schema and never declares
+      // `properties`. Anything else is a hand-written IR describing an object
+      // that is partly closed and partly open, which no single TypeScript type
+      // models: the old code silently kept `properties` and dropped the rest.
+      if (properties !== undefined && additional !== undefined && additional !== false) {
+        throw new IrError(
+          `${where}: declares both "properties" and an open "additionalProperties". ` +
+            `Close the object with "additionalProperties": false or declare a map alone.`,
+        );
+      }
+      if (properties !== undefined) {
+        const props = asObject(properties, `${where}.properties`);
+        const requiredRaw = schema["required"];
+        const required = new Set<string>(
+          Array.isArray(requiredRaw)
+            ? requiredRaw.filter((key): key is string => typeof key === "string")
+            : [],
+        );
+        return { kind: "object", props, required };
+      }
+      if (additional === true) {
+        // Widening this to "any JSON" would also leave its pointers unknowable,
+        // which is the one place the generated type and the pointer unions
+        // could disagree.
+        throw new IrError(
+          `${where}: "additionalProperties": true declares an unconstrained map. ` +
+            `Declare a value schema so the generated type and its pointers agree.`,
+        );
+      }
+      if (additional !== undefined && additional !== false) {
+        return { kind: "map", value: additional };
+      }
+      return { kind: "object", props: {}, required: new Set() };
+    }
+    default:
+      throw new IrError(`${where}: unsupported JSON Schema type ${JSON.stringify(type)}`);
+  }
+}
+
 /** The non-null branch of a `nullable(T)` wrapper, or `null` when not one. */
 function nullableBranch(schema: JsonObject): JsonObject | null {
   const anyOf = schema["anyOf"];
@@ -93,95 +212,48 @@ export function tsType(
   if (depth > MAX_SCHEMA_DEPTH) {
     throw new IrError(`${where}: schema nests deeper than ${MAX_SCHEMA_DEPTH} levels`);
   }
-  const schema = asObject(node, where);
-  rejectUnknownKeywords(schema, where);
-
-  const anyOf = schema["anyOf"];
-  if (Array.isArray(anyOf)) {
-    if (anyOf.length === 0) {
-      throw new IrError(`${where}.anyOf: must declare at least one branch`);
+  const classified = classify(node, where);
+  switch (classified.kind) {
+    case "scalar":
+    case "enum":
+      return classified.ts;
+    case "nullable": {
+      const inner = tsType(classified.inner, `${where}.anyOf`, depth + 1);
+      return `${inner} | null`;
     }
-    const branches = anyOf.map((branch, index) =>
-      tsType(branch, `${where}.anyOf[${index}]`, depth + 1),
-    );
-    return [...new Set(branches)].join(" | ");
-  }
-
-  const enumValues = schema["enum"];
-  if (Array.isArray(enumValues)) {
-    if (enumValues.length === 0) {
-      throw new IrError(`${where}.enum: must list at least one value`);
-    }
-    const members = enumValues.map((value, index) =>
-      literalOf(value, `${where}.enum[${index}]`),
-    );
-    return [...new Set(members)].join(" | ");
-  }
-
-  const type = schema["type"];
-  if (typeof type !== "string") {
-    throw new IrError(`${where}: expected a string "type"`);
-  }
-  switch (type) {
-    case "string":
-      return "string";
-    case "integer":
-    case "number":
-      return "number";
-    case "boolean":
-      return "boolean";
-    case "null":
-      return "null";
     case "array": {
-      const items = schema["items"];
-      if (items === undefined) {
-        throw new IrError(`${where}: an array schema must declare "items"`);
-      }
-      const element = tsType(items, `${where}.items`, depth + 1);
-      return element.includes("|") ? `readonly (${element})[]` : `readonly ${element}[]`;
+      // Always `ReadonlyArray<T>`, never `readonly T[]`: the prefix form does
+      // not nest, so `array(array(string))` produced the syntax error
+      // `readonly readonly string[][]`.
+      const element = tsType(classified.items, `${where}.items`, depth + 1);
+      return `ReadonlyArray<${element}>`;
     }
     case "object": {
-      const properties = schema["properties"];
-      const additional = schema["additionalProperties"];
-      if (properties !== undefined) {
-        const props = asObject(properties, `${where}.properties`);
-        const keys = Object.keys(props);
-        if (keys.length === 0) {
-          // A closed object with no declared property accepts nothing at all.
-          return "Readonly<Record<string, never>>";
-        }
-        const requiredRaw = schema["required"];
-        const required = new Set<string>(
-          Array.isArray(requiredRaw)
-            ? requiredRaw.filter((key): key is string => typeof key === "string")
-            : [],
+      const keys = Object.keys(classified.props);
+      if (keys.length === 0) {
+        // A closed object with no declared property accepts nothing at all.
+        return "Readonly<Record<string, never>>";
+      }
+      const lines = keys.map((key) => {
+        const member = tsType(
+          classified.props[key],
+          `${where}.properties.${key}`,
+          depth + 1,
         );
-        const lines = keys.map((key) => {
-          const member = tsType(props[key], `${where}.properties.${key}`, depth + 1);
-          const name = isIdentifierKey(key) ? key : JSON.stringify(key);
-          const optional = required.has(key) ? "" : "?";
-          return `  readonly ${name}${optional}: ${member};`;
-        });
-        return `{\n${lines.join("\n")}\n}`;
-      }
-      if (additional === true) {
-        // `@wb.map(...)` always declares a value schema, so an unconstrained
-        // map can only come from a hand-written IR. Widening it to "any JSON"
-        // would also leave its pointers unknowable, which is the one place the
-        // generated type and the pointer unions could disagree.
-        throw new IrError(
-          `${where}: "additionalProperties": true declares an unconstrained map. ` +
-            `Declare a value schema so the generated type and its pointers agree.`,
-        );
-      }
-      if (additional !== undefined && additional !== false) {
-        const value = tsType(additional, `${where}.additionalProperties`, depth + 1);
-        return `{ readonly [key: string]: ${value} }`;
-      }
-      return "Readonly<Record<string, never>>";
+        const name = isIdentifierKey(key) ? key : JSON.stringify(key);
+        const optional = classified.required.has(key) ? "" : "?";
+        return `  readonly ${name}${optional}: ${member};`;
+      });
+      return `{\n${lines.join("\n")}\n}`;
     }
-    default:
-      throw new IrError(`${where}: unsupported JSON Schema type ${JSON.stringify(type)}`);
+    case "map": {
+      const value = tsType(
+        classified.value,
+        `${where}.additionalProperties`,
+        depth + 1,
+      );
+      return `{ readonly [key: string]: ${value} }`;
+    }
   }
 }
 
@@ -207,10 +279,7 @@ function pointerType(segments: readonly PointerSegment[]): string {
     .map((segment) => {
       switch (segment.kind) {
         case "literal":
-          return `/${escapePointerToken(segment.token)
-            .replaceAll("\\", "\\\\")
-            .replaceAll("`", "\\`")
-            .replaceAll("${", "\\${")}`;
+          return `/${templateChunk(escapePointerToken(segment.token))}`;
         case "index":
           return "/${number}";
         case "key":
@@ -221,9 +290,16 @@ function pointerType(segments: readonly PointerSegment[]): string {
   return `\`${body}\``;
 }
 
+/**
+ * Pointers are keyed by the TypeScript type that renders them and carry the
+ * segments they came from. Comparing rendered text cannot decide whether two
+ * pointers overlap: a wildcard pattern renders as a backtick template while an
+ * all-literal pointer renders as a quoted string, and a literal `${` is escaped
+ * inside the template. The segments are the only faithful view.
+ */
 interface PointerSets {
-  readonly readable: Set<string>;
-  readonly writeOnly: Set<string>;
+  readonly readable: Map<string, readonly PointerSegment[]>;
+  readonly writeOnly: Map<string, readonly PointerSegment[]>;
 }
 
 /**
@@ -262,59 +338,50 @@ function collectPointers(
     throw new IrError(`${where}: schema nests deeper than ${MAX_SCHEMA_DEPTH} levels`);
   }
   const schema = asObject(node, where);
-  rejectUnknownKeywords(schema, where);
+  const classified = classify(schema, where);
   const secretHere = onSecretPath || schema["writeOnly"] === true;
 
-  if (segments.length > 0) {
+  // A `${string}` key segment matches a string *containing* `/`, so one such
+  // pattern stands in for any number of segments. Emitting an intermediate
+  // pointer under a wildcard would therefore admit paths the schema never
+  // declares, and -- when a secret sits deeper -- would admit the secret too:
+  // `/records/${string}/label` accepts `"/records/x/inner/label"`. Under a
+  // wildcard, publish leaves only.
+  const underWildcard = segments.some((segment) => segment.kind === "key");
+  if (segments.length > 0 && (!underWildcard || isLeafKind(classified))) {
     const readable = !secretHere && !containsWriteOnly(schema);
-    (readable ? into.readable : into.writeOnly).add(pointerType(segments));
+    (readable ? into.readable : into.writeOnly).set(pointerType(segments), segments);
   }
 
-  const unwrapped = nullableBranch(schema);
-  if (unwrapped !== null) {
-    // A nullable wrapper addresses the same location as its inner schema.
-    collectPointers(unwrapped, `${where}.anyOf`, segments, secretHere, into, depth + 1);
-    return;
-  }
-
-  const anyOf = schema["anyOf"];
-  if (Array.isArray(anyOf)) {
-    anyOf.forEach((branch, index) => {
+  switch (classified.kind) {
+    case "scalar":
+    case "enum":
+      return;
+    case "nullable":
+      // A nullable wrapper addresses the same location as its inner schema.
       collectPointers(
-        branch,
-        `${where}.anyOf[${index}]`,
+        classified.inner,
+        `${where}.anyOf`,
         segments,
         secretHere,
         into,
         depth + 1,
       );
-    });
-    return;
-  }
-
-  const type = schema["type"];
-  if (type === "array") {
-    const items = schema["items"];
-    if (items === undefined) {
-      throw new IrError(`${where}: an array schema must declare "items"`);
-    }
-    collectPointers(
-      items,
-      `${where}.items`,
-      [...segments, { kind: "index" }],
-      secretHere,
-      into,
-      depth + 1,
-    );
-    return;
-  }
-  if (type === "object") {
-    const properties = schema["properties"];
-    if (properties !== undefined) {
-      const props = asObject(properties, `${where}.properties`);
-      for (const key of Object.keys(props)) {
+      return;
+    case "array":
+      collectPointers(
+        classified.items,
+        `${where}.items`,
+        [...segments, { kind: "index" }],
+        secretHere,
+        into,
+        depth + 1,
+      );
+      return;
+    case "object":
+      for (const key of Object.keys(classified.props)) {
         collectPointers(
-          props[key],
+          classified.props[key],
           `${where}.properties.${key}`,
           [...segments, { kind: "literal", token: key }],
           secretHere,
@@ -323,26 +390,97 @@ function collectPointers(
         );
       }
       return;
-    }
-    // `additionalProperties: true` cannot reach here: `tsType` rejects an
-    // unconstrained map before any pointer is collected.
-    const additional = schema["additionalProperties"];
-    if (additional !== undefined && additional !== false && additional !== true) {
+    case "map": {
+      const keyed = [...segments, { kind: "key" } as const];
+      // Once any part of a map's value is secret, the wildcard cannot separate
+      // the secret from its readable siblings, because the one pattern that
+      // would address them shares a prefix with the secret's. Publish the whole
+      // keyed location as write-only and stop, which is conservative: a caller
+      // can still address the value, and nothing inside it is ever called
+      // readable.
+      if (secretHere || containsWriteOnly(classified.value)) {
+        into.writeOnly.set(pointerType(keyed), keyed);
+        return;
+      }
       collectPointers(
-        additional,
+        classified.value,
         `${where}.additionalProperties`,
-        [...segments, { kind: "key" }],
+        keyed,
         secretHere,
         into,
         depth + 1,
       );
+      return;
     }
   }
 }
 
-function unionOrNever(members: ReadonlySet<string>): string {
+/** Whether one concrete (non-`key`) segment can match another. */
+function segmentsAgree(a: PointerSegment, b: PointerSegment): boolean {
+  if (a.kind === "literal" && b.kind === "literal") return a.token === b.token;
+  if (a.kind === "index" && b.kind === "index") return true;
+  // `${number}` against a literal matches only a literal that is itself digits.
+  if (a.kind === "literal") return /^[0-9]+$/.test(a.token);
+  if (b.kind === "literal") return /^[0-9]+$/.test(b.token);
+  return false;
+}
+
+/**
+ * Whether some pointer string matches both patterns.
+ *
+ * `key` renders as `${string}`, which matches a string containing `/`, so it
+ * absorbs one *or more* segments; `index` renders as `${number}` and matches
+ * exactly one. That makes this ordinary wildcard matching rather than a
+ * position-by-position comparison, which would miss an overlap between
+ * patterns of different lengths.
+ */
+function patternsOverlap(
+  a: readonly PointerSegment[],
+  b: readonly PointerSegment[],
+  i = 0,
+  j = 0,
+): boolean {
+  if (i === a.length && j === b.length) return true;
+  if (i === a.length || j === b.length) return false;
+  const sa = a[i]!;
+  const sb = b[j]!;
+  if (sa.kind === "key" || sb.kind === "key") {
+    return (
+      // each wildcard absorbs this segment and both advance
+      patternsOverlap(a, b, i + 1, j + 1) ||
+      // or one keeps absorbing further segments
+      (sa.kind === "key" && patternsOverlap(a, b, i, j + 1)) ||
+      (sb.kind === "key" && patternsOverlap(a, b, i + 1, j))
+    );
+  }
+  return segmentsAgree(sa, sb) && patternsOverlap(a, b, i + 1, j + 1);
+}
+
+/**
+ * Reject any readable pattern that could also match a write-only location.
+ *
+ * `collectPointers` already makes this unreachable by construction, so this is
+ * a backstop against a future change reintroducing the overlap -- including the
+ * case the construction rule exists for, a wildcard pattern that swallows a
+ * deeper secret.
+ */
+function assertDisjointPointers(opName: string, pointers: PointerSets): void {
+  for (const [readable, readableSegments] of pointers.readable) {
+    for (const [secret, secretSegments] of pointers.writeOnly) {
+      if (patternsOverlap(readableSegments, secretSegments)) {
+        throw new IrError(
+          `operation ${opName}: readable pointer ${readable} can also match the ` +
+            `write-only pointer ${secret}. Mark the whole location secret ` +
+            `instead of one part of it.`,
+        );
+      }
+    }
+  }
+}
+
+function unionOrNever(members: ReadonlyMap<string, unknown>): string {
   if (members.size === 0) return "never";
-  return [...members].join(" | ");
+  return [...members.keys()].join(" | ");
 }
 
 function pascalCase(name: string): string {
@@ -353,17 +491,61 @@ function pascalCase(name: string): string {
     .join("");
 }
 
+/** The suffixes `generate` appends to a stem to name one operation's types. */
+const STEM_SUFFIXES = ["Input", "Output", "FaultCode"] as const;
+
+/**
+ * Every name the fixed sections of the module declare at the top level.
+ *
+ * `is_wire_safe_tool_name` accepts names this generator cannot use verbatim: an
+ * operation called `secret` would declare a second `SecretInput`, and one
+ * starting with a digit would declare `2faVerifyInput`, which is not an
+ * identifier. Both are legal to register, so they are the generator's problem.
+ */
+const RESERVED_TOP_LEVEL: ReadonlySet<string> = new Set([
+  "WebbitJson",
+  "Effect",
+  "ReplayPolicy",
+  "WriteOutcome",
+  "ServiceInfo",
+  "service",
+  "Operations",
+  "OpName",
+  "Input",
+  "Output",
+  "FaultCode",
+  "ReadablePointer",
+  "WriteOnlyPointer",
+  "InputPointer",
+  "SecretInput",
+  "ReconcileOp",
+  "RevisionPointer",
+  "HttpBinding",
+  "McpBinding",
+  "FaultDescriptor",
+  "OpHandle",
+  "operations",
+  "opNames",
+  "OpHandleOf",
+]);
+
 /** Map each operation name to a collision-free TypeScript identifier stem. */
 function identifierStems(operations: readonly OperationIr[]): Map<string, string> {
   const stems = new Map<string, string>();
   const taken = new Map<string, string>();
   for (const op of operations) {
-    const stem = pascalCase(op.name);
-    if (stem === "") {
+    const base = pascalCase(op.name);
+    if (base === "") {
       throw new IrError(
         `operation ${JSON.stringify(op.name)} has no alphanumeric characters to build a type name from`,
       );
     }
+    // Prefix before the uniqueness check, so `secret` and `op_secret` collide
+    // loudly instead of one of them silently winning.
+    const needsPrefix =
+      /^[0-9]/.test(base) ||
+      STEM_SUFFIXES.some((suffix) => RESERVED_TOP_LEVEL.has(`${base}${suffix}`));
+    const stem = needsPrefix ? `Op${base}` : base;
     const clash = taken.get(stem);
     if (clash !== undefined) {
       throw new IrError(
@@ -375,6 +557,61 @@ function identifierStems(operations: readonly OperationIr[]): Map<string, string
     stems.set(op.name, stem);
   }
   return stems;
+}
+
+// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR. Built from code
+// points rather than written literally: a raw one of these ends a line as far
+// as the JavaScript lexer is concerned, so writing it into this file's own
+// regular expressions would be the very bug these constants exist to prevent.
+const LINE_SEP = String.fromCharCode(0x2028);
+const PARA_SEP = String.fromCharCode(0x2029);
+const ONE_LINE = new RegExp(`[\\r\\n${LINE_SEP}${PARA_SEP}]+`, "g");
+
+/**
+ * Collapse a value to one line before it goes into a `//` comment. A newline
+ * would end the comment and hand the rest of the value to the compiler as code.
+ */
+function commentText(value: string): string {
+  return value.replace(ONE_LINE, " ");
+}
+
+/**
+ * Escape a string for the inside of a template literal. `JSON.stringify` covers
+ * `\`, `\r`, `\n` and every other C0 control character in one pass; the three
+ * remaining cases are template-literal-specific or are line terminators JSON
+ * leaves raw.
+ */
+function templateChunk(text: string): string {
+  return JSON.stringify(text)
+    .slice(1, -1)
+    .replaceAll("`", "\\`")
+    .replaceAll("${", "\\${")
+    .replaceAll(LINE_SEP, "\\u2028")
+    .replaceAll(PARA_SEP, "\\u2029");
+}
+
+/**
+ * Check the finished module for a duplicate top-level export.
+ *
+ * `RESERVED_TOP_LEVEL` is a hand list and will rot the moment a fixed section
+ * gains an export. This reads the real output instead, so the rot surfaces as
+ * a failed run rather than as a generated file that does not compile.
+ */
+function assertNoDuplicateDeclarations(source: string): void {
+  const declared = new Map<string, number>();
+  for (const match of source.matchAll(/^export (?:type|interface|const) (\w+)/gm)) {
+    const name = match[1]!;
+    declared.set(name, (declared.get(name) ?? 0) + 1);
+  }
+  const duplicates = [...declared]
+    .filter(([, count]) => count > 1)
+    .map(([name]) => name);
+  if (duplicates.length > 0) {
+    throw new IrError(
+      `generated module declares ${duplicates.join(", ")} more than once. ` +
+        `An operation name collides with a fixed export; extend RESERVED_TOP_LEVEL.`,
+    );
+  }
 }
 
 function literalArray(values: readonly string[]): string {
@@ -400,9 +637,11 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
 
   push("// Generated by webbit-tsgen from a webbit Contract IR document.");
   push("// Do not edit: regenerate it from the running service instead.");
-  push(`// service: ${ir.service.title} ${ir.service.version}`);
+  push(
+    `// service: ${commentText(ir.service.title)} ${commentText(ir.service.version)}`,
+  );
   if (options.source !== undefined) {
-    push(`// source:  ${options.source}`);
+    push(`// source:  ${commentText(options.source)}`);
   }
   push(`// ir_version: ${ir.irVersion}`);
   push();
@@ -437,7 +676,7 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
   for (const op of operations) {
     const stem = stems.get(op.name)!;
     const at = `operation ${op.name}`;
-    push(`/** ${op.summary.replaceAll("*/", "*\\/")} */`);
+    push(`/** ${commentText(op.summary).replaceAll("*/", "*\\/")} */`);
     push(`export type ${stem}Input = ${tsType(op.inputSchema, `${at}.input_schema`)};`);
     push();
     push(
@@ -463,7 +702,7 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
   push("export interface Operations {");
   for (const op of operations) {
     const stem = stems.get(op.name)!;
-    const pointers: PointerSets = { readable: new Set(), writeOnly: new Set() };
+    const pointers: PointerSets = { readable: new Map(), writeOnly: new Map() };
     collectPointers(
       op.inputSchema,
       `operation ${op.name}.input_schema`,
@@ -471,17 +710,19 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
       false,
       pointers,
     );
-    // One location can only be on one side of the redaction boundary. A schema
-    // that claims both (an `anyOf` with a secret branch and a plain one) is
-    // ambiguous, and resolving it either way would be a guess.
-    const bothSides = [...pointers.readable].filter((pointer) =>
-      pointers.writeOnly.has(pointer),
-    );
-    if (bothSides.length > 0) {
-      throw new IrError(
-        `operation ${op.name}: ${bothSides.join(", ")} is declared both readable and ` +
-          `write-only. Mark the whole location secret instead of one branch of it.`,
-      );
+    assertDisjointPointers(op.name, pointers);
+    // A revision pointer the caller cannot read back is useless, and one that
+    // names no declared field is a typo. `App::verify` already rejects both,
+    // so this only fires on a hand-written or tampered IR -- which is exactly
+    // the case where a secret could otherwise reach `RevisionPointer`.
+    if (op.revisionPointer !== null) {
+      const literal = JSON.stringify(op.revisionPointer);
+      if (!pointers.readable.has(literal)) {
+        throw new IrError(
+          `operation ${op.name}: revision_pointer ${literal} is not a readable input ` +
+            `pointer. It must name a declared field the service can hand back.`,
+        );
+      }
     }
     const entry = [
       `readonly input: ${stem}Input;`,
@@ -646,5 +887,7 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
   push("export type OpHandleOf<N extends OpName> = (typeof operations)[N];");
   push();
 
-  return out.join("\n") + "\n";
+  const source = out.join("\n") + "\n";
+  assertNoDuplicateDeclarations(source);
+  return source;
 }

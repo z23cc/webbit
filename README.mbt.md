@@ -1,7 +1,7 @@
 # Webbit
 
 [![CI](https://github.com/z23cc/webbit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/z23cc/webbit/actions/workflows/ci.yml)
-[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.5.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-z23cc%2Fwebbit%400.6.0-blue)](https://mooncakes.io/docs/z23cc/webbit)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 **English** | [简体中文](README_zh.md)
@@ -46,7 +46,7 @@ Requires MoonBit `1.0-rc2`.
 
 ### Clone the production starter (recommended)
 
-For a ready-to-run service using Mooncakes `0.5.0` with a NUL-safe atomic
+For a ready-to-run service using Mooncakes `0.6.0` with a NUL-safe atomic
 SQLite `IdempotencyStore`, pre-replay ACL revocation, `RuntimeObserver`,
 `serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification, start from
 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter):
@@ -60,10 +60,10 @@ moon test --target native
 ### Add to an existing MoonBit module
 
 ```sh
-moon add z23cc/webbit@0.5.0
-moon add z23cc/webbit_native@0.5.0
+moon add z23cc/webbit@0.6.0
+moon add z23cc/webbit_native@0.6.0
 # Optional experimental JS browser WebMCP bridge:
-moon add z23cc/webbit_browser@0.1.2
+moon add z23cc/webbit_browser@0.1.3
 ```
 
 Then follow [Author one operation](packages/webbit/README.mbt.md#author-one-operation)
@@ -75,7 +75,7 @@ core guide.
 Point Claude Code, Codex, Cursor, or another coding agent at
 [`skills/webbit/SKILL.md`](skills/webbit/SKILL.md) (also bundled in
 [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)). It gives
-agents the exact `0.5.0` package layout, schema idioms, replay patterns, and
+agents the exact `0.6.0` package layout, schema idioms, replay patterns, and
 verification loop so new services compile on the first pass.
 
 ## One operation, two clients
@@ -216,7 +216,7 @@ self-contained stock example alongside the local candidate archive:
 moon check --target native
 python3 scripts/verify_packages.py
 demo=$(mktemp -d)
-unzip -q _build/candidates/z23cc-webbit-0.5.0.zip -d "$demo/webbit"
+unzip -q _build/candidates/z23cc-webbit-0.6.0.zip -d "$demo/webbit"
 unzip -q _build/stock-example.zip -d "$demo"
 (cd "$demo" && moon test --target native stock/server)
 echo "$demo/stock"
@@ -229,7 +229,7 @@ for the handler.
 
 ### Keep a write across restarts
 
-For a cloneable project template consuming public Mooncakes `0.5.0` with a
+For a cloneable project template consuming public Mooncakes `0.6.0` with a
 NUL-safe atomic SQLite `IdempotencyStore`, pre-replay resource ACL revocation,
 `RuntimeObserver`, `serve_graceful`, and `SIGKILL`/`SIGTERM` CI verification,
 start from **[`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)**.
@@ -311,9 +311,9 @@ For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progres
 
 | Module | Version | Targets | Role |
 | --- | --- | --- | --- |
-| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.5.0` | `native`, `js`, `wasm-gc` | Zero-dependency, zero-`extern "js"` core (`@wb` facade for schemas, specs, policies, HTTP, MCP, HTML; separate [`testkit`](packages/webbit/testkit)). |
-| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.5.0` | `native` | `moonbitlang/async` HTTP/1.1 & MCP STDIO runtime, [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability), [startup checks](packages/webbit-native/README.mbt.md#startup-checks), [timeouts & `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown), and [stock listener guide](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example). |
-| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.2` | `js` (portable core on all targets) | Experimental `0.x` W3C WebMCP and progressive-enhancement browser bridge, decoupled from the core API freeze. |
+| [`z23cc/webbit`](packages/webbit/README.mbt.md) | `0.6.0` | `native`, `js`, `wasm-gc` | Zero-dependency, zero-`extern "js"` core (`@wb` facade for schemas, specs, policies, HTTP, MCP, HTML; separate [`testkit`](packages/webbit/testkit)). |
+| [`z23cc/webbit_native`](packages/webbit-native/README.mbt.md) | `0.6.0` | `native` | `moonbitlang/async` HTTP/1.1 & MCP STDIO runtime, [`RuntimeObserver`](packages/webbit-native/README.mbt.md#runtime-observability), [startup checks](packages/webbit-native/README.mbt.md#startup-checks), [timeouts & `serve_graceful`](packages/webbit-native/README.mbt.md#http-time-limits-and-shutdown), and [stock listener guide](packages/webbit-native/README.mbt.md#serve-the-keyed-stock-example). |
+| [`z23cc/webbit_browser`](packages/webbit-browser/README.mbt.md) | `0.1.3` | `js` (portable core on all targets) | Experimental `0.x` W3C WebMCP and progressive-enhancement browser bridge, decoupled from the core API freeze. |
 
 The [Issues app](examples/issues) lives as a standalone top-level module
 (`z23cc/issues_example`) in this repository. The native archive ships only the
@@ -331,23 +331,24 @@ can break callers under `--deny-warn`. Changes that break these uses belong in
 a new minor release with migration guidance. `z23cc/webbit_browser` is an
 independent experimental `0.x` module.
 
-Upgrading from `0.4.x` to `0.5.0` is source-compatible, except that the
-read-only `testkit` `FaultView` gained a field, so an exhaustive pattern over
-it written without `..` needs updating. Every `Fault` now
-publishes its `write_outcome` on the wire, and an unreadable write result
-reports `Unknown` instead of claiming the write was refused, so an agent can
-tell a safe retry from one that must reconcile first. It also adds the neutral
-HTTP projection kernel (`project_http_request`, `build_op_http_request`,
-`QueryOmissionPolicy`, `parse_fault_json(..., effect?)` and `http.*` codes),
-per-field HTML form slots (`render_op_form(..., skip_fields?, render_field?)`
-with `FormFieldContext`), and `testkit` coverage for both
-(`check_webmcp_form_contract(..., skip_fields?)`, `FaultView.write_outcome`).
-See the
-[0.4 to 0.5 migration guide](packages/webbit/README.mbt.md#migrating-from-04-to-05).
+Upgrading from `0.5.x` to `0.6.0` is source-compatible, except that the
+read-only `OpMeta` and `OpSpec` each gained a field, so an exhaustive pattern
+over either written without `..` needs updating. A `Public` operation bound with
+`Policy::public_with` or `bind(..., authorize=...)` now publishes
+`auth.unauthorized` and `auth.forbidden` in its standard fault catalog, because
+both can still turn a caller away; `Policy::public_unit()` alone publishes
+neither. The series adds the pure three-target `Contract IR` export
+(`render_contract_ir`, `contract_ir_version`), which keeps every registered
+operation including MCP-only ones, and the optional `revision_pointer` on
+`OpSpec::new`. `App::verify` checks that pointer as
+`verify.invalid_revision_pointer`, rejecting one that crosses or names a
+`writeOnly` field and one carrying a bare `~`. See the
+[0.5 to 0.6 migration guide](packages/webbit/README.mbt.md#migrating-from-05-to-06)
+and the [0.4 to 0.5 guide](packages/webbit/README.mbt.md#migrating-from-04-to-05).
 
 The [API baseline](scripts/fixtures/api/README.md) records packaged public
-declarations by target and package (`0.5.sha256`, retaining `0.1.sha256`
-through `0.4.sha256`). Updating a generated interface alone cannot
+declarations by target and package (`0.6.sha256`, retaining `0.1.sha256`
+through `0.5.sha256`). Updating a generated interface alone cannot
 change this baseline. Review each difference for compatibility before accepting
 new checksums. `z23cc/webbit_browser` is verified separately via its own
 `.mbti` snapshots.

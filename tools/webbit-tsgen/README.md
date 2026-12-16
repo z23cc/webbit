@@ -57,7 +57,24 @@ anywhere in its subtree. Both halves matter: under a `.secret()` object every
 pointer is write-only, and `@wb.nullable(secret)` emits
 `anyOf: [{.., writeOnly: true}, null]` with no marker on the wrapper, so judging
 a location by its own node alone would readmit a redacted value. A location that
-somehow claims both sides fails the run rather than being guessed at.
+somehow claims both sides fails the run rather than being guessed at. That last
+check compares pointer *segments*, not rendered text: a wildcard pattern renders
+as a backtick template while an all-literal pointer renders as a quoted string,
+so comparing the text would never line the two up.
+
+A dynamic `@wb.map(...)` key becomes a `${string}` segment, and `${string}`
+matches a string *containing* `/` — one such segment stands in for any number of
+them. A readable `` `/records/${string}/label` `` would therefore also accept
+`"/records/x/inner/label"`. So under a wildcard key the generator publishes
+**leaves only**, and the moment anything inside a map's value is `writeOnly` it
+publishes just the keyed location `` `/records/${string}` ``, as write-only, and
+descends no further. The cost is that a readable field sitting beside a secret
+one *inside a map value* is not individually addressable; the benefit is that no
+readable pattern can ever swallow a secret. Array indices need no such care:
+`${number}` never matches a `/`.
+
+A `revision_pointer` must name a readable pointer. `App::verify` already
+guarantees this, so the check only fires on a hand-written or tampered IR.
 
 Assigning a write-only pointer to `ReadablePointer` is a compile error:
 
@@ -70,11 +87,19 @@ const leaked: ReadablePointer<"tasks_create"> = "/audit_note";    // TS2322
 ### What it refuses to do
 
 An unrecognized `type`, `$ref`, any other keyword `webbit/schema` does not emit,
-or an unconstrained `"additionalProperties": true` map **fails the run**.
-Emitting `unknown` instead would hand a client a type that still compiles
-against a backend it no longer matches — the exact drift the IR exists to catch
-— and an unconstrained map is the one shape whose generated type would still
-look usable while its pointers were unknowable.
+an unconstrained `"additionalProperties": true` map, an object declaring both
+`properties` and an open `additionalProperties`, or an `anyOf` that is not a
+`nullable(T)` wrapper all **fail the run**. Emitting `unknown` instead would
+hand a client a type that still compiles against a backend it no longer matches
+— the exact drift the IR exists to catch. The last two are worse than imprecise:
+a half-open object was being silently treated as closed, and an arbitrary union
+has no single pointer set, so one branch could mark a location secret while
+another left it readable.
+
+Every one of these decisions lives in a single `classify` function that both the
+type walker and the pointer walker consume. They had disagreed about a schema
+three times — each time because two walkers judged one node independently — so a
+node now either classifies once for both of them or fails the run.
 
 Cross-field `Schema::refine` predicates are deliberately absent from the IR:
 they stay on the server and report through RFC 6901 `field_errors`.

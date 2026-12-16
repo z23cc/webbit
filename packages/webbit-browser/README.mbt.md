@@ -9,7 +9,7 @@ progressive-enhancement browser bridge for `z23cc/webbit`.
 
 ## Usage
 
-Import `"z23cc/webbit_browser@0.1.2"` alongside `"z23cc/webbit@0.5.0"` in a
+Import `"z23cc/webbit_browser@0.1.3"` alongside `"z23cc/webbit@0.6.0"` in a
 browser module (`supported_targets = "+js"`):
 
 ```text

@@ -88,6 +88,64 @@ test "a dead replay policy is published only for the shape that can still return
 }
 
 ///|
+/// Bind the same probe under a policy that is `Public` but can still reject a
+/// caller, so the catalog is driven by what the binding can raise rather than
+/// by `access` alone.
+fn public_catalog_codes(
+  rejecting_grant~ : Bool,
+  authorize~ : Bool,
+) -> Array[String] {
+  let app : App[Unit] = App::new()
+  let spec = catalog_spec(name="probe", effect=ReadOnly, replay=Optional)
+  let policy : Policy[Unit, Unit] = if rejecting_grant {
+    Policy::public_with((_, principal) => {
+      if principal is None {
+        raise Unauthenticated("this public read still wants a caller")
+      }
+    })
+  } else {
+    Policy::public_unit()
+  }
+  if authorize {
+    app.add(
+      bind(spec, policy, (_, value) => value.length(), authorize=(_, _) => {
+        raise Forbidden("not your record")
+      }),
+    )
+  } else {
+    app.add(bind(spec, policy, (_, value) => value.length()))
+  }
+  app.all_ops()[0].standard_fault_catalog().map(f => f.code)
+}
+
+///|
+test "a public operation that can still reject a caller publishes the auth codes" {
+  // `access` says who may call; it does not say whether the grant or a
+  // per-record `authorize` can turn a caller away. Both of those return
+  // `auth.unauthorized` / `auth.forbidden` on a `Public` operation, and a
+  // client generated from a catalog missing them cannot narrow on the codes
+  // it actually receives.
+  let plain = public_catalog_codes(rejecting_grant=false, authorize=false)
+  assert_eq(plain, ["input.invalid", "internal.output_contract"])
+
+  let expected = [
+    "input.invalid", "auth.unauthorized", "auth.forbidden", "internal.output_contract",
+  ]
+  assert_eq(
+    public_catalog_codes(rejecting_grant=true, authorize=false),
+    expected,
+  )
+  assert_eq(
+    public_catalog_codes(rejecting_grant=false, authorize=true),
+    expected,
+  )
+  assert_eq(
+    public_catalog_codes(rejecting_grant=true, authorize=true),
+    expected,
+  )
+}
+
+///|
 test "the catalog never publishes a code a caller cannot receive" {
   // `abandon_failed` reaches `TraceEvent.cause_code` only.
   for effect in [@spec.Effect::ReadOnly, Mutating, Destructive] {

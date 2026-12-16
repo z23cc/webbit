@@ -4,12 +4,17 @@
 pub struct Policy[Env, C] {
   access : @spec.Access
   priv grant_fn : async (Env, Principal?) -> C raise PolicyError
+  /// Whether `grant_fn` can raise `PolicyError` at all. `access` alone does not
+  /// answer this: a `Public` operation whose grant rejects a caller still
+  /// returns `auth.unauthorized` / `auth.forbidden`, and its published fault
+  /// catalog has to say so.
+  priv can_reject : Bool
 }
 
 ///|
 /// Public policy allowing anonymous and authenticated callers with `Unit` capability.
 pub fn[Env] Policy::public_unit() -> Policy[Env, Unit] {
-  { access: Public, grant_fn: (_, _) => (), }
+  { access: Public, grant_fn: (_, _) => (), can_reject: false, }
 }
 
 ///|
@@ -17,7 +22,7 @@ pub fn[Env] Policy::public_unit() -> Policy[Env, Unit] {
 pub fn[Env, C] Policy::public_with(
   grant : async (Env, Principal?) -> C raise PolicyError,
 ) -> Policy[Env, C] {
-  { access: Public, grant_fn: grant, }
+  { access: Public, grant_fn: grant, can_reject: true, }
 }
 
 ///|
@@ -34,6 +39,7 @@ pub fn[Env, C] Policy::authenticated(
         Some(p) => grant(env, p)
       }
     },
+    can_reject: true,
   }
 }
 

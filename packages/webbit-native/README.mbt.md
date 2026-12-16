@@ -143,8 +143,8 @@ combining SQLite atomic receipts, `RuntimeObserver`, and `serve_graceful`, see
 
 ## Install from Mooncakes or consume local candidate archives
 
-Install the published modules from Mooncakes with `moon add z23cc/webbit@0.5.0`
-and `moon add z23cc/webbit_native@0.5.0` in your application module. Keep
+Install the published modules from Mooncakes with `moon add z23cc/webbit@0.6.0`
+and `moon add z23cc/webbit_native@0.6.0` in your application module. Keep
 the versions in sync. Note for maintainers: when publishing a module with
 external dependencies (such as `z23cc/webbit_native`), run `moon publish`
 without `--frozen` because Moon's extracted package check syncs `.mooncakes/`.
@@ -158,8 +158,8 @@ Use the module names from the manifests, including the underscore in
 
 ```text
 import {
-  "z23cc/webbit@0.5.0",
-  "z23cc/webbit_native@0.5.0",
+  "z23cc/webbit@0.6.0",
+  "z23cc/webbit_native@0.6.0",
   "moonbitlang/async@0.22.11",
 }
 ```
@@ -204,8 +204,8 @@ name = "demo/stock"
 version = "0.1.0"
 
 import {
-  "z23cc/webbit@0.5.0",
-  "z23cc/webbit_native@0.5.0",
+  "z23cc/webbit@0.6.0",
+  "z23cc/webbit_native@0.6.0",
   "moonbitlang/async@0.22.11",
 }
 ```

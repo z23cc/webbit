@@ -972,6 +972,365 @@ export { ok, bad };
       `exit ${exitCode}, expected one ${item.code} on bad.ts:${expected}, got ${JSON.stringify(errors)}`,
     );
   }
+
+  // -------------------------------------------------------------------------
+  process.stdout.write(
+    "\nwebbit-tsgen: contract shapes that are legal to register but were generated wrong\n",
+  );
+
+  /** One synthetic op, so a case states only the schema it is about. */
+  const probeOp = (
+    name: string,
+    inputSchema: JsonValue,
+    extra: Readonly<Record<string, JsonValue>> = {},
+  ): JsonValue => ({
+    name,
+    toolset: "probe",
+    summary: "Probe",
+    effect: "read_only",
+    idempotent: true,
+    replay: "optional",
+    reconcile_ops: [],
+    revision_pointer: null,
+    access: { kind: "public", scopes: [] },
+    http: null,
+    mcp: null,
+    webmcp: null,
+    input_schema: inputSchema,
+    output_schema: { type: "boolean" },
+    fault_catalog: [],
+    ...extra,
+  });
+
+  const probeIr = (
+    operations: readonly JsonValue[],
+    title = "Probe",
+  ): JsonValue => ({
+    ir_version: 1,
+    service: {
+      title,
+      version: "0.1.0",
+      description: "Synthetic IR for one generator shape",
+      server_url: null,
+    },
+    operations,
+  });
+
+  const closed = (properties: JsonValue, required: readonly string[]): JsonValue => ({
+    type: "object",
+    properties,
+    required,
+    additionalProperties: false,
+  });
+
+  const expectIrError = (label: string, build: () => unknown, needle: string): void => {
+    try {
+      build();
+      fail(label, "expected an IrError, but generation succeeded");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      check(label, message.includes(needle), `IrError message was: ${message}`);
+    }
+  };
+
+  // --- P1-1: identifiers and nesting that are legal on the wire -------------
+  const CR = String.fromCharCode(13);
+  const shapesIr = probeIr(
+    [
+      probeOp(
+        "2fa_verify",
+        closed({ grid: { type: "array", items: { type: "array", items: { type: "string" } } } }, [
+          "grid",
+        ]),
+      ),
+      probeOp("secret", closed({ token: { type: "string" } }, ["token"])),
+      probeOp(
+        "cr_key",
+        closed(
+          {
+            items: {
+              type: "array",
+              items: closed({ [`a${CR}b`]: { type: "string" } }, [`a${CR}b`]),
+            },
+          },
+          ["items"],
+        ),
+      ),
+    ],
+    `Probe${String.fromCharCode(10)}Injected`,
+  );
+  const shapesTs = generate(parseContractIr(shapesIr), {
+    source: `synthetic${String.fromCharCode(10)}source`,
+  });
+
+  check(
+    "a nested array emits ReadonlyArray<...> rather than unparsable `readonly readonly T[][]`",
+    shapesTs.includes("readonly grid: ReadonlyArray<ReadonlyArray<string>>;") &&
+      !shapesTs.includes("readonly readonly"),
+    "expected a nested ReadonlyArray, got:\n" +
+      shapesTs.split("\n").filter((line) => line.includes("grid")).join("\n"),
+  );
+  check(
+    "an operation name starting with a digit gets an identifier-safe stem",
+    shapesTs.includes("export type Op2faVerifyInput = {") &&
+      shapesTs.includes("export type Op2faVerifyFaultCode = never;"),
+    "expected Op2faVerify* declarations",
+  );
+  check(
+    "an operation named `secret` does not redeclare the fixed SecretInput export",
+    shapesTs.includes("export type OpSecretInput = {") &&
+      shapesTs.match(/^export interface SecretInput<N extends OpName> \{$/m) !== null &&
+      shapesTs.match(/^export type SecretInput/m) === null,
+    "expected OpSecretInput beside the single fixed SecretInput interface",
+  );
+  check(
+    "a newline in the service title cannot break out of the banner comment",
+    shapesTs.includes("// service: Probe Injected 0.1.0") &&
+      shapesTs.includes("// source:  synthetic source"),
+    "expected one-line banner comments, got:\n" +
+      shapesTs.split("\n").slice(0, 6).join("\n"),
+  );
+  check(
+    "a carriage return in a key is escaped as \\r, not normalized to a newline",
+    shapesTs.includes("`/items/${number}/a\\rb`") &&
+      !shapesTs.includes("`/items/${number}/a\\nb`"),
+    "expected a \\r escape inside the template-literal pointer",
+  );
+
+  expectIrError(
+    "two operation names that collapse to the same prefixed stem are rejected",
+    () =>
+      generate(
+        parseContractIr(
+          probeIr([
+            probeOp("secret", closed({ token: { type: "string" } }, ["token"])),
+            probeOp("op_secret", closed({ token: { type: "string" } }, ["token"])),
+          ]),
+        ),
+      ),
+    "both produce the type name OpSecret",
+  );
+
+  // --- P1-2: maps, unions and half-open objects -----------------------------
+  const mapIr = probeIr([
+    probeOp(
+      "maps",
+      closed(
+        {
+          // A map whose values hold a secret beside a readable sibling.
+          records: {
+            type: "object",
+            additionalProperties: closed(
+              { label: { type: "string" }, token: { type: "string", writeOnly: true } },
+              ["label", "token"],
+            ),
+          },
+          // A map whose secret sits one level deeper. This is the shape that
+          // makes the wildcard dangerous: a readable `/nested/${string}/label`
+          // would also match "/nested/k/inner/label", which is the secret.
+          nested: {
+            type: "object",
+            additionalProperties: closed(
+              {
+                label: { type: "string" },
+                inner: closed({ label: { type: "string", writeOnly: true } }, [
+                  "label",
+                ]),
+              },
+              ["label", "inner"],
+            ),
+          },
+          // The same shape with nothing secret in it.
+          clean: {
+            type: "object",
+            additionalProperties: closed({ label: { type: "string" } }, ["label"]),
+          },
+        },
+        ["records", "nested", "clean"],
+      ),
+    ),
+  ]);
+  const mapTs = generate(parseContractIr(mapIr), { source: "synthetic map IR" });
+  check(
+    "a map holding a secret publishes only the keyed location, as write-only",
+    mapTs.includes("`/records/${string}`") &&
+      !mapTs.includes("`/records/${string}/label`") &&
+      !mapTs.includes("`/records/${string}/token`"),
+    "expected one write-only keyed pointer for the secret-bearing map",
+  );
+  check(
+    "a map whose secret sits one level deeper is sealed at the keyed location",
+    mapTs.includes("`/nested/${string}`") &&
+      !mapTs.includes("`/nested/${string}/label`") &&
+      !mapTs.includes("`/nested/${string}/inner/label`"),
+    "expected the nested-secret map to publish no leaf a wildcard could widen",
+  );
+  check(
+    "a secret-free map publishes its leaves, not the keyed prefix",
+    mapTs.includes("`/clean/${string}/label`") && !mapTs.includes("`/clean/${string}`;"),
+    "expected leaf pointers and no bare keyed prefix for the clean map",
+  );
+
+  expectIrError(
+    "a non-nullable anyOf is rejected instead of merging two pointer sets",
+    () =>
+      generate(
+        parseContractIr(
+          probeIr([
+            probeOp(
+              "union",
+              closed(
+                { either: { anyOf: [{ type: "string" }, { type: "integer" }] } },
+                ["either"],
+              ),
+            ),
+          ]),
+        ),
+      ),
+    "only a nullable(T) \"anyOf\" is supported",
+  );
+  expectIrError(
+    "an object that is both closed and open is rejected instead of silently closed",
+    () =>
+      generate(
+        parseContractIr(
+          probeIr([
+            probeOp("half_open", {
+              type: "object",
+              properties: { known: { type: "string" } },
+              required: ["known"],
+              additionalProperties: true,
+            }),
+          ]),
+        ),
+      ),
+    'declares both "properties" and an open "additionalProperties"',
+  );
+
+  // --- P1-5b: a revision pointer must name a readable field -----------------
+  const revIr = probeIr([
+    probeOp(
+      "rev",
+      closed({ rev: { type: "string" }, note: { type: "string", writeOnly: true } }, [
+        "rev",
+      ]),
+      { revision_pointer: "/rev" },
+    ),
+  ]);
+  check(
+    "a revision pointer naming a readable field still generates",
+    generate(parseContractIr(revIr)).includes('readonly revisionPointer: "/rev";'),
+    "expected the revision pointer to survive generation unchanged",
+  );
+  for (const [label, tampered] of [
+    ["a write-only field", "/note"],
+    ["a field the schema never declares", "/missing"],
+  ] as const) {
+    expectIrError(
+      `a revision pointer naming ${label} is rejected`,
+      () => {
+        const doc = cloneIr(revIr) as { operations: { revision_pointer: string }[] };
+        doc.operations[0]!.revision_pointer = tampered;
+        return generate(parseContractIr(doc as unknown as JsonValue));
+      },
+      `revision_pointer "${tampered}" is not a readable input pointer`,
+    );
+  }
+
+  // --- the shapes above must still compile, and the secret must stay out ----
+  const shapeNegatives: readonly {
+    readonly dir: string;
+    readonly label: string;
+    readonly module: string;
+    readonly source: string;
+    readonly needle: string;
+  }[] = [
+    {
+      dir: "shape-neg-map-secret-leaf",
+      label: "a secret map leaf is unreachable through ReadablePointer, prefix and all",
+      module: mapTs,
+      source: `import type { ReadablePointer, WriteOnlyPointer } from "./probe.ts";
+const ok: WriteOnlyPointer<"maps"> = "/records/k1/token";
+const bad: ReadablePointer<"maps"> = "/records/k1/label";
+export { ok, bad };
+`,
+      needle: `const bad: ReadablePointer<"maps">`,
+    },
+    {
+      dir: "shape-neg-map-nested-secret",
+      label: "a nested secret cannot be reached through a readable wildcard leaf",
+      module: mapTs,
+      source: `import type { ReadablePointer, WriteOnlyPointer } from "./probe.ts";
+const ok: WriteOnlyPointer<"maps"> = "/nested/k1/inner/label";
+const bad: ReadablePointer<"maps"> = "/nested/k1/label";
+export { ok, bad };
+`,
+      needle: `const bad: ReadablePointer<"maps">`,
+    },
+    {
+      dir: "shape-neg-map-unknown-leaf",
+      label: "a secret-free map rejects a child path the schema never declares",
+      module: mapTs,
+      source: `import type { ReadablePointer } from "./probe.ts";
+const ok: ReadablePointer<"maps"> = "/clean/k1/label";
+const bad: ReadablePointer<"maps"> = "/clean/k1/nope";
+export { ok, bad };
+`,
+      needle: `"/clean/k1/nope"`,
+    },
+    {
+      dir: "shape-neg-cr-key",
+      label: "the carriage-return pointer type matches CR and rejects LF",
+      module: shapesTs,
+      source: `import type { ReadablePointer } from "./probe.ts";
+const ok: ReadablePointer<"cr_key"> = "/items/0/a\\rb";
+const bad: ReadablePointer<"cr_key"> = "/items/0/a\\nb";
+export { ok, bad };
+`,
+      needle: `"/items/0/a\\nb"`,
+    },
+  ];
+
+  for (const item of shapeNegatives) {
+    const root = `${TMP}/${item.dir}`;
+    await writeProject(root, { "probe.ts": item.module, "bad.ts": item.source });
+    const { exitCode, errors } = typeCheck(root);
+    const expected = lineOf(item.source, item.needle);
+    check(
+      item.label,
+      exitCode === 1 &&
+        errors.length === 1 &&
+        errors[0]!.code === "TS2322" &&
+        errors[0]!.line === expected &&
+        errors[0]!.file.endsWith("bad.ts"),
+      `exit ${exitCode}, expected one TS2322 on bad.ts:${expected}, got ${JSON.stringify(errors)}`,
+    );
+  }
+
+  const shapePositiveRoot = `${TMP}/shape-positive`;
+  await writeProject(shapePositiveRoot, {
+    "probe.ts": shapesTs,
+    "maps.ts": mapTs,
+    "use.ts": `import type { Input as ShapeInput, ReadablePointer } from "./probe.ts";
+import type { Input as MapInput } from "./maps.ts";
+
+const grid: ShapeInput<"2fa_verify"> = { grid: [["a"], ["b", "c"]] };
+const token: ShapeInput<"secret"> = { token: "t" };
+const crPointer: ReadablePointer<"cr_key"> = "/items/0/a\\rb";
+const maps: MapInput<"maps"> = {
+  records: { k1: { label: "l", token: "t" } },
+  nested: { k1: { label: "l", inner: { label: "secret" } } },
+  clean: { k1: { label: "l" } },
+};
+export { grid, token, crPointer, maps };
+`,
+  });
+  const shapePositive = typeCheck(shapePositiveRoot);
+  check(
+    "every shape above compiles as a client would use it",
+    shapePositive.exitCode === 0 && shapePositive.errors.length === 0,
+    `exit ${shapePositive.exitCode}, errors ${JSON.stringify(shapePositive.errors)}`,
+  );
 } finally {
   run(["rm", "-rf", TMP], REPO_ROOT);
 }

@@ -116,7 +116,10 @@ pub fn ReplayInfo::to_json(
 pub fn OpMeta::standard_fault_catalog(self : OpMeta) -> Array[@spec.Fault] {
   let out : Array[@spec.Fault] = []
   out.push(@spec.Fault::validation([]))
-  if self.access is Authenticated(_) {
+  // `PolicyError` has exactly these two variants (see `auth.mbt`), so a binding
+  // that can reject a caller can return exactly these two codes. A `Public`
+  // operation reaches them through `public_with` or a per-record `authorize`.
+  if self.access is Authenticated(_) || self.can_raise_auth_fault {
     out.push(
       @spec.Fault::unauthorized("authentication required for '\{self.name}'"),
     )

@@ -1,6 +1,6 @@
 name = "z23cc/webbit_browser"
 
-version = "0.1.2"
+version = "0.1.3"
 
 readme = "README.mbt.md"
 
@@ -15,5 +15,5 @@ preferred_target = "js"
 description = "Experimental W3C WebMCP and progressive-enhancement browser bridge for webbit"
 
 import {
-  "z23cc/webbit@0.5.0",
+  "z23cc/webbit@0.6.0",
 }
