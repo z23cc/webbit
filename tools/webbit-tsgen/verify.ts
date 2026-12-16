@@ -145,6 +145,18 @@ function typeCheck(root: string): { exitCode: number; errors: readonly TsError[]
   return { exitCode: result.exitCode, errors: parseErrors(result.stdout) };
 }
 
+/**
+ * Blank out comments and string literals so scanning the generated source for a
+ * banned keyword cannot trip over an operation summary such as "List any task".
+ */
+function stripCommentsAndStrings(source: string): string {
+  return source
+    .replaceAll(/\/\*[\s\S]*?\*\//g, " ")
+    .replaceAll(/\/\/[^\n]*/g, " ")
+    .replaceAll(/"(?:[^"\\\n]|\\.)*"/g, '""')
+    .replaceAll(/`(?:[^`\\]|\\.)*`/g, "``");
+}
+
 /** Deep-clone an IR document so a tamper cannot leak into another case. */
 function cloneIr(value: JsonValue): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
@@ -200,7 +212,7 @@ try {
   ] as const) {
     check(
       `the generated ${surface} module contains no \`any\``,
-      !/(^|[^A-Za-z0-9_$])any([^A-Za-z0-9_$]|$)/m.test(source),
+      !/(^|[^A-Za-z0-9_$])any([^A-Za-z0-9_$]|$)/m.test(stripCommentsAndStrings(source)),
       "the generator must never widen a type it does not understand",
     );
   }
@@ -384,6 +396,63 @@ export { leaked };
         errors.every((error) => error.file.endsWith("client.ts")) &&
         errors.some((error) => error.code === "TS2353" || error.code === "TS2561"),
       `exit ${exitCode}, errors: ${JSON.stringify(errors)}`,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Negative 2c: a nullable secret. `@wb.nullable(secret)` emits
+  // `anyOf: [{.., writeOnly: true}, null]` with no marker on the wrapper, so
+  // judging the location by the wrapper alone would make a redacted value
+  // readable. The positive twin proves the pointer is still usable as a secret.
+  // -------------------------------------------------------------------------
+  process.stdout.write("\nwebbit-tsgen: negative 2c - a nullable secret stays secret\n");
+  {
+    const doc = cloneIr(baseDoc as JsonValue) as {
+      operations: Array<Record<string, JsonValue>>;
+    };
+    const create = doc.operations.find((op) => op["name"] === "tasks_create");
+    if (create === undefined) throw new Error("tasks_create vanished from the IR");
+    const schema = create["input_schema"] as Record<string, JsonValue>;
+    const properties = schema["properties"] as Record<string, JsonValue>;
+    properties["audit_note"] = {
+      anyOf: [properties["audit_note"]!, { type: "null" }],
+    };
+    const wrapped = generate(parseContractIr(doc), { source: "nullable-secret IR" });
+    check(
+      "a nullable secret is absent from readablePointer",
+      /readonly readablePointer: "\/title" \| "\/status" \| "\/priority" \| "\/needs_review";/.test(
+        wrapped,
+      ) && /readonly writeOnlyPointer: "\/audit_note";/.test(wrapped),
+      "the nullable wrapper must not readmit /audit_note as readable",
+    );
+
+    const NULLABLE_SECRET = `import type { ReadablePointer, WriteOnlyPointer } from "./taskdesk.ts";
+
+// Positive twin: the same pointer is still a usable write-only pointer.
+const secret: WriteOnlyPointer<"tasks_create"> = "/audit_note";
+// Negative: one token different.
+const leaked: ReadablePointer<"tasks_create"> = "/audit_note";
+
+export { secret, leaked };
+`;
+    const root = `${TMP}/negative-nullable-secret`;
+    await writeProject(root, {
+      "taskdesk.ts": wrapped,
+      "bad.ts": NULLABLE_SECRET,
+    });
+    const { exitCode, errors } = typeCheck(root);
+    const expected = lineOf(
+      NULLABLE_SECRET,
+      `const leaked: ReadablePointer<"tasks_create">`,
+    );
+    check(
+      "a nullable secret assigned to ReadablePointer is one TS2322 at the marked line",
+      exitCode === 1 &&
+        errors.length === 1 &&
+        errors[0]!.code === "TS2322" &&
+        errors[0]!.line === expected &&
+        errors[0]!.file.endsWith("bad.ts"),
+      `exit ${exitCode}, expected one TS2322 on bad.ts:${expected}, got ${JSON.stringify(errors)}`,
     );
   }
 

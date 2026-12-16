@@ -220,16 +220,34 @@ interface PointerSets {
 }
 
 /**
+ * Mirror of `@schema.json_contains_write_only`, so the generator and the
+ * MoonBit kernel agree on which locations a caller can read back.
+ */
+function containsWriteOnly(node: JsonValue | undefined): boolean {
+  if (Array.isArray(node)) return node.some(containsWriteOnly);
+  if (!isJsonObject(node)) return false;
+  if (node["writeOnly"] === true) return true;
+  return Object.values(node).some(containsWriteOnly);
+}
+
+/**
  * Collect every RFC 6901 pointer the schema can address, split by whether the
- * value can ever be read back. `writeOnly` inherits downward: a secret root
- * object makes every pointer below it write-only, which is what keeps a
- * redacted subtree out of `ReadablePointer`.
+ * value can ever be read back.
+ *
+ * A location is readable only when no `writeOnly` sits anywhere on its path
+ * *or* anywhere in its subtree. Both halves matter:
+ *
+ *  - A `.secret()` root object makes every pointer below it write-only.
+ *  - `@wb.nullable(secret)` emits `anyOf: [{.., writeOnly: true}, null]` with
+ *    no marker on the wrapper, and an object or array holding a secret field
+ *    cannot be echoed back whole either. Judging those by the wrapper alone
+ *    would put a redacted value in `ReadablePointer`.
  */
 function collectPointers(
   node: JsonValue | undefined,
   where: string,
   segments: readonly PointerSegment[],
-  writeOnly: boolean,
+  onSecretPath: boolean,
   into: PointerSets,
   depth = 0,
 ): void {
@@ -238,16 +256,17 @@ function collectPointers(
   }
   const schema = asObject(node, where);
   rejectUnknownKeywords(schema, where);
-  const secret = writeOnly || schema["writeOnly"] === true;
+  const secretHere = onSecretPath || schema["writeOnly"] === true;
 
   if (segments.length > 0) {
-    (secret ? into.writeOnly : into.readable).add(pointerType(segments));
+    const readable = !secretHere && !containsWriteOnly(schema);
+    (readable ? into.readable : into.writeOnly).add(pointerType(segments));
   }
 
   const unwrapped = nullableBranch(schema);
   if (unwrapped !== null) {
     // A nullable wrapper addresses the same location as its inner schema.
-    collectPointers(unwrapped, `${where}.anyOf`, segments, secret, into, depth + 1);
+    collectPointers(unwrapped, `${where}.anyOf`, segments, secretHere, into, depth + 1);
     return;
   }
 
@@ -258,7 +277,7 @@ function collectPointers(
         branch,
         `${where}.anyOf[${index}]`,
         segments,
-        secret,
+        secretHere,
         into,
         depth + 1,
       );
@@ -276,7 +295,7 @@ function collectPointers(
       items,
       `${where}.items`,
       [...segments, { kind: "index" }],
-      secret,
+      secretHere,
       into,
       depth + 1,
     );
@@ -291,7 +310,7 @@ function collectPointers(
           props[key],
           `${where}.properties.${key}`,
           [...segments, { kind: "literal", token: key }],
-          secret,
+          secretHere,
           into,
           depth + 1,
         );
@@ -304,7 +323,7 @@ function collectPointers(
         additional,
         `${where}.additionalProperties`,
         [...segments, { kind: "key" }],
-        secret,
+        secretHere,
         into,
         depth + 1,
       );
@@ -417,11 +436,13 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
     );
     push();
     push(
-      `export type ${stem}FaultCode =\n` +
-        op.faultCatalog
-          .map((fault) => `  | ${JSON.stringify(fault.code)}`)
-          .join("\n") +
-        ";",
+      op.faultCatalog.length === 0
+        ? `export type ${stem}FaultCode = never;`
+        : `export type ${stem}FaultCode =\n` +
+            op.faultCatalog
+              .map((fault) => `  | ${JSON.stringify(fault.code)}`)
+              .join("\n") +
+            ";",
     );
     push();
   }
@@ -441,6 +462,18 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
       false,
       pointers,
     );
+    // One location can only be on one side of the redaction boundary. A schema
+    // that claims both (an `anyOf` with a secret branch and a plain one) is
+    // ambiguous, and resolving it either way would be a guess.
+    const bothSides = [...pointers.readable].filter((pointer) =>
+      pointers.writeOnly.has(pointer),
+    );
+    if (bothSides.length > 0) {
+      throw new IrError(
+        `operation ${op.name}: ${bothSides.join(", ")} is declared both readable and ` +
+          `write-only. Mark the whole location secret instead of one branch of it.`,
+      );
+    }
     const entry = [
       `readonly input: ${stem}Input;`,
       `readonly output: ${stem}Output;`,
@@ -491,7 +524,7 @@ export function generate(ir: ContractIr, options: GenerateOptions = {}): string 
   push("/** A value bound for a write-only field, addressed by its own pointer. */");
   push("export interface SecretInput<N extends OpName> {");
   push("  readonly pointer: WriteOnlyPointer<N>;");
-  push("  readonly value: string;");
+  push("  readonly value: WebbitJson;");
   push("}");
   push();
   push("/** The read operations to call when a keyed write's outcome is unresolved. */");

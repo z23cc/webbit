@@ -5,10 +5,11 @@
 pub let contract_ir_version : Int32 = 1
 
 ///|
-/// Order two operation names by UTF-16 code unit, which is what `<` compares in
-/// a generated client. `String::compare` is shortlex (shorter strings first),
-/// so sorting with it would put `tasks_get` before `tasks_create` and no
-/// consumer re-sorting the array could reproduce the IR's order.
+/// Order two operation names by code point, which agrees with what `<` compares
+/// in a generated client for every ASCII or BMP name an operation can carry.
+/// `String::compare` is shortlex (shorter strings first), so sorting with it
+/// would put `tasks_get` before `tasks_create` and no consumer re-sorting the
+/// array could reproduce the IR's order.
 fn compare_op_names(a : String, b : String) -> Int32 {
   let xs = a.to_array()
   let ys = b.to_array()
@@ -109,8 +110,11 @@ fn fault_ir_json(fault : @spec.Fault, source : String) -> Json {
 
 ///|
 /// Reproduce the kernel faults `bind` itself can return for an operation of
-/// this shape, using the same constructors the runtime uses so the catalog can
-/// never drift from `core/op.mbt`.
+/// this shape, built through the same `Fault` constructors the runtime uses so
+/// each entry's category, status, retryability and settlement marker are
+/// derived rather than restated. The codes and hints are still transcribed from
+/// `core/op.mbt`, so the invoke-path tests in `testkit` are what keeps the two
+/// from drifting.
 fn standard_fault_catalog(op : @core.OpMeta) -> Array[@spec.Fault] {
   let out : Array[@spec.Fault] = []
   out.push(@spec.Fault::validation([]))
