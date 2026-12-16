@@ -165,7 +165,14 @@ export function tsType(
         return `{\n${lines.join("\n")}\n}`;
       }
       if (additional === true) {
-        return "{ readonly [key: string]: WebbitJson }";
+        // `@wb.map(...)` always declares a value schema, so an unconstrained
+        // map can only come from a hand-written IR. Widening it to "any JSON"
+        // would also leave its pointers unknowable, which is the one place the
+        // generated type and the pointer unions could disagree.
+        throw new IrError(
+          `${where}: "additionalProperties": true declares an unconstrained map. ` +
+            `Declare a value schema so the generated type and its pointers agree.`,
+        );
       }
       if (additional !== undefined && additional !== false) {
         const value = tsType(additional, `${where}.additionalProperties`, depth + 1);
@@ -317,6 +324,8 @@ function collectPointers(
       }
       return;
     }
+    // `additionalProperties: true` cannot reach here: `tsType` rejects an
+    // unconstrained map before any pointer is collected.
     const additional = schema["additionalProperties"];
     if (additional !== undefined && additional !== false && additional !== true) {
       collectPointers(

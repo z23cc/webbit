@@ -537,6 +537,29 @@ reconcile("tasks_create", "tasks_get");
     );
   }
   {
+    // `@wb.map(...)` always declares a value schema. An unconstrained map could
+    // only come from a hand-written IR, and widening it would leave its pointers
+    // unknowable while its generated type still looked usable.
+    const doc = cloneIr(baseDoc as JsonValue) as {
+      operations: Array<Record<string, JsonValue>>;
+    };
+    const schema = doc.operations[0]!["input_schema"] as Record<string, JsonValue>;
+    const properties = schema["properties"] as Record<string, JsonValue>;
+    properties["bag"] = { type: "object", additionalProperties: true };
+    let caught: unknown = null;
+    try {
+      generate(parseContractIr(doc));
+    } catch (error) {
+      caught = error;
+    }
+    check(
+      "an unconstrained map is rejected rather than widened to any JSON",
+      caught instanceof IrError &&
+        caught.message.includes('"additionalProperties": true'),
+      `expected IrError naming additionalProperties, got ${String(caught)}`,
+    );
+  }
+  {
     const doc = cloneIr(baseDoc as JsonValue) as {
       operations: Array<Record<string, JsonValue>>;
     };

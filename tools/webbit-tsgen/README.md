@@ -69,10 +69,12 @@ const leaked: ReadablePointer<"tasks_create"> = "/audit_note";    // TS2322
 
 ### What it refuses to do
 
-An unrecognized `type`, `$ref` or any other keyword `webbit/schema` does not
-emit **fails the run**. Emitting `unknown` instead would hand a client a type
-that still compiles against a backend it no longer matches — the exact drift the
-IR exists to catch.
+An unrecognized `type`, `$ref`, any other keyword `webbit/schema` does not emit,
+or an unconstrained `"additionalProperties": true` map **fails the run**.
+Emitting `unknown` instead would hand a client a type that still compiles
+against a backend it no longer matches — the exact drift the IR exists to catch
+— and an unconstrained map is the one shape whose generated type would still
+look usable while its pointers were unknowable.
 
 Cross-field `Schema::refine` predicates are deliberately absent from the IR:
 they stay on the server and report through RFC 6901 `field_errors`.
