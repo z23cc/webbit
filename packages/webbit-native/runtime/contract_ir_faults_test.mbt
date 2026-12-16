@@ -98,6 +98,7 @@ priv enum CatalogStore {
   FailBegin
   FailComplete
   FailAbort
+  FailAbandon
 }
 
 ///|
@@ -107,7 +108,7 @@ impl @wb.IdempotencyStore for CatalogStore with fn begin(self, scope, _, _) {
     UncertainClaim => Uncertain
     Full => CapacityExhausted
     FailBegin => raise CatalogStoreFailure
-    FailComplete | FailAbort =>
+    FailComplete | FailAbort | FailAbandon =>
       Claimed(@wb.ReplayLease::new(scope~, token="catalog-probe"))
   }
 }
@@ -122,6 +123,24 @@ impl @wb.IdempotencyStore for CatalogStore with fn complete(self, _, _) {
 impl @wb.IdempotencyStore for CatalogStore with fn abort(self, _) {
   assert_true(self is FailAbort)
   raise CatalogStoreFailure
+}
+
+///|
+impl @wb.IdempotencyStore for CatalogStore with fn abandon(self, _) {
+  assert_true(self is FailAbandon)
+  raise CatalogStoreFailure
+}
+
+///|
+priv suberror UnknownWriteFault
+
+///|
+impl @wb.IntoFault for UnknownWriteFault with fn fault(_) {
+  @wb.Fault::outcome_unknown(
+    code="catalog.uncertain",
+    message="write outcome could not be confirmed",
+    hint="Reconcile before retrying.",
+  )
 }
 
 ///|
@@ -314,5 +333,63 @@ async test "Contract IR matches the runtime fault for an invalid replay policy" 
     "internal.invalid_replay_policy",
     Internal,
     "internal",
+  )
+}
+
+///|
+async test "idempotency.abandon_failed reaches TraceEvent.cause_code only and stays out of the catalog" {
+  let app : @wb.App[Unit] = @wb.App::new()
+  let spec : @wb.OpSpec[Int32, Int32, UnknownWriteFault] = @wb.OpSpec::new(
+    name="catalog_probe",
+    summary="Probe abandon failure",
+    effect=Mutating,
+    input=@wb.int(min=1),
+    output=@wb.int(min=1),
+    input_samples=[1],
+    output_samples=[1],
+    error_samples=[UnknownWriteFault],
+  )
+  app.add(
+    @wb.bind(spec, @wb.Policy::public_unit(), (_, _) => raise UnknownWriteFault),
+  )
+  assert_eq(app.verify(strict=true), [])
+  let principal = @wb.Principal::from_stdio_launcher(subject="catalog-tester")
+  let trace = @wb.MemoryTraceSink::new()
+  let deps = @wb.RuntimeDeps::new(idempotency=CatalogStore::FailAbandon, trace~)
+  let result = app.invoke(
+    "catalog_probe",
+    (),
+    Some(principal),
+    Json::number(1),
+    deps~,
+    req=@wb.RequestMeta::new(replay_key="failed-abandon"),
+  )
+  // The caller receives the handler's uncertain fault, never `abandon_failed`.
+  guard result is Err(fault) else {
+    fail("expected handler's uncertain write fault")
+  }
+  assert_eq(fault.code, "catalog.uncertain")
+  assert_eq(fault.write_outcome, Unknown)
+
+  // `abandon_failed` appears solely in `TraceEvent.cause_code`.
+  assert_eq(trace.events.length(), 1)
+  let event = trace.events[0]
+  assert_false(event.succeeded)
+  assert_false(event.replayed)
+  assert_eq(event.fault_code, Some("catalog.uncertain"))
+  assert_eq(event.cause_code, Some("idempotency.abandon_failed"))
+
+  // Neither the standard catalog nor the rendered Contract IR publishes it.
+  assert_false(
+    app.all_ops()[0]
+    .standard_fault_catalog()
+    .any(entry => entry.code == "idempotency.abandon_failed"),
+  )
+  let ir = @wb.render_contract_ir(app, @wb.DiscoveryConfig::new(), principal~)
+  guard ir is { "operations": [{ "fault_catalog": Array(catalog), .. }], .. } else {
+    fail("expected catalog_probe fault_catalog in the contract IR")
+  }
+  assert_false(
+    catalog.any(entry => entry is { "code": "idempotency.abandon_failed", .. }),
   )
 }

@@ -243,3 +243,86 @@ test "revision pointers cannot cross a secret nullable object" {
     "crosses write-only field, so it can never be read back",
   )
 }
+
+///|
+test "the contract IR includes unbound operations with neither HTTP nor MCP bindings" {
+  let app : @core.App[Unit] = @core.App::new()
+  app.add(
+    @core.bind(
+      ir_probe_spec(
+        name="probe_http",
+        http=@spec.HttpBind::new(Get, "/probe/http"),
+      ),
+      @core.Policy::public_unit(),
+      (_, value) => value.length(),
+    ),
+  )
+  app.add(
+    @core.bind(
+      ir_probe_spec(
+        name="probe_mcp_only",
+        mcp=@spec.McpBind::named("probe_mcp"),
+      ),
+      @core.Policy::public_unit(),
+      (_, value) => value.length(),
+    ),
+  )
+  app.add(
+    @core.bind(
+      ir_probe_spec(name="probe_unbound"),
+      @core.Policy::public_unit(),
+      (_, value) => value.length(),
+    ),
+  )
+  assert_eq(app.verify(strict=true), [])
+  let config = DiscoveryConfig::new()
+  let ir = render_contract_ir(app, config)
+  assert_eq(ir_op_names(ir), ["probe_http", "probe_mcp_only", "probe_unbound"])
+  guard ir_operations(ir)[2] is Object(unbound) else {
+    fail("the unbound operation must be an object")
+  }
+  assert_eq(unbound.get("http"), Some(Json::null()))
+  assert_eq(unbound.get("mcp"), Some(Json::null()))
+  assert_eq(unbound.get("webmcp"), Some(Json::null()))
+
+  // OpenAPI only projects the single HTTP-bound operation.
+  guard render_openapi_json(app, config) is { "paths": Object(paths), .. } else {
+    fail("OpenAPI must carry a paths object")
+  }
+  assert_eq(paths.length(), 1)
+  assert_true(paths.contains("/probe/http"))
+}
+
+///|
+test "the contract IR orders operations by code point regardless of registration order" {
+  // Confirm shortlex (`String::compare`) genuinely disagrees with code-point
+  // ordering on these pairs so the test cannot pass accidentally under shortlex.
+  assert_true("tasks_get".compare("tasks_create") < 0)
+  assert_true("op_z".compare("op_alpha") < 0)
+
+  let build_ir = fn(names : Array[String]) -> Json raise {
+    let app : @core.App[Unit] = @core.App::new()
+    for name in names {
+      app.add(
+        @core.bind(
+          ir_probe_spec(name~, mcp=@spec.McpBind::default()),
+          @core.Policy::public_unit(),
+          (_, value) => value.length(),
+        ),
+      )
+    }
+    assert_eq(app.verify(strict=true), [])
+    render_contract_ir(app, DiscoveryConfig::new())
+  }
+
+  let expected_order = ["op_alpha", "op_z", "tasks_create", "tasks_get"]
+  let from_shortlex = build_ir(["op_z", "op_alpha", "tasks_get", "tasks_create"])
+  let from_reverse = build_ir(["tasks_get", "tasks_create", "op_z", "op_alpha"])
+  let from_mixed = build_ir(["tasks_create", "op_z", "tasks_get", "op_alpha"])
+
+  assert_eq(ir_op_names(from_shortlex), expected_order)
+  assert_eq(ir_op_names(from_reverse), expected_order)
+  assert_eq(ir_op_names(from_mixed), expected_order)
+  assert_eq(from_shortlex, from_reverse)
+  assert_eq(from_shortlex, from_mixed)
+}

@@ -81,3 +81,165 @@ test "a nullable parent that is not secret is still crossable" {
     None,
   )
 }
+
+///|
+fn[I : Eq] rev_verify_app(
+  input : @schema.Schema[I],
+  sample : I,
+  pointer : String,
+) -> App[Unit] {
+  let app : App[Unit] = App::new()
+  let spec : @spec.OpSpec[I, Int32, PolicyError] = @spec.OpSpec::new(
+    name="rev_probe",
+    summary="Probe revision pointer validation",
+    effect=Mutating,
+    input~,
+    output=@schema.int(),
+    revision_pointer=pointer,
+    input_samples=[sample],
+    output_samples=[1],
+  )
+  app.add(bind(spec, Policy::public_unit(), (_, _) => 1))
+  app
+}
+
+///|
+test "revision_pointer rejects root, malformed syntax, missing fields, and direct writeOnly fields" {
+  let flat = rev_pair_schema("note", @schema.string().secret())
+  let flat_schema = flat.json_schema()
+
+  // Empty pointer names the input root, not a revision field.
+  assert_eq(
+    revision_pointer_defect(flat_schema, ""),
+    Some("must name a field, not the input root"),
+  )
+  // Missing leading slash is not an RFC 6901 pointer.
+  assert_eq(
+    revision_pointer_defect(flat_schema, "rev"),
+    Some("must be an RFC 6901 pointer starting with '/'"),
+  )
+  // Empty reference tokens cannot name a declared field.
+  assert_eq(
+    revision_pointer_defect(flat_schema, "/"),
+    Some("contains an empty reference token"),
+  )
+  // Nonexistent top-level and nested properties fail resolution.
+  assert_eq(
+    revision_pointer_defect(flat_schema, "/missing"),
+    Some("'missing' is not a declared object property"),
+  )
+  let nested : @schema.Schema[(String, String)] = @schema.object(b => {
+    let parent = b.req("parent", flat, value => value)
+    r => r.get(parent)
+  })
+  assert_eq(
+    revision_pointer_defect(nested.json_schema(), "/parent/missing"),
+    Some("'missing' is not a declared object property"),
+  )
+
+  // Pointing directly at a writeOnly leaf, a nullable writeOnly leaf, or an
+  // object that contains a writeOnly descendant must all be rejected.
+  let direct_secret = "names a write-only field, so it can never be read back"
+  assert_eq(revision_pointer_defect(flat_schema, "/note"), Some(direct_secret))
+  let nullable_secret : @schema.Schema[String?] = @schema.object(b => {
+    let note = b.req("note", @schema.nullable(@schema.string().secret()), value =>
+      value)
+    r => r.get(note)
+  })
+  assert_eq(
+    revision_pointer_defect(nullable_secret.json_schema(), "/note"),
+    Some(direct_secret),
+  )
+  assert_eq(
+    revision_pointer_defect(nested.json_schema(), "/parent"),
+    Some(direct_secret),
+  )
+
+  // Surface through App::verify with the canonical code and message format.
+  for
+    (pointer, reason) in [
+      ("", "must name a field, not the input root"),
+      ("rev", "must be an RFC 6901 pointer starting with '/'"),
+      ("/missing", "'missing' is not a declared object property"),
+      ("/note", direct_secret),
+    ] {
+    let app = rev_verify_app(flat, ("r1", "secret"), pointer)
+    assert_eq(app.verify(strict=true), [
+      VerifyIssue::new(
+        op_name="rev_probe",
+        code="verify.invalid_revision_pointer",
+        message="revision_pointer '\{pointer}' \{reason}",
+      ),
+    ])
+  }
+}
+
+///|
+test "revision_pointer cannot descend into arrays or dynamic maps" {
+  let item = rev_pair_schema("note", @schema.string())
+  let with_array : @schema.Schema[Array[(String, String)]] = @schema.object(b => {
+    let items = b.req("items", @schema.array(item), value => value)
+    r => r.get(items)
+  })
+  assert_eq(
+    revision_pointer_defect(with_array.json_schema(), "/items/0"),
+    Some("'0' is not a declared object property"),
+  )
+  assert_eq(
+    revision_pointer_defect(with_array.json_schema(), "/items/0/rev"),
+    Some("'0' is not a declared object property"),
+  )
+
+  let with_map : @schema.Schema[Map[String, String]] = @schema.object(b => {
+    let meta = b.req("meta", @schema.map(@schema.string()), value => value)
+    r => r.get(meta)
+  })
+  assert_eq(
+    revision_pointer_defect(with_map.json_schema(), "/meta/rev"),
+    Some("'rev' is not a declared object property"),
+  )
+  assert_eq(
+    revision_pointer_defect(@schema.map(@schema.string()).json_schema(), "/rev"),
+    Some("'rev' is not a declared object property"),
+  )
+
+  let app_arr = rev_verify_app(with_array, [("r1", "n1")], "/items/0/rev")
+  assert_eq(app_arr.verify(strict=true), [
+    VerifyIssue::new(
+      op_name="rev_probe",
+      code="verify.invalid_revision_pointer",
+      message="revision_pointer '/items/0/rev' '0' is not a declared object property",
+    ),
+  ])
+  let app_map = rev_verify_app(with_map, Map([("rev", "r1")]), "/meta/rev")
+  assert_eq(app_map.verify(strict=true), [
+    VerifyIssue::new(
+      op_name="rev_probe",
+      code="verify.invalid_revision_pointer",
+      message="revision_pointer '/meta/rev' 'rev' is not a declared object property",
+    ),
+  ])
+}
+
+///|
+test "revision_pointer unescapes RFC 6901 ~1 and ~0 tokens when resolving keys" {
+  let escaped : @schema.Schema[(String, String, String)] = @schema.object(b => {
+    let slash = b.req("a/b", @schema.string(), value => value.0)
+    let tilde = b.req("a~b", @schema.string(), value => value.1)
+    let combo = b.req("~1", @schema.string(), value => value.2)
+    r => (r.get(slash), r.get(tilde), r.get(combo))
+  })
+  let schema = escaped.json_schema()
+  assert_eq(revision_pointer_defect(schema, "/a~1b"), None)
+  assert_eq(revision_pointer_defect(schema, "/a~0b"), None)
+  // `~01` must unescape in a single pass to `~1`, not `/`.
+  assert_eq(revision_pointer_defect(schema, "/~01"), None)
+  // Without `~1`, `/a/b` walks into property `a` which does not exist.
+  assert_eq(
+    revision_pointer_defect(schema, "/a/b"),
+    Some("'a' is not a declared object property"),
+  )
+
+  let app = rev_verify_app(escaped, ("r1", "r2", "r3"), "/a~1b")
+  assert_eq(app.verify(strict=true), [])
+}

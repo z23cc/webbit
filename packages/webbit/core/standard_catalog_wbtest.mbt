@@ -90,10 +90,12 @@ test "a dead replay policy is published only for the shape that can still return
 ///|
 test "the catalog never publishes a code a caller cannot receive" {
   // `abandon_failed` reaches `TraceEvent.cause_code` only.
-  for public in [true, false] {
-    for replay in [@spec.ReplayPolicy::Optional, Required] {
-      let codes = catalog_codes(effect=Mutating, replay~, public~)
-      assert_false(codes.contains("idempotency.abandon_failed"))
+  for effect in [@spec.Effect::ReadOnly, Mutating, Destructive] {
+    for public in [true, false] {
+      for replay in [@spec.ReplayPolicy::Optional, Required] {
+        let codes = catalog_codes(effect~, replay~, public~)
+        assert_false(codes.contains("idempotency.abandon_failed"))
+      }
     }
   }
 }
