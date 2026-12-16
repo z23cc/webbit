@@ -98,3 +98,137 @@ pub fn ReplayInfo::to_json(
   }
   Json::object(fields)
 }
+
+///|
+/// Every fault `bind` itself can hand back for an operation of this shape, on
+/// top of the ones the operation declares through `error_samples`.
+///
+/// This lives beside the code that raises them on purpose. It is built through
+/// the same `Fault` constructors, so each entry's category, status,
+/// retryability and settlement marker are derived rather than restated, but the
+/// codes and hints are still transcribed from `op.mbt` and `idempotency.mbt`.
+/// Keeping all three in one package is what makes a new kernel fault and its
+/// catalog entry a single-file change.
+///
+/// Trace-only codes are deliberately absent: `idempotency.abandon_failed`
+/// reaches `TraceEvent.cause_code` but never a caller, so publishing it would
+/// widen every client's fault union with a code it can never receive.
+pub fn OpMeta::standard_fault_catalog(self : OpMeta) -> Array[@spec.Fault] {
+  let out : Array[@spec.Fault] = []
+  out.push(@spec.Fault::validation([]))
+  if self.access is Authenticated(_) {
+    out.push(
+      @spec.Fault::unauthorized("authentication required for '\{self.name}'"),
+    )
+    out.push(@spec.Fault::forbidden("missing a required scope"))
+  }
+  // `App::verify` reports this shape as `verify.invalid_replay_policy`, so a
+  // verified app can never return the code. Publish it only for the shape that
+  // still can, instead of widening every write's union with a dead code.
+  if self.replay == Required &&
+    (self.effect == ReadOnly || self.access is Public) {
+    out.push(
+      @spec.Fault::internal(
+        "invalid replay policy for '\{self.name}'",
+        code="internal.invalid_replay_policy",
+        hint="The operation must be an authenticated write. Contact the service operator.",
+      ),
+    )
+  }
+  if self.effect == ReadOnly {
+    out.push(
+      @spec.Fault::internal(
+        "operation '\{self.name}' violated its output contract",
+        code="internal.output_contract",
+        hint="Report this output contract violation to the application owner.",
+      ),
+    )
+    return out
+  }
+  out.push(
+    @spec.Fault::outcome_unknown(
+      code="internal.output_contract",
+      message="operation '\{self.name}' violated its output contract",
+      category=Internal,
+      hint="The write may have taken effect. Check the current state before proceeding. Do not retry with a new key.",
+    ),
+  )
+  if self.replay == Required {
+    out.push(
+      @spec.Fault::validation(
+        [],
+        code="idempotency.key_required",
+        message="this write requires a non-empty idempotency key",
+        hint="Choose one key before submitting this write. Reuse it with unchanged arguments for retries.",
+      ),
+    )
+  }
+  out.push(
+    @spec.Fault::unauthorized(
+      "idempotent replay requires an authenticated principal",
+      code="idempotency.auth_required",
+    ),
+  )
+  out.push(
+    @spec.Fault::internal(
+      "replay_key supplied but no IdempotencyStore is configured",
+      code="idempotency.store_not_configured",
+      hint="Replay is unavailable on this host. Stop and contact the service operator. Do not remove the key to retry.",
+    ),
+  )
+  out.push(
+    @spec.Fault::transient(
+      code="idempotency.store_unavailable",
+      message="could not confirm replay claim",
+      hint="Retry with the same idempotency key and unchanged arguments.",
+    ),
+  )
+  out.push(
+    @spec.Fault::conflict(
+      code="idempotency.digest_mismatch",
+      message="replay key reused with different arguments",
+      retryable=false,
+      hint="For a retry, restore the original arguments and keep the key. Use a fresh key only for a separate write.",
+    ),
+  )
+  out.push(
+    @spec.Fault::conflict(
+      code="idempotency.in_flight",
+      message="an identical request with this replay key is currently in progress",
+      retryable=true,
+      retry_after_ms=1000,
+      hint="Wait briefly and retry with the same idempotency key.",
+    ),
+  )
+  out.push(
+    @spec.Fault::transient(
+      code="idempotency.capacity_exhausted",
+      message="the replay capacity limit prevents claiming a new key",
+      retryable=false,
+      hint="The handler did not run. Keep the original key and unchanged arguments. Stop automatic retries until capacity is available.",
+    ),
+  )
+  out.push(
+    @spec.Fault::outcome_unknown(
+      message="the previous write has no confirmed result",
+      suggested_ops=self.reconcile_ops.copy(),
+    ),
+  )
+  out.push(
+    @spec.Fault::internal(
+      "could not confirm release of the replay claim",
+      code="idempotency.release_failed",
+      hint="Stop automatic retries and check the original claim before proceeding.",
+    ),
+  )
+  out.push(
+    @spec.Fault::outcome_unknown(
+      code="idempotency.settle_failed",
+      message="could not confirm idempotency settlement",
+      category=Internal,
+      hint="The write may have taken effect. Stop automatic retries and check the current state.",
+      suggested_ops=self.reconcile_ops.copy(),
+    ),
+  )
+  out
+}

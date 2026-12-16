@@ -109,113 +109,6 @@ fn fault_ir_json(fault : @spec.Fault, source : String) -> Json {
 }
 
 ///|
-/// Reproduce the kernel faults `bind` itself can return for an operation of
-/// this shape, built through the same `Fault` constructors the runtime uses so
-/// each entry's category, status, retryability and settlement marker are
-/// derived rather than restated. The codes and hints are still transcribed from
-/// `core/op.mbt`, so the invoke-path tests in `testkit` are what keeps the two
-/// from drifting.
-fn standard_fault_catalog(op : @core.OpMeta) -> Array[@spec.Fault] {
-  let out : Array[@spec.Fault] = []
-  out.push(@spec.Fault::validation([]))
-  if op.access is Authenticated(_) {
-    out.push(
-      @spec.Fault::unauthorized("authentication required for '\{op.name}'"),
-    )
-    out.push(@spec.Fault::forbidden("missing a required scope"))
-  }
-  if op.effect == ReadOnly {
-    out.push(
-      @spec.Fault::internal(
-        "operation '\{op.name}' violated its output contract",
-        code="internal.output_contract",
-        hint="Report this output contract violation to the application owner.",
-      ),
-    )
-    return out
-  }
-  out.push(
-    @spec.Fault::outcome_unknown(
-      code="internal.output_contract",
-      message="operation '\{op.name}' violated its output contract",
-      category=Internal,
-      hint="The write may have taken effect. Check the current state before proceeding. Do not retry with a new key.",
-    ),
-  )
-  if op.replay == Required {
-    out.push(
-      @spec.Fault::validation(
-        [],
-        code="idempotency.key_required",
-        message="this write requires a non-empty idempotency key",
-        hint="Choose one key before submitting this write. Reuse it with unchanged arguments for retries.",
-      ),
-    )
-  }
-  out.push(
-    @spec.Fault::unauthorized(
-      "idempotent replay requires an authenticated principal",
-      code="idempotency.auth_required",
-    ),
-  )
-  out.push(
-    @spec.Fault::internal(
-      "replay_key supplied but no IdempotencyStore is configured",
-      code="idempotency.store_not_configured",
-      hint="Replay is unavailable on this host. Stop and contact the service operator. Do not remove the key to retry.",
-    ),
-  )
-  out.push(
-    @spec.Fault::transient(
-      code="idempotency.store_unavailable",
-      message="could not confirm replay claim",
-      hint="Retry with the same idempotency key and unchanged arguments.",
-    ),
-  )
-  out.push(
-    @spec.Fault::conflict(
-      code="idempotency.digest_mismatch",
-      message="replay key reused with different arguments",
-      retryable=false,
-      hint="For a retry, restore the original arguments and keep the key. Use a fresh key only for a separate write.",
-    ),
-  )
-  out.push(
-    @spec.Fault::conflict(
-      code="idempotency.in_flight",
-      message="an identical request with this replay key is currently in progress",
-      retryable=true,
-      retry_after_ms=1000,
-      hint="Wait briefly and retry with the same idempotency key.",
-    ),
-  )
-  out.push(
-    @spec.Fault::transient(
-      code="idempotency.capacity_exhausted",
-      message="the replay capacity limit prevents claiming a new key",
-      retryable=false,
-      hint="The handler did not run. Keep the original key and unchanged arguments. Stop automatic retries until capacity is available.",
-    ),
-  )
-  out.push(
-    @spec.Fault::outcome_unknown(
-      message="the previous write has no confirmed result",
-      suggested_ops=op.reconcile_ops.copy(),
-    ),
-  )
-  out.push(
-    @spec.Fault::outcome_unknown(
-      code="idempotency.settle_failed",
-      message="could not confirm idempotency settlement",
-      category=Internal,
-      hint="The write may have taken effect. Stop automatic retries and check the current state.",
-      suggested_ops=op.reconcile_ops.copy(),
-    ),
-  )
-  out
-}
-
-///|
 /// Merge declared and kernel faults into one catalog keyed by code. A declared
 /// fault always wins, so an application that documents its own wording for a
 /// standard code keeps it.
@@ -227,7 +120,7 @@ fn fault_catalog_ir_json(op : @core.OpMeta) -> Json {
       entries.push(fault_ir_json(fault, "declared"))
     }
   }
-  for fault in standard_fault_catalog(op) {
+  for fault in op.standard_fault_catalog() {
     if seen.insert_and_check(fault.code) {
       entries.push(fault_ir_json(fault, "standard"))
     }
