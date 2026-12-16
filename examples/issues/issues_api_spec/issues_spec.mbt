@@ -412,6 +412,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
       RevisionConflict(id="ISS-1", expected=1, actual=2),
     ],
     reconcile_ops=["issues_list"],
+    revision_pointer="/expected_revision",
   )
 }
 

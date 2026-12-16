@@ -11,7 +11,8 @@ This guide records **verified** toolchain rules, workspace boundaries, and the s
   - Tier 1 (`core/`, `http/`, `mcp/`, `html/`, `testkit/`): pure Sans-IO execution kernel (`App::call`, `App::verify`), `Authenticator`, atomic `IdempotencyStore` (with `nocancel` `complete`/`abort`/`abandon`), `TraceSink` (`TraceEvent.tenant`), Sans-IO HTTP router/merge/form-post CSRF/SSE/discovery (`/llms.txt`, `/openapi.json`), first-party dual-transport MCP (`Streamable HTTP` + `STDIO`), XSS-safe `webbit/html` (`render_op_form`, `page_route`, `form_action_route`), and zero-port typed `TestHarness` (accepting optional custom `idempotency?` store) + conformance suite (`z23cc/webbit/testkit`).
 - **`packages/webbit-native` (`z23cc/webbit_native`)**: depends on `z23cc/webbit` and `moonbitlang/async@0.22.11`. Contains native HTTP/1.1 & STDIO runtime adapters (`runtime/`), signal-aware `NativeHttpServer::serve_graceful(on_shutdown?=...)`, transport `RuntimeObserver` hooks, and native concurrency/wire integration suites. Native-only packages must declare `supported_targets = "+native"`.
 - **`packages/webbit-browser` (`z23cc/webbit_browser`)**: independent experimental `0.x` W3C WebMCP & progressive-enhancement browser bridge (`preferred_target = "js"`), depending only on `z23cc/webbit`. Contains the portable multi-target core plus `js`-only `dom_js.mbt`.
-- **`examples/issues` (`z23cc/issues_example`)**: standalone top-level example module (`issues_api_spec`, `workbench_ui`, `server`, `cmd/main`, `cmd/web`) consuming all three modules; excluded from published archives. Browser-only executables declare `supported_targets = "+js"`.
+- **`examples/issues` (`z23cc/issues_example`)**: standalone top-level example module (`issues_api_spec`, `taskdesk_api_spec`, `workbench_ui`, `server`, `cmd/main`, `cmd/web`, `cmd/contract_ir`) consuming all three modules; excluded from published archives. Browser-only executables declare `supported_targets = "+js"`. `taskdesk_api_spec` mirrors an external five-operation task surface as the `Contract IR` conformance fixture (closed enum, bounded int, `writeOnly` audit note, `revision_pointer`, `reconcile_ops`), and `cmd/contract_ir <issues|taskdesk>` prints that surface's IR on stdout.
+- **`tools/webbit-tsgen`**: zero-npm-dependency Bun generator turning a `Contract IR` document into one strict TypeScript module (`cli.ts`, `generate.ts`, `ir.ts`, `verify.ts`). Lives outside `packages/webbit/` so the core keeps its purity guarantee; `bun run tools/webbit-tsgen/verify.ts` drives both surfaces live and asserts positive and negative `bun check` outcomes.
 - **`skills/webbit/SKILL.md`**: standalone external Coding Agent skill (verified through 3 rounds of isolated clean-room blind tests; synced with [`z23cc/webbit-starter`](https://github.com/z23cc/webbit-starter)).
 
 ## Canonical Authoring Recipe (1 Op Slice)
@@ -81,6 +82,7 @@ moon info && moon fmt
 python3 scripts/verify_packages.py
 python3 -B scripts/verify_listener.py
 sh examples/ledger/check.sh
+bun run tools/webbit-tsgen/verify.ts
 ```
 
 Notes on CI gates:
