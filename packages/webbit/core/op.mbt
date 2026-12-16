@@ -113,6 +113,17 @@ fn unescape_pointer_token(token : String) -> String {
 }
 
 ///|
+/// True when this exact node carries the secret marker, ignoring its subtree.
+/// A container is crossable even when a *sibling* below it is secret, because
+/// the server redacts only the marked field, so the subtree is not consulted.
+fn is_write_only_node(node : Json) -> Bool {
+  match node {
+    Object(m) => m.get("writeOnly") == Some(Json::boolean(true))
+    _ => false
+  }
+}
+
+///|
 /// Resolve an RFC 6901 pointer against a declared input JSON Schema, descending
 /// through `properties` and unwrapping `nullable(...)` branches on the way.
 /// Returns the reason the pointer is unusable, or `None` when it names a
@@ -135,12 +146,14 @@ fn revision_pointer_defect(input_schema : Json, pointer : String) -> String? {
     if token == "" {
       return Some("contains an empty reference token")
     }
+    // `nullable(x).secret()` marks the `anyOf` wrapper, not the branch inside
+    // it, so the wrapper has to be inspected before unwrapping discards it.
     let unwrapped = @schema.unwrap_nullable_schema(node)
+    if is_write_only_node(node) || is_write_only_node(unwrapped) {
+      return Some("crosses write-only field, so it can never be read back")
+    }
     guard unwrapped is Object(m) else {
       return Some("'\{token}' has no declared parent schema")
-    }
-    if m.get("writeOnly") == Some(Json::boolean(true)) {
-      return Some("crosses write-only field, so it can never be read back")
     }
     guard m.get("properties") is Some(Object(props)) else {
       return Some("'\{token}' is not a declared object property")
