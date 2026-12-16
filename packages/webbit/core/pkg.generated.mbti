@@ -145,6 +145,7 @@ pub struct OpMeta {
   webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
   reconcile_ops : Array[String]
+  revision_pointer : String?
 }
 pub fn OpMeta::replay_info(Self, RuntimeDeps, Principal?, String) -> ReplayInfo?
 

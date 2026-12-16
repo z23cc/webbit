@@ -35,6 +35,7 @@ pub struct OpMeta {
   webmcp : @spec.WebMcpBind?
   fault_catalog : Array[@spec.Fault]
   reconcile_ops : Array[String]
+  revision_pointer : String?
 }
 
 ///|
@@ -81,6 +82,78 @@ fn unknown_write_outcome(reconcile_ops : Array[String]) -> @spec.Fault {
     message="the previous write has no confirmed result",
     suggested_ops=reconcile_ops.copy(),
   )
+}
+
+///|
+/// Reverse `@schema.escape_pointer_token`: `~1` -> `/` and `~0` -> `~`.
+fn unescape_pointer_token(token : String) -> String {
+  let buf = StringBuilder()
+  let chars = token.to_array()
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '~' && i + 1 < chars.length() {
+      match chars[i + 1] {
+        '0' => {
+          buf.write_char('~')
+          i += 2
+          continue
+        }
+        '1' => {
+          buf.write_char('/')
+          i += 2
+          continue
+        }
+        _ => ()
+      }
+    }
+    buf.write_char(chars[i])
+    i += 1
+  }
+  buf.to_string()
+}
+
+///|
+/// Resolve an RFC 6901 pointer against a declared input JSON Schema, descending
+/// through `properties` and unwrapping `nullable(...)` branches on the way.
+/// Returns the reason the pointer is unusable, or `None` when it names a
+/// readable field an agent can re-pin after an optimistic-lock conflict.
+fn revision_pointer_defect(input_schema : Json, pointer : String) -> String? {
+  if pointer == "" {
+    return Some("must name a field, not the input root")
+  }
+  if !pointer.has_prefix("/") {
+    return Some("must be an RFC 6901 pointer starting with '/'")
+  }
+  let mut node = input_schema
+  let mut first = true
+  for part in pointer.split("/") {
+    if first {
+      first = false
+      continue
+    }
+    let token = unescape_pointer_token(part.to_owned())
+    if token == "" {
+      return Some("contains an empty reference token")
+    }
+    let unwrapped = @schema.unwrap_nullable_schema(node)
+    guard unwrapped is Object(m) else {
+      return Some("'\{token}' has no declared parent schema")
+    }
+    if m.get("writeOnly") == Some(Json::boolean(true)) {
+      return Some("crosses write-only field, so it can never be read back")
+    }
+    guard m.get("properties") is Some(Object(props)) else {
+      return Some("'\{token}' is not a declared object property")
+    }
+    guard props.get(token) is Some(child) else {
+      return Some("'\{token}' is not a declared object property")
+    }
+    node = child
+  }
+  if @schema.json_contains_write_only(node) {
+    return Some("names a write-only field, so it can never be read back")
+  }
+  None
 }
 
 ///|
@@ -203,6 +276,7 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
       webmcp: spec.webmcp,
       fault_catalog: fault_catalog.map(f => f.copy()),
       reconcile_ops: effective_reconcile_ops.copy(),
+      revision_pointer: spec.revision_pointer,
     }
   }
   let self_check = fn(
@@ -440,6 +514,15 @@ pub fn[Env, C, I : Eq, O : Eq, E : Error + @spec.IntoFault] bind(
             "fault '\{f.code}' suggests unregistered op '\{suggested}'",
           )
         }
+      }
+    }
+    if spec.revision_pointer is Some(rev_pointer) {
+      if revision_pointer_defect(spec.input.json_schema(), rev_pointer)
+        is Some(reason) {
+        push_issue(
+          "verify.invalid_revision_pointer",
+          "revision_pointer '\{rev_pointer}' \{reason}",
+        )
       }
     }
     for reconcile in spec.reconcile_ops {

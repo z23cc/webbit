@@ -13,6 +13,8 @@ import {
 // Values
 pub fn[I, O, E] build_op_http_request(@spec.OpSpec[I, O, E], I, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
 
+pub let contract_ir_version : Int32
+
 pub fn decode_form_input(Array[(String, String)], @json.Json, path_params? : Map[String, String], reserved_keys? : Array[String]) -> Result[@json.Json, @spec.Fault]
 
 pub fn decode_form_pairs(Bytes) -> Result[Array[(String, String)], @spec.Fault]
@@ -32,6 +34,8 @@ pub fn is_unsafe_method(@spec.HttpMethod) -> Bool
 pub fn parse_fault_json(Int32, @json.Json?, effect? : @spec.Effect) -> @spec.Fault
 
 pub fn project_http_request(@spec.HttpBind, Map[String, @json.Json], QueryOmissionPolicy, base_path? : String) -> Result[(@spec.HttpMethod, String, @json.Json?), @spec.Fault]
+
+pub fn[Env] render_contract_ir(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, deps? : @core.RuntimeDeps) -> @json.Json
 
 pub fn[Env] render_llms_txt(@core.App[Env], DiscoveryConfig, principal? : @core.Principal, deps? : @core.RuntimeDeps, mcp_mounted? : Bool, include_mcp_names? : Bool) -> String
 

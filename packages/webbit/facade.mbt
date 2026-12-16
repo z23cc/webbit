@@ -87,6 +87,8 @@ pub using @http {
   type DiscoveryConfig,
   render_llms_txt,
   render_openapi_json,
+  contract_ir_version,
+  render_contract_ir,
   type McpAuthOutcome,
   type McpMount,
   type RouterConfig,

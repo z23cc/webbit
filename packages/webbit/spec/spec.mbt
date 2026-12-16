@@ -789,6 +789,7 @@ pub struct OpSpec[I, O, E] {
   output_samples : Array[O]
   error_samples : Array[E]
   reconcile_ops : Array[String]
+  revision_pointer : String?
 }
 
 ///|
@@ -798,6 +799,9 @@ pub struct OpSpec[I, O, E] {
 /// Use `replay=Required` for writes that must carry a replay key, and set
 /// `reconcile_ops` to the read/inspection operation names agents should call
 /// if a keyed write lands in `idempotency.outcome_unknown` or `settle_failed`.
+/// Set `revision_pointer` to the RFC 6901 pointer of the input field carrying
+/// the optimistic-lock revision the caller last observed (for example
+/// `"/expected_revision"`), so a client can re-pin it after a conflict.
 pub fn[I, O, E] OpSpec::new(
   name~ : String,
   toolset~ : String = "default",
@@ -814,6 +818,7 @@ pub fn[I, O, E] OpSpec::new(
   output_samples~ : Array[O] = [],
   error_samples~ : Array[E] = [],
   reconcile_ops~ : Array[String] = [],
+  revision_pointer? : String,
 ) -> OpSpec[I, O, E] {
   {
     name,
@@ -831,5 +836,6 @@ pub fn[I, O, E] OpSpec::new(
     output_samples,
     error_samples,
     reconcile_ops: reconcile_ops.copy(),
+    revision_pointer,
   }
 }

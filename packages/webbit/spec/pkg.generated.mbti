@@ -120,8 +120,9 @@ pub struct OpSpec[I, O, E] {
   output_samples : Array[O]
   error_samples : Array[E]
   reconcile_ops : Array[String]
+  revision_pointer : String?
 }
-pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, replay? : ReplayPolicy, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E], reconcile_ops? : Array[String]) -> Self[I, O, E]
+pub fn[I, O, E] OpSpec::new(name~ : String, toolset? : String, summary~ : String, effect~ : Effect, idempotent? : Bool, replay? : ReplayPolicy, input~ : @schema.Schema[I], output~ : @schema.Schema[O], http? : HttpBind, mcp? : McpBind, webmcp? : WebMcpBind, input_samples? : Array[I], output_samples? : Array[O], error_samples? : Array[E], reconcile_ops? : Array[String], revision_pointer? : String) -> Self[I, O, E]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ReplayPolicy {
