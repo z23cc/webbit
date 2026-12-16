@@ -164,7 +164,7 @@ function cloneIr(value: JsonValue): JsonValue {
 
 // ---------------------------------------------------------------------------
 
-const tmpResult = run(["mktemp", "-d", "-t", "webbit-tsgen-verify"], REPO_ROOT);
+const tmpResult = run(["mktemp", "-d", "-t", "webbit-tsgen-verify.XXXXXX"], REPO_ROOT);
 if (tmpResult.exitCode !== 0) {
   process.stderr.write(`verify: could not create a temporary directory\n${tmpResult.stderr}`);
   process.exit(1);
