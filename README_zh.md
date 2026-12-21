@@ -15,7 +15,8 @@ Webbit 是一个面向 **MoonBit 的 Agent-First Web 框架**。只需定义一�
 [编写第一个操作](packages/webbit/README.mbt.md#author-one-operation) ·
 [持久化项目模板](https://github.com/z23cc/webbit-starter) ·
 [Coding Agent Skill](skills/webbit/SKILL.md) ·
-[运行 Issues 示例](#运行-issues-示例应用)
+[运行 Issues 示例](#运行-issues-示例应用) ·
+[接入客户端](#接入客户端)
 
 ## 为什么选择 Webbit
 
@@ -63,7 +64,7 @@ moon add z23cc/webbit_browser@0.1.3
 | HTTP | `PATCH /issues/ISS-2` | `{"title":"Review the release","expected_revision":1}` |
 | MCP | `issues_rename` | `{"id":"ISS-2","title":"Review the release","expected_revision":1}` |
 
-两个客户端都必须携带读取到的版本号：`expected_revision` 为必填，因此无论是人还是 Agent 都无法以无条件重命名覆盖另一个写入方。若用过期的版本号发起新写入，会返回 `409 revision_conflict`，提示先读取最新 Issue 再重新提交。内置工作台表单自己携带版本号——它走在表单 action 里而不是任何控件里，因此 HTML 投影用 `render_op_form(..., skip_fields=...)` 隐藏该字段。
+两个客户端都必须用 `expected_revision` 提交读取时的版本号。版本过期时，服务返回 `409 revision_conflict`。请先读取最新 Issue，确认变更后再提交。[工作台表单](examples/issues/workbench_ui/results.mbt) 把版本号放在表单 action 中，用 `render_op_form(..., skip_fields=...)` 省略对应控件。契约通过 `revision_pointer="/expected_revision"` 指明版本字段。写入结果不确定时，客户端可以用 `issues_list` 核对。
 
 <details>
 <summary>查看 MoonBit 操作定义及其 HTTP / MCP / WebMCP 绑定</summary>
@@ -88,7 +89,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[
-      { id: "ISS-1", title: "Updated issue title", expected_revision: 1 },
+      { id: "ISS-1", title: "Updated issue title", expected_revision: 1, },
     ],
     output_samples=[
       {
@@ -104,6 +105,8 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
       NotFound(id="ISS-999"),
       RevisionConflict(id="ISS-1", expected=1, actual=2),
     ],
+    reconcile_ops=["issues_list"],
+    revision_pointer="/expected_revision",
   )
 }
 ```
@@ -217,6 +220,20 @@ _build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
 
 默认配置下 `tools/list` 会在一次往返中返回全部 7 个工具。附加 `--progressive-threshold 0` 即可体验渐进式发现：先调用 `webbit_list_toolsets`，再向 `webbit_describe_op` 传入 `{"toolset":"issues","detail":"call"}` 仅获取该分组的入参与重放规则；大型分组可先用 [`summary` 筛选](packages/webbit/README.mbt.md#progressive-mcp-discovery)。
 
+## 接入客户端
+
+**MoonBit 客户端**可以直接复用服务端的 `OpSpec`。[op_binding](https://github.com/z23cc/op_binding) 管理表单草稿、版本冲突和幂等重试，并可将字段绑定到 [NativeBit](https://github.com/z23cc/nativebit) Signal 控件。[macOS Issues 示例](https://github.com/z23cc/op_binding/tree/main/examples/macos_issues) 会启动本仓库的 Issues 服务。
+
+**TypeScript 客户端**可以从应用注册的操作导出 Contract IR。它保留仅通过 MCP 暴露的操作、完整输入结构、`writeOnly` 字段、版本指针和用于核对写入结果的查询。安装 MoonBit 和 Bun 后，在本仓库根目录生成 TaskDesk 的类型和操作描述符。
+
+```sh
+mkdir -p _build/client
+moon run --target native examples/issues/cmd/contract_ir -- taskdesk > _build/client/taskdesk.ir.json
+bun run tools/webbit-tsgen/cli.ts _build/client/taskdesk.ir.json -o _build/client/taskdesk.ts
+```
+
+把 `taskdesk` 换成 `issues` 即可导出 Issues 契约。生成文件提供 `Input<N>`、`Output<N>` 和 `FaultCode<N>` 等类型，网络请求由客户端发送。详见 [webbit-tsgen](tools/webbit-tsgen/README.md) 和 [NativeBit TSX 接入指南](https://github.com/z23cc/nativebit/tree/main/tools/nb-tsx)。
+
 ## 模块一览
 
 | 模块 | 版本 | 支持目标 | 定位 |
@@ -227,17 +244,17 @@ _build/native/debug/build/z23cc/issues_example/cmd/main/main.exe \
 
 [Issues 示例](examples/issues) 作为仓库内顶层独立模块（`z23cc/issues_example`）维护，不会随 `webbit_native` 归档发布。使用 registry 依赖构建应用时，请勿在工作区中混入本地未发布的副本。
 
-## 0.4.x 兼容性说明
+## 0.6.x 兼容性说明
 
-请保持 `z23cc/webbit` 与 `z23cc/webbit_native` 版本一致。在 `0.4.x` 系列内，补丁版本保持已文档化的操作与宿主 API 兼容（涵盖 `TestHarness`、HTTP/MCP 绑定、`RuntimeObserver`、`serve_graceful`、自定义幂等存储、公开 trait 实现以及对 `BeginReplay` 的穷尽匹配）。破坏性变更会放在新的次版本中并提供迁移指南。`z23cc/webbit_browser` 为独立实验性 `0.x` 模块。
+请保持 `z23cc/webbit` 与 `z23cc/webbit_native` 版本一致。在 `0.6.x` 系列内，补丁版本保持已文档化的操作与宿主 API 兼容（涵盖 `TestHarness`、HTTP/MCP 绑定、`RuntimeObserver`、`serve_graceful`、自定义幂等存储、公开 trait 实现以及对 `BeginReplay` 的穷尽匹配）。破坏性变更会放在新的次版本中并提供迁移指南。`z23cc/webbit_browser` 为独立实验性 `0.x` 模块。
 
 从 `0.5.x` 升级至 `0.6.0` 源码兼容，唯一例外是只读的 `OpMeta` 与 `OpSpec` 各新增了一个字段，不带 `..` 的穷尽式模式匹配需要跟着改。用 `Policy::public_with` 或 `bind(..., authorize=...)` 绑定的 `Public` 操作，现在会在标准故障目录里发布 `auth.unauthorized` 与 `auth.forbidden`——这两条路径都仍然可以拒绝调用方；只用 `Policy::public_unit()` 的操作则一条都不发布。本版新增了纯三目标的 `Contract IR` 导出（`render_contract_ir`、`contract_ir_version`），完整保留包括仅 MCP 绑定在内的全部已注册操作，并为 `OpSpec::new` 增加了可选的 `revision_pointer`；`App::verify` 会以 `verify.invalid_revision_pointer` 校验该指针，拒绝穿过或指向 `writeOnly` 字段的指针，以及含裸 `~` 的指针。详见 [0.5 迁移至 0.6 指南](packages/webbit/README.mbt.md#migrating-from-05-to-06) 与 [0.4 迁移至 0.5 指南](packages/webbit/README.mbt.md#migrating-from-04-to-05)。
 
 [API 基线](scripts/fixtures/api/README.md) 按目标与包记录了所有打包公开声明的校验和（`0.6.sha256`，同时保留 `0.1`–`0.5` 历史基线）；`z23cc/webbit_browser` 通过独立 `.mbti` 快照校验。升级生产应用时，请务必留意[已保留幂等键的兼容规则](packages/webbit/README.mbt.md#upgrading-an-operation-with-retained-keys)（[ledger 校验](examples/ledger/README.md#build-and-verify) 会用候选版本回放旧版回执，若历史回执无法解码将返回 `internal.output_contract` 且不修改原记录）。
 
-## 验证仓库检出
+## 验证本地构建
 
-在仓库根目录使用 CI 工具链（`moonc v1.0.0-rc2+ca74ebe6d`）、Python 3 与 Node.js 运行完整端到端验收：
+在仓库根目录使用 CI 工具链（`moonc v1.0.0-rc2+ca74ebe6d`）、Python 3、Node.js 和 Bun（CI 使用 1.4.5）运行以下检查。
 
 ```sh
 moon build --target native
@@ -246,8 +263,10 @@ python3 scripts/verify_subprocess.py
 node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 python3 scripts/verify_packages.py
 python3 -B scripts/verify_listener.py
+sh examples/ledger/check.sh
+bun run tools/webbit-tsgen/verify.ts
 ```
 
-上述检查会启动真实 HTTP 与 STDIO 子进程、运行模拟 WebMCP 宿主并在独立消费者工作区验证本地归档与所有目标的公开接口，整个过程不会执行发布。
+这些检查覆盖 HTTP 与 STDIO 子进程、模拟 WebMCP 宿主、本地归档及公开接口、SQLite 历史回执回放和 TypeScript 契约生成。请先运行 `verify_packages.py` 生成本地归档，监听器和账本测试都会使用这些归档。整个过程不会发布任何包。
 
 完整的三目标校验流程见 [AGENTS.md](AGENTS.md)，开源许可协议见 [LICENSE](LICENSE)（Apache-2.0）。

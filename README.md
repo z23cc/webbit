@@ -20,7 +20,8 @@ points run the same validation, policy and handler.
 [Author one operation](packages/webbit/README.mbt.md#author-one-operation) ·
 [Starter Template](https://github.com/z23cc/webbit-starter) ·
 [Coding Agent Skill](skills/webbit/SKILL.md) ·
-[Issues demo](#run-the-issues-app)
+[Issues demo](#run-the-issues-app) ·
+[Client integrations](#client-integrations)
 
 ## Why Webbit
 
@@ -92,10 +93,11 @@ Both clients state the revision they read. `expected_revision` is required,
 so neither a person nor an agent can submit an unconditional rename over a
 concurrent writer. A new write with a stale revision returns
 `409 revision_conflict`. Read the current issue and review the change before
-submitting a new edit. The workbench supplies the revision itself: it travels
-in the form's action, never in a control, so the
-[HTML projection](packages/webbit/README.mbt.md#render-a-form-from-an-operation)
-hides the field with `render_op_form(..., skip_fields=...)`.
+submitting a new edit. The [workbench form](examples/issues/workbench_ui/results.mbt)
+carries the revision in its action and omits the input control with
+`render_op_form(..., skip_fields=...)`. The spec declares
+`revision_pointer="/expected_revision"` and names `issues_list` as the
+query clients can use to check an uncertain write.
 
 <details>
 <summary>See the MoonBit operation and its HTTP, MCP and WebMCP bindings</summary>
@@ -120,7 +122,7 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
     mcp=@wb.McpBind::default(),
     webmcp=@wb.WebMcpBind::named("issues_rename", title="Rename issue"),
     input_samples=[
-      { id: "ISS-1", title: "Updated issue title", expected_revision: 1 },
+      { id: "ISS-1", title: "Updated issue title", expected_revision: 1, },
     ],
     output_samples=[
       {
@@ -136,6 +138,8 @@ pub fn rename_issue_spec() -> @wb.OpSpec[
       NotFound(id="ISS-999"),
       RevisionConflict(id="ISS-1", expected=1, actual=2),
     ],
+    reconcile_ops=["issues_list"],
+    revision_pointer="/expected_revision",
   )
 }
 ```
@@ -307,6 +311,32 @@ Call `webbit_list_toolsets`, then pass `{"toolset":"issues","detail":"call"}`
 to `webbit_describe_op` to get the inputs and retry rules for just that group.
 For a large group, [shortlist tools first](packages/webbit/README.mbt.md#progressive-mcp-discovery).
 
+## Client integrations
+
+**MoonBit clients** can share the service's `OpSpec` directly.
+[op_binding](https://github.com/z23cc/op_binding) tracks drafts, revision
+conflicts and idempotent retries. It can also bind fields to
+[NativeBit](https://github.com/z23cc/nativebit) Signal controls. The
+[macOS Issues client](https://github.com/z23cc/op_binding/tree/main/examples/macos_issues)
+launches the Issues server from this repository.
+
+**TypeScript clients** can generate types and operation descriptors from
+Contract IR. The export includes MCP-only operations, whole input schemas,
+`writeOnly` fields, revision pointers and reconciliation queries. With MoonBit
+and Bun installed, run these commands from the repository root.
+
+```sh
+mkdir -p _build/client
+moon run --target native examples/issues/cmd/contract_ir -- taskdesk > _build/client/taskdesk.ir.json
+bun run tools/webbit-tsgen/cli.ts _build/client/taskdesk.ir.json -o _build/client/taskdesk.ts
+```
+
+Replace the `taskdesk` argument with `issues` to export the Issues contract.
+The generated module provides types such as `Input<N>`, `Output<N>` and
+`FaultCode<N>`. Your client supplies the transport. See
+[webbit-tsgen](tools/webbit-tsgen/README.md) and the
+[NativeBit TSX guide](https://github.com/z23cc/nativebit/tree/main/tools/nb-tsx).
+
 ## Packages
 
 | Module | Version | Targets | Role |
@@ -320,10 +350,10 @@ The [Issues app](examples/issues) lives as a standalone top-level module
 runtime and its tests. Use a checkout to build the example or to copy its
 application code. Keep local workspace copies out of registry builds.
 
-## Compatibility in 0.4.x
+## Compatibility in 0.6.x
 
 Use matching versions of `z23cc/webbit` and `z23cc/webbit_native`. Within the
-0.4 series, patch releases preserve the documented operation and host APIs,
+0.6 series, patch releases preserve the documented operation and host APIs,
 including `TestHarness`, HTTP and MCP bindings, `RuntimeObserver`, `serve_graceful`,
 and custom replay stores. This covers implementations of public traits and
 exhaustive matches on `BeginReplay`. A new required trait method or enum case
@@ -364,7 +394,7 @@ write and receipt untouched.
 ## Verify a checkout
 
 Run these checks from the repository root with the CI toolchain
-(`moonc v1.0.0-rc2+ca74ebe6d`), Python 3 and Node.js.
+(`moonc v1.0.0-rc2+ca74ebe6d`), Python 3, Node.js and Bun (CI uses 1.4.5).
 
 ```sh
 moon build --target native
@@ -373,6 +403,8 @@ python3 scripts/verify_subprocess.py
 node scripts/verify_workbench.mjs _build/js/debug/build/z23cc/issues_example/cmd/web/web.js
 python3 scripts/verify_packages.py
 python3 -B scripts/verify_listener.py
+sh examples/ledger/check.sh
+bun run tools/webbit-tsgen/verify.ts
 ```
 
 These checks exercise real HTTP and STDIO subprocesses, a simulated WebMCP
@@ -382,7 +414,9 @@ store and builds a JS consumer using both browser bindings. It extracts
 the stock example directly from the packaged README, tests it and saves
 `_build/stock-example.zip`. The module ZIPs stay in `_build/candidates/`.
 The listener check uses those archives to serve the stock example on
-loopback HTTP and over STDIO. Nothing is published.
+loopback HTTP and over STDIO. The ledger check replays existing SQLite receipts
+against the candidate archives. The Bun check verifies Contract IR and generated
+TypeScript. Nothing is published.
 
 See [AGENTS.md](AGENTS.md) for the full three-target verification loop and
 [LICENSE](LICENSE) for the Apache 2.0 terms.
